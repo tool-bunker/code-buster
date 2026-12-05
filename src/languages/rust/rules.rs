@@ -15,6 +15,8 @@ use super::panic_guards;
 use super::regex_contracts::RegexContracts;
 use super::test_scopes;
 
+mod file_buffering;
+
 #[cfg(test)]
 pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     let functions = function_sources::extract(sources);
@@ -1506,6 +1508,7 @@ fn analyze_loop_performance(
     analyze_loop_front_removal(path, file, &loops, scopes, findings);
     analyze_loop_front_insertion(path, file, &loops, scopes, findings);
     analyze_loop_chars_nth(path, file, &loops, findings);
+    file_buffering::analyze(path, file, &loops, findings);
 }
 
 fn analyze_loop_regex(

@@ -15,6 +15,9 @@ use crate::object_soup_rules;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
+mod loop_closure_capture;
+mod return_closed_resource;
+
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let functions = function_sources::extract(context.sources());
@@ -1965,6 +1968,24 @@ fn analyze_structured_python_rules(
         findings,
     );
     report_unclosed_resources(path, lines, sanitized, disabled, findings);
+    return_closed_resource::report(
+        path,
+        lines,
+        sanitized,
+        expression_continuations,
+        declarations,
+        disabled,
+        findings,
+    );
+    loop_closure_capture::report(
+        path,
+        lines,
+        sanitized,
+        expression_continuations,
+        declarations,
+        disabled,
+        findings,
+    );
     report_finally_control_flow(path, lines, sanitized, disabled, findings);
     report_unbounded_retry_loops(path, lines, sanitized, disabled, findings);
     report_destroyed_tracebacks(path, lines, sanitized, disabled, findings);
@@ -2780,6 +2801,9 @@ fn python_project_policy(context: &SourceAnalysisContext<'_>) -> PythonProjectPo
     }
     if pylint.contains("broad-exception-caught") || pylint.contains("broad-except") {
         disabled.insert("py-broad-except");
+    }
+    if pylint.contains("cell-var-from-loop") || ruff.contains("B023") {
+        disabled.insert("py-loop-closure-capture");
     }
     if ruff.contains("E402") {
         disabled.insert("py-import-not-top");

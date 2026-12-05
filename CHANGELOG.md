@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+## 0.16.0
+
+### Added
+
+- Detect shell declarations that hide command-substitution failures, with one representative finding per file.
+- Detect Go value receivers that copy locally declared structs containing standard `sync.Mutex` or `sync.RWMutex` value fields, including aliased imports and unambiguous same-package declarations.
+- Detect direct returns of builtin `open` file handles from their own `with` blocks. Preserve valid context-manager yields, returned contents, nested-function boundaries, shadowed constructors and rebound handles.
+- Detect shell pipeline loops whose variable updates are lost before a later parent-shell read, while respecting supported shell semantics and Bash `lastpipe` configuration.
+- Detect returned Python callback lists that capture a changing loop binding, preserving explicit value captures and excluding ambiguous ownership or rebinding.
+- Detect discarded ASP.NET Core background tasks that capture source-proven request state or injected database contexts, and constructors that cache `IHttpContextAccessor.HttpContext`.
+- Add advisory-only Rust guidance for repeated small writes to a proven `std::fs::File`, excluding buffered writers, unknown bulk buffers and explicit per-iteration flush or sync boundaries.
+
+### Changed
+
+- Simplify internal scope, binding, resource-ownership and manifest analysis after reviewing Code Buster's own advisories. Preserve detector evidence, finding order and public command behavior without changing thresholds or adding suppressions.
+- Separate Maven XML token reading from element-tree construction using borrowed tokens, preserving conservative parsing and module ownership without adding dependencies or entity expansion.
+- Reuse per-component Svelte scope and native-label evidence during delegated input naming, separating graph traversal from call-site proof without relaxing consumer, shadow or rendering checks.
+- Update the locked transitive `pin-project-lite` dependency from the yanked 0.2.17 release to 0.2.19.
+
+### Fixed
+
+- Keep JavaScript module references within real directives and executable template expressions. Retain lazy imports for reachability without treating them as eager initialization-cycle edges.
+- Keep source scans bounded on deeply nested JavaScript/Rust syntax and Python inline-suite expressions, and preserve UTF-8 in unfinished JavaScript comments.
+- Preserve request-capture evidence in C# property patterns, Go lock-import evidence through comments, and Python inline early-exit boundaries. Respect shell parameter expansions, escaped lastpipe options and nested substitution quotes.
+- Preserve Svelte input-label findings after nested template interpolation, require matching explicit native-label targets, and reject conflicting projected target IDs.
+- Preserve generated stylesheet classification after an initial CSS charset declaration without treating notices inside authored CSS bodies as generated headers.
+- Preserve UTF-8 byte offsets in shell quote masking so quoted non-ASCII text cannot misalign later declaration or recursive-removal evidence.
+- Keep handwritten generator code in normal scans when it emits generated-file notices inside its body. Textual generated-file markers must belong to the leading comment header; preserve actual generated headers and structural generator evidence.
+- Recognize labels supplied by a directly imported ui-sdk `FieldLabel` and `Input` under the same Svelte `Field`. Keep unlabelled native inputs and SDK controls without a proven label reportable.
+- Distinguish Svelte static imports and CSS styles from script literals, and distinguish explicitly readonly numeric data tables from mutable or computed collections.
+- Recognize standalone `box-sizing: border-box` resets from whole CSS blocks, including single-line blocks, without excluding unrelated universal-selector declarations.
+- Recognize bounded, joined JavaScript/TypeScript batches and ordered file delivery loops whose errors report the committed prefix. Keep advice for loops without those guarantees.
+- Preserve numeric-table exclusions through comments and TypeScript Svelte scripts without treating quoted values or computed entries as numeric data.
+- Keep Svelte component identities distinct from native elements and respect lexical shadows, dynamic labels and SDK-managed accessible names. Explicit SDK control IDs and label targets do not by themselves remove the field's accessible name; hidden labels still supply text through the SDK's `aria-labelledby` connection.
+- Preserve async-loop advice for out-of-scope batch widths, unrelated item expressions, nested argument entries that do not directly pass the loop item, and conditional error propagation; ignore comments when checking committed-prefix references.
+- Classify conventional JavaScript/TypeScript `.e2e.*` files as tests by default, while preserving production lookalikes and explicit test inclusion.
+- Keep awaits inside expression-bodied JavaScript/TypeScript callbacks out of their enclosing loop's sequential-work evidence. Preserve direct awaited callback calls, immediately invoked arrows, awaits in an enclosing ternary's alternate, and finite loops inside nested block callbacks.
+- Treat exact `__test__` directories as test support alongside `__tests__`, without excluding similarly named production files or disabling explicit test inclusion.
+- Recognize native labels supplied by source-proven local Svelte wrappers and matching default-slot ID bindings. Preserve advice for missing or empty label text, mismatched targets, shadowed imports and unresolved rendering contracts.
+- Resolve local Svelte label providers through configuration-backed component imports, including internal package aliases and statically established SvelteKit library directories. Parse configuration without executing it, and include configuration changes in cached finding inputs.
+- Recognize caller-labelled delegated native controls only after proving stable public ID forwarding and names at every observed resolved consumer. Preserve producer advice for missing or mismatched names, shadowed identities, re-exports and indirect module uses; an ID alone does not establish a label.
+- Preserve literal dynamic JavaScript imports and multiline import/re-export references in shared module extraction, while excluding type-only directives and quoted examples.
+- Preserve source-proven Svelte labels when sibling option lists or other non-control markup repeat. Keep repeated controls, repeated wrappers and unknown dynamic rendering reportable.
+- Preserve caller-labelled Svelte controls through conditional forwarding. Distinguish mutually exclusive branches from duplicate IDs, and exclude callers only when stable literal props prove the reported control cannot render; keep active unnamed, dynamic, bound, spread and repeated cases reportable.
+- Recognize nonempty literal `title` fallback names on native HTML/Svelte inputs and default native-backed SDK inputs. Keep missing, blank, encoded-whitespace and unknown dynamic titles reportable, without borrowing names from surrounding components or title-like data attributes.
+- Preserve source-proven Svelte label associations through local transparent slot containers and beside control-free loading/icon components. Keep advice for opaque, conditional, repeated, target-changing or dynamically rendered content, without recognizing components by name alone.
+
 ## 0.15.0
 
 ### Added

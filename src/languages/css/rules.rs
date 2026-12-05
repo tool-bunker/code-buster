@@ -56,7 +56,7 @@ fn analyze_file(path: &str, original: &str, findings: &mut Vec<Finding>) {
         let line = raw.trim();
         let lower = line.to_ascii_lowercase();
         let line_number = index + 1;
-        analyze_selector(path, line, line_number, &lines, index, &mut state, findings);
+        analyze_selector(path, line, line_number, &mut state, findings);
         analyze_important(path, &lower, line_number, findings);
         analyze_z_index(path, &lower, line_number, findings);
         analyze_fixed_font(path, &lower, line_number, &mut state, findings);
@@ -91,8 +91,6 @@ fn analyze_selector(
     path: &str,
     line: &str,
     line_number: usize,
-    lines: &[&str],
-    index: usize,
     state: &mut CssBlockState,
     findings: &mut Vec<Finding>,
 ) {
@@ -117,16 +115,6 @@ fn analyze_selector(
             path,
             line_number,
             "deep CSS selector",
-        ));
-    }
-    if has_universal_selector_token(selector)
-        && !is_universal_box_sizing_reset(selector, lines, index)
-    {
-        findings.push(finding(
-            "css-universal-selector",
-            path,
-            line_number,
-            "universal selector used",
         ));
     }
 }
@@ -370,6 +358,7 @@ struct CssDeclaration {
 struct CssRuleBlock {
     header_start: usize,
     header_end: usize,
+    body_end: usize,
     declarations: Vec<CssDeclaration>,
     in_keyframes: bool,
 }
@@ -454,6 +443,7 @@ impl<'a> CssStructureScanner<'a> {
         self.stack.push(CssRuleBlock {
             header_start,
             header_end,
+            body_end: self.index,
             declarations: Vec::new(),
             in_keyframes,
         });
@@ -467,7 +457,8 @@ impl<'a> CssStructureScanner<'a> {
 
     fn close_block(&mut self) {
         self.record_declaration(self.index);
-        if let Some(block) = self.stack.pop() {
+        if let Some(mut block) = self.stack.pop() {
+            block.body_end = self.index;
             self.blocks.push(block);
         }
         self.advance_statement();
@@ -554,7 +545,13 @@ fn analyze_structured_css(
 ) {
     let blocks = CssStructureScanner::new(source).scan();
     let focus_indicators = focus_indicator_targets(source, &blocks);
+    let standalone_sheet = path
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("css"));
     for block in &blocks {
+        if standalone_sheet {
+            analyze_universal_selector(path, source, block, findings);
+        }
         analyze_transition_declarations(path, source, block, line_offset, findings);
         analyze_focus_indicator(
             path,
@@ -736,24 +733,44 @@ fn supplies_focus_indicator(property: &str, value: &str) -> bool {
         && !INVISIBLE_FOCUS_VALUE.is_match(value)
 }
 
-fn is_universal_box_sizing_reset(selector: &str, lines: &[&str], start: usize) -> bool {
-    if selector.trim() != "*" {
+fn analyze_universal_selector(
+    path: &str,
+    source: &str,
+    block: &CssRuleBlock,
+    findings: &mut Vec<Finding>,
+) {
+    let selector = &source[block.header_start..block.header_end];
+    if selector.starts_with('@') || !has_universal_selector_token(selector) {
+        return;
+    }
+    if selector == "*" && is_box_sizing_reset(&source[block.header_end..block.body_end]) {
+        return;
+    }
+    let line = source.as_bytes()[..block.header_start]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+        + 1;
+    findings.push(finding(
+        "css-universal-selector",
+        path,
+        line,
+        "universal selector used",
+    ));
+}
+
+fn is_box_sizing_reset(block: &str) -> bool {
+    let Some(body) = block.trim_start().strip_prefix('{') else {
         return false;
-    }
-    let mut declarations = Vec::new();
-    for raw in lines.iter().skip(start + 1) {
-        let line = raw.trim();
-        if line.contains('}') {
-            break;
-        }
-        if !line.is_empty() {
-            declarations.push(line);
-        }
-    }
-    !declarations.is_empty()
-        && declarations
-            .into_iter()
-            .all(|line| BOX_SIZING_RESET.is_match(line))
+    };
+    let mut declarations = body
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    declarations
+        .next()
+        .is_some_and(|part| BOX_SIZING_RESET.is_match(part))
+        && declarations.all(|part| BOX_SIZING_RESET.is_match(part))
 }
 
 #[derive(Clone, Copy)]
@@ -1176,9 +1193,8 @@ const NON_MOTION_TRANSITION_PROPERTIES: &[&str] = &[
     "text-shadow",
 ];
 
-static BOX_SIZING_RESET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:-webkit-|-moz-)?box-sizing\s*:\s*border-box\s*;$").unwrap()
-});
+static BOX_SIZING_RESET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:-webkit-|-moz-)?box-sizing\s*:\s*border-box$").unwrap());
 static Z_INDEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"z-index\s*:\s*(\d+)").unwrap());
 static FIXED_FONT_PX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"font-size\s*:[^;]*\dpx").unwrap());
@@ -1311,6 +1327,23 @@ mod tests {
         assert!(!codes.contains("css-duplicate-property"));
         assert!(!codes.contains("css-animation-no-reduced-motion"));
         assert!(!codes.contains("css-vendor-prefix-only"));
+    }
+
+    #[test]
+    fn recognizes_inline_box_sizing_resets_without_hiding_other_universal_rules() {
+        let source = r#"* { box-sizing: border-box; }
+* { /* Reset the box model. */ -webkit-box-sizing: border-box; box-sizing: border-box }
+* { box-sizing: border-box; --accent: red; }
+* {
+    box-sizing: border-box;
+    color: red; }
+.preview * { box-sizing: border-box; }"#;
+        let lines = findings(source)
+            .into_iter()
+            .filter(|finding| finding.code == "css-universal-selector")
+            .map(|finding| finding.line)
+            .collect::<Vec<_>>();
+        assert_eq!(lines, vec![3, 4, 7]);
     }
 
     #[test]

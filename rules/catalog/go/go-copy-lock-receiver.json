@@ -1,0 +1,30 @@
+{
+  "id": "go-copy-lock-receiver",
+  "language": "go",
+  "group": "correctness",
+  "listingTitle": "Avoid copying Go locks in method receivers",
+  "title": "Avoid copying Go locks in method receivers",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "A value receiver copies its struct, including any embedded or named sync.Mutex or sync.RWMutex value. The copied lock does not protect access through other copies, and Go locks must not be copied after first use.",
+  "suggestion": "Change the method to a pointer receiver so it uses the original struct and lock. Review call sites for pointer ownership; do not replace every field with a pointer.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["go"],
+  "implementation": "src/languages/go/rules/copy_lock_receiver.rs",
+  "languages": ["go"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Recognizes only nongeneric, locally declared structs with direct named or embedded value fields bound to sync.Mutex or sync.RWMutex through an ordinary or explicitly aliased standard-library sync import.",
+    "Same-package cross-file receivers require an unambiguous declaration in the same directory and package; imported types, aliases, defined mutex-like types, generic receivers, and nested value structs are not resolved.",
+    "Package, type, receiver, and import-alias identifier tracking is limited to ASCII identifiers.",
+    "Single import paths are read through lexical comments, including embedded semicolons and line breaks; quoted import examples inside comments do not establish standard-library bindings.",
+    "Pointer fields, slices, maps and function types do not qualify. By-value arrays are not resolved. Comments, quoted examples and raw strings do not supply declarations. Known conflicting package declarations or import bindings cause abstention; build constraints and external type information are not evaluated.",
+    "Reports the method declaration even if the lock is not yet used; it does not prove that concurrent access or a copy after first use occurs. Source-role inclusion and configuration remain controlled by the shared analysis engine."
+  ]
+}

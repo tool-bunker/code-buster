@@ -37,7 +37,7 @@ jobs:
           # Initial pushes and manual runs review the full root instead.
       - name: Review production code with advisories
         id: review
-        uses: tool-bunker/code-buster@v0.15.0
+        uses: tool-bunker/code-buster@v0.16.0
         with:
           changed-base: ${{ steps.base.outputs.revision }}
           advisory: 'true'

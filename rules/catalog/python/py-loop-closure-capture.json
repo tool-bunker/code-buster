@@ -1,0 +1,28 @@
+{
+  "id": "py-loop-closure-capture",
+  "language": "python",
+  "group": "correctness",
+  "listingTitle": "Capture loop values in deferred callbacks",
+  "title": "Capture each loop value instead of its changing binding",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "Python closures read a for-loop variable's shared binding when called, not its value when the callback was created. Callbacks returned after the loop can therefore all observe the final iteration's value.",
+  "suggestion": "Capture the current value with a default parameter, use functools.partial to bind a value, or construct the callback in a helper with a separate parameter binding.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["python"],
+  "implementation": "src/languages/python/rules/loop_closure_capture.rs",
+  "languages": ["python"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires a block-form ordinary for loop with a single ASCII identifier target inside a function, callbacks appended to a fresh local empty list, and a direct same-suite return of that list after the loop. Repeated captures are grouped per loop binding with creation and escape locations.",
+    "Recognizes direct lambda arguments and named undecorated nested functions declared inside the loop; multiline statements are supported. Default/parameter captures, immediately invoked expressions and partial value capture are not reported.",
+    "Any other visible use of the list before its return, list or loop-binding reassignment, global/nonlocal names, ambiguous nested callback scopes, block or inline loop exits, semicolons and assignment expressions conservatively suppress detection. Unknown external containers, aliases, factory-produced closures and indirect escapes are unresolved.",
+    "Comprehension escapes, destructuring targets, inline function suites, async loops, conditional return boundaries and control-flow feasibility are not inferred. Known zero/singleton list literals are excluded while preserving quoted-element cardinality; arbitrary iterable cardinality and changes hidden in external helpers are not resolved. Findings identify a source-backed late-binding risk rather than proving a callback is eventually invoked."
+  ]
+}

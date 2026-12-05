@@ -452,11 +452,10 @@ impl Tarjan<'_> {
     fn is_cyclic_component(&self, node: &str, component: &BTreeSet<String>) -> bool {
         component.len() > 1
             || (component.len() == 1
-                && (self.graph.dependencies(node).any(|target| target == node)
-                    || self
-                        .graph
-                        .cycle_dependencies(node)
-                        .any(|target| target == node)))
+                && self
+                    .graph
+                    .cycle_dependencies(node)
+                    .any(|target| target == node))
     }
 }
 
@@ -493,7 +492,6 @@ fn representative_cycle(
         target: &str,
         stack: &mut Vec<String>,
         visiting: &mut BTreeSet<String>,
-        cycle_only: bool,
     ) -> Option<Vec<String>> {
         if !component.contains(target) {
             return None;
@@ -506,7 +504,7 @@ fn representative_cycle(
         if visiting.contains(target) {
             return None;
         }
-        visit(graph, component, target, stack, visiting, cycle_only)
+        visit(graph, component, target, stack, visiting)
     }
 
     fn visit(
@@ -515,19 +513,12 @@ fn representative_cycle(
         node: &str,
         stack: &mut Vec<String>,
         visiting: &mut BTreeSet<String>,
-        cycle_only: bool,
     ) -> Option<Vec<String>> {
         stack.push(node.to_owned());
         visiting.insert(node.to_owned());
-        let cycle = if cycle_only {
-            graph
-                .cycle_dependencies(node)
-                .find_map(|target| follow(graph, component, target, stack, visiting, cycle_only))
-        } else {
-            graph
-                .dependencies(node)
-                .find_map(|target| follow(graph, component, target, stack, visiting, cycle_only))
-        };
+        let cycle = graph
+            .cycle_dependencies(node)
+            .find_map(|target| follow(graph, component, target, stack, visiting));
         if cycle.is_some() {
             return cycle;
         }
@@ -536,18 +527,15 @@ fn representative_cycle(
         None
     }
 
-    for cycle_only in [false, true] {
-        for node in component {
-            if let Some(cycle) = visit(
-                graph,
-                component,
-                node,
-                &mut Vec::new(),
-                &mut BTreeSet::new(),
-                cycle_only,
-            ) {
-                return Some(cycle);
-            }
+    for node in component {
+        if let Some(cycle) = visit(
+            graph,
+            component,
+            node,
+            &mut Vec::new(),
+            &mut BTreeSet::new(),
+        ) {
+            return Some(cycle);
         }
     }
     None
@@ -1220,5 +1208,103 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, Severity::Warn);
         assert_eq!(findings[0].confidence, "medium");
+    }
+
+    fn javascript_source_graph(files: &[(&str, &str)]) -> DependencyGraph {
+        let root = tempfile::tempdir().expect("temporary repository");
+        fs::write(
+            root.path().join("code-buster.toml"),
+            "languages = [\"auto\"]\n",
+        )
+        .expect("configuration");
+        for (path, source) in files {
+            fs::write(root.path().join(path), source).expect("source fixture");
+        }
+        let prepared = crate::discovery::prepare(&crate::options::PreviewOptions {
+            root: root.path().to_path_buf(),
+            ..crate::options::PreviewOptions::default()
+        })
+        .expect("prepared repository");
+        DependencyGraph::build(&prepared)
+    }
+
+    #[test]
+    fn javascript_lazy_imports_preserve_reachability_without_initialization_cycles() {
+        let graph = javascript_source_graph(&[
+            ("a.ts", "export const load = () => import('./b');"),
+            (
+                "b.ts",
+                "import { load } from './a';\nexport const run = load;",
+            ),
+        ]);
+        assert_eq!(graph.dependencies("a.ts").collect::<Vec<_>>(), ["b.ts"]);
+        assert_eq!(graph.shortest_path("a.ts", "b.ts"), ["a.ts", "b.ts"]);
+        assert!(graph.cycle_dependencies("a.ts").next().is_none());
+        assert!(cycle_findings(&graph).is_empty());
+    }
+
+    #[test]
+    fn javascript_static_cycles_survive_type_aliases_and_ignore_lazy_shortcuts() {
+        let graph = javascript_source_graph(&[
+            (
+                "a.ts",
+                "export type Options = string\n\
+                 export { value } from './c';\n\
+                 export const load = () => import('./b');",
+            ),
+            ("b.ts", "import './a';\nexport const value = 1;"),
+            ("c.ts", "export { value } from './b';"),
+        ]);
+        let findings = cycle_findings(&graph);
+        assert_eq!(findings.len(), 1);
+        let finding = &findings[0];
+        assert_eq!(finding.code, "cycle");
+        assert_eq!(finding.path, "a.ts");
+        assert_eq!((finding.line, finding.end_line), (1, 1));
+        assert_eq!(finding.severity, Severity::Warn);
+        assert_eq!(finding.confidence, "medium");
+        assert_eq!(
+            finding.message,
+            "circular dependency: a.ts -> c.ts -> b.ts -> a.ts"
+        );
+        assert!(finding.related_files.is_empty());
+    }
+
+    #[test]
+    fn javascript_template_examples_do_not_create_dependency_cycles() {
+        let graph = javascript_source_graph(&[
+            (
+                "a.ts",
+                "export const example = `import('./b')`;\n\
+                 export const evaluated = `result ${import('./c')}`;",
+            ),
+            ("b.ts", "import './a';"),
+            ("c.ts", "import './a';"),
+        ]);
+        assert_eq!(graph.dependencies("a.ts").collect::<Vec<_>>(), ["c.ts"]);
+        assert_eq!(graph.shortest_path("a.ts", "c.ts"), ["a.ts", "c.ts"]);
+        assert!(graph.shortest_path("a.ts", "b.ts").is_empty());
+        assert!(cycle_findings(&graph).is_empty());
+    }
+
+    #[test]
+    fn javascript_graph_preserves_imports_after_comments_regex_and_division() {
+        let graph = javascript_source_graph(&[
+            (
+                "a.ts",
+                "export const pattern = `${/* note */ /[}]/.test(s) ? import('./b') : 0}`;\n\
+                 export const divided = `${total /* note */ / count + import('./c')}`;\n\
+                 export const malformed = `x${/*é",
+            ),
+            ("b.ts", "import './a';"),
+            ("c.ts", "import './a';"),
+        ]);
+        assert_eq!(
+            graph.dependencies("a.ts").collect::<Vec<_>>(),
+            ["b.ts", "c.ts"]
+        );
+        assert_eq!(graph.shortest_path("a.ts", "b.ts"), ["a.ts", "b.ts"]);
+        assert_eq!(graph.shortest_path("a.ts", "c.ts"), ["a.ts", "c.ts"]);
+        assert!(cycle_findings(&graph).is_empty());
     }
 }

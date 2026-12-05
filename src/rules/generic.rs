@@ -50,6 +50,10 @@ pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Findi
 
     for (path, source) in sources {
         let lines = GenericLines::new(source);
+        let (style_free, collections) =
+            generic_syntax_sources(path, source, large_number_enabled, inline_list_enabled);
+        let style_lines = style_free.as_deref().map(GenericLines::new);
+        let source_lines = style_lines.as_ref().unwrap_or(&lines);
         if todo_enabled || fixme_enabled {
             append_comment_markers(todo, fixme, path, &lines.raw, todo_enabled, fixme_enabled);
         }
@@ -60,10 +64,16 @@ pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Findi
             append_suspicious_command_arguments(command, path, &lines.raw);
         }
         if large_number_enabled && !excludes_large_number_file(path, source) {
-            append_large_numbers(large_number, path, &lines.raw);
+            append_large_numbers(large_number, path, &source_lines.raw);
         }
         if inline_list_enabled {
-            append_large_inline_lists(inline_list, path, source, &lines);
+            let collection_lines = collections.as_deref().map(GenericLines::new);
+            append_large_inline_lists(
+                inline_list,
+                path,
+                source,
+                collection_lines.as_ref().unwrap_or(source_lines),
+            );
         }
         if bool_branch_enabled {
             append_needless_bool_branches(bool_branch, path, &lines);
@@ -682,9 +692,8 @@ fn append_large_inline_lists(
     lines: &GenericLines<'_>,
 ) {
     if skips_inline_lists(path)
-        || lines
-            .raw
-            .iter()
+        || source
+            .lines()
             .take(10)
             .any(|line| GENERATED_HEADER.is_match(line))
     {
@@ -1217,4 +1226,5 @@ static DEPENDENCY_METADATA: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| 
 });
 
 include!("generic/suspicious.rs");
+include!("generic/syntax.rs");
 include!("generic/tests.rs");

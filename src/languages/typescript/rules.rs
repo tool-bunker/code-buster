@@ -2874,7 +2874,7 @@ impl CommentMaskState {
     }
 }
 
-fn without_comments(source: &str) -> String {
+pub(crate) fn without_comments(source: &str) -> String {
     let mut result = String::with_capacity(source.len());
     let mut state = CommentMaskState::Code;
     let mut index = 0;

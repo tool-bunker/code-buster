@@ -1,0 +1,28 @@
+{
+  "id": "shell-pipeline-subshell-update",
+  "language": "shell",
+  "group": "correctness",
+  "listingTitle": "Keep loop updates in the parent shell",
+  "title": "Keep pipeline loop updates in the parent shell",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "A while loop fed by a pipeline normally runs in a subshell in Bash, dash and ash. Its variable assignments do not update the parent shell; relying on that propagation is not portable in POSIX sh.",
+  "suggestion": "Redirect a file into the loop, or use process substitution in shells that support it, so the loop runs in the current shell. Preserve the producer's failure handling when changing how input is supplied.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["shell"],
+  "implementation": "src/languages/shell/rules/pipeline_updates.rs",
+  "languages": ["shell"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires a piped while loop, a direct scalar assignment or recognized arithmetic update in its body, and a later dollar-name or braced-name read outside the loop before a visible overwrite or scope boundary.",
+    "Analyzes Bash, dash, ash and portable sh; ksh and zsh pipeline behavior is not assumed equivalent. Bash files that may configure or query lastpipe, including launch options, tab-separated shopt commands and escaped or dynamic shopt arguments, are conservatively excluded except for explicit shopt -u lastpipe; job-control state is not used to prove propagation.",
+    "Tracks ordinary multiline and semicolon-separated loops, quoting, dollar-parenthesis and backtick command substitutions with their own quote scopes, and nested loop boundaries. Opaque subshell groups do not supply parent-read evidence, but later direct parent reads remain eligible. Function definitions or standalone brace groups inside the loop prevent inference; indirect writes, arrays, read-only header bindings and bare arithmetic variable reads are unresolved.",
+    "Reports one finding per pipeline loop, grouping changed bindings with update and parent-read locations. Control-flow feasibility, runtime builtin overrides and externally configured shell options are not evaluated."
+  ]
+}

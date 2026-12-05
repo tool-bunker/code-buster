@@ -1,0 +1,27 @@
+{
+  "id": "aspnet-cached-http-context",
+  "language": "csharp",
+  "group": "correctness",
+  "listingTitle": "Constructor-cached HttpContext",
+  "title": "Store IHttpContextAccessor rather than its current HttpContext",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "HttpContext belongs to the active request. Copying an injected IHttpContextAccessor.HttpContext into a field during construction can retain the wrong request or a null or completed context instead of accessing the current request.",
+  "suggestion": "Store the injected IHttpContextAccessor and read its HttpContext only when handling the current request. Copy immutable request data if it must outlive that request.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["csharp"],
+  "implementation": "src/languages/csharp/rules/aspnet_lifetimes.rs",
+  "languages": ["csharp"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires a constructor parameter resolved to canonical Microsoft.AspNetCore.Http.IHttpContextAccessor, a field typed as canonical HttpContext, and a direct unqualified or explicit this assignment of the accessor's HttpContext property to that field. Other objects' member writes do not establish own-field storage.",
+    "Resolves visible same-file namespace and type aliases conservatively; visible custom type declarations and ambiguous aliases suppress simple-name inference.",
+    "Does not infer object-typed fields, primary constructors, indirect helper assignments, cross-file imports or whole-program dependency-injection lifetimes. Storing the accessor or immediately reading context into a local is not a finding."
+  ]
+}

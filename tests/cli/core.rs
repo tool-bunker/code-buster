@@ -368,6 +368,72 @@ fn summary_reuses_and_invalidates_the_persistent_analysis_cache() {
 }
 
 #[test]
+fn svelte_label_alias_config_and_provider_changes_invalidate_cached_callers() {
+    let root = TempDirectory::new("cb-svelte-label-cache-root");
+    let cache = TempDirectory::new("cb-svelte-label-cache");
+    root.write("package.json", br#"{"devDependencies":{"@sveltejs/kit":"2","svelte":"5"}}"#);
+    root.write(
+        "svelte.config.js",
+        b"export default { kit: { files: { lib: 'src/lib' } } };\n",
+    );
+    root.write(
+        "src/Caller.svelte",
+        br#"<script>import Field from '$lib/Field.svelte';</script>
+<Field label="Name" forId="name"><input id="name" /></Field>"#,
+    );
+    root.write("src/standalone.svelte", b"<input />\n");
+    root.write(
+        "src/lib/Field.svelte",
+        br#"<script>export let label = ''; export let forId = '';</script>
+<label for={forId}>{label}</label><slot />"#,
+    );
+    root.write("src/other/Field.svelte", b"<slot />\n");
+    let cache_path = cache.path.to_str().unwrap();
+    let review = || {
+        let output = run_root_command(
+            "review",
+            &root.path,
+            &[
+                "--include", "src/**", "--only", "html-input-label", "--advisory",
+                "--verbose", "--format", "json", "--cache-dir", cache_path,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let locations = |report: &serde_json::Value| {
+        let mut values = report["findings"].as_array().unwrap().iter().map(|finding| {
+            assert_eq!(finding["code"], "html-input-label");
+            (finding["path"].as_str().unwrap().to_owned(), finding["line"].as_u64().unwrap())
+        }).collect::<Vec<_>>();
+        values.sort();
+        values
+    };
+    let named = vec![("src/standalone.svelte".to_owned(), 1)];
+    let unnamed = vec![
+        ("src/Caller.svelte".to_owned(), 2),
+        ("src/standalone.svelte".to_owned(), 1),
+    ];
+    assert_eq!(locations(&review()), named);
+    let cached = review();
+    assert_eq!(cached["manifest"]["cache"]["findingsHit"], true);
+    assert_eq!(locations(&cached), named);
+
+    root.write(
+        "svelte.config.js",
+        b"export default { kit: { files: { lib: 'src/other' } } };\r\n",
+    );
+    assert_eq!(locations(&review()), unnamed);
+    root.write(
+        "svelte.config.js",
+        b"export default { kit: { files: { lib: 'src/lib' } } };\n",
+    );
+    assert_eq!(locations(&review()), named);
+    root.write("src/lib/Field.svelte", b"<slot />\n");
+    assert_eq!(locations(&review()), unnamed);
+}
+
+#[test]
 fn selected_source_rules_do_not_populate_or_report_graph_cache_hits() {
     let root = TempDirectory::new("cb-selected-source-cache-root");
     let cache = TempDirectory::new("cb-selected-source-cache-directory");

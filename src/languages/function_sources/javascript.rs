@@ -217,20 +217,131 @@ fn javascript_matching_braces(source: &str) -> BTreeMap<usize, usize> {
 }
 
 pub(crate) fn mask_javascript_strings_and_comments(source: &str) -> String {
+    mask_javascript_source(source, false)
+}
+
+pub(crate) fn mask_javascript_strings_and_comments_with_interpolations(source: &str) -> String {
+    mask_javascript_source(source, true)
+}
+
+#[derive(Clone, Copy)]
+enum JavascriptMaskRegion {
+    Code {
+        braces: Option<usize>,
+        regex_allowed: bool,
+    },
+    Template,
+}
+
+fn mask_javascript_source(source: &str, template_expressions: bool) -> String {
     let bytes = source.as_bytes();
     let mut result = bytes.to_vec();
     let mut index = 0;
+    let mut parents = Vec::new();
+    let mut region = JavascriptMaskRegion::Code {
+        braces: None,
+        regex_allowed: true,
+    };
     while index < bytes.len() {
-        if bytes.get(index..index + 2) == Some(b"//") {
-            index = mask_javascript_line_comment(bytes, &mut result, index);
-        } else if bytes.get(index..index + 2) == Some(b"/*") {
-            index = mask_javascript_block_comment(bytes, &mut result, index);
-        } else if bytes[index] == b'/' && starts_javascript_regex_literal(source, index) {
-            index = mask_javascript_regex(bytes, &mut result, index);
-        } else if matches!(bytes[index], b'\'' | b'"' | b'`') {
-            index = mask_javascript_string(bytes, &mut result, index);
-        } else {
-            index += 1;
+        match region {
+            JavascriptMaskRegion::Template => {
+                if bytes[index] == b'\\' {
+                    index = mask_javascript_escape(bytes, &mut result, index);
+                } else if bytes.get(index..index + 2) == Some(b"${") {
+                    result[index..index + 2].fill(b' ');
+                    parents.push(region);
+                    region = JavascriptMaskRegion::Code {
+                        braces: Some(0),
+                        regex_allowed: true,
+                    };
+                    index += 2;
+                } else {
+                    if bytes[index] == b'`' {
+                        // Invariant: Template always has its saved Code parent on the stack.
+                        region = parents.pop().expect("template has a parent code region");
+                    }
+                    if !matches!(bytes[index], b'\n' | b'\r') {
+                        result[index] = b' ';
+                    }
+                    index += 1;
+                }
+            }
+            JavascriptMaskRegion::Code {
+                mut braces,
+                mut regex_allowed,
+            } => {
+                if bytes.get(index..index + 2) == Some(b"//") {
+                    index = mask_javascript_line_comment(bytes, &mut result, index);
+                    continue;
+                }
+                if bytes.get(index..index + 2) == Some(b"/*") {
+                    index = mask_javascript_block_comment(bytes, &mut result, index);
+                    continue;
+                }
+                if bytes[index] == b'/'
+                    && if template_expressions {
+                        regex_allowed
+                    } else {
+                        starts_javascript_regex_literal(source, index)
+                    }
+                {
+                    index = mask_javascript_regex(bytes, &mut result, index);
+                    regex_allowed = false;
+                } else if bytes[index] == b'`' && template_expressions {
+                    parents.push(JavascriptMaskRegion::Code {
+                        braces,
+                        regex_allowed: false,
+                    });
+                    region = JavascriptMaskRegion::Template;
+                    result[index] = b' ';
+                    index += 1;
+                    continue;
+                } else if matches!(bytes[index], b'\'' | b'"' | b'`') {
+                    index = mask_javascript_string(bytes, &mut result, index);
+                    regex_allowed = false;
+                } else if bytes[index] == b'}' && braces == Some(0) {
+                    result[index] = b' ';
+                    // Invariant: brace-counted code always has its saved Template parent.
+                    region = parents.pop().expect("interpolation has a parent template");
+                    index += 1;
+                    continue;
+                } else if is_javascript_identifier_byte(bytes[index]) {
+                    let start = index;
+                    while index < bytes.len() && is_javascript_identifier_byte(bytes[index]) {
+                        index += 1;
+                    }
+                    regex_allowed =
+                        javascript_token_allows_regex(&source[start..index], regex_allowed);
+                } else if matches!(bytes[index], b'+' | b'-')
+                    && bytes.get(index + 1) == Some(&bytes[index])
+                {
+                    regex_allowed = javascript_token_allows_regex(
+                        &source[index..index + 2],
+                        regex_allowed,
+                    );
+                    index += 2;
+                } else {
+                    if let Some(depth) = &mut braces {
+                        match bytes[index] {
+                            b'{' => *depth += 1,
+                            b'}' => *depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    if !bytes[index].is_ascii_whitespace() {
+                        regex_allowed = bytes[index].is_ascii()
+                            && javascript_token_allows_regex(
+                                &source[index..index + 1],
+                                regex_allowed,
+                            );
+                    }
+                    index += 1;
+                }
+                region = JavascriptMaskRegion::Code {
+                    braces,
+                    regex_allowed,
+                };
+            }
         }
     }
     String::from_utf8(result).expect("masking preserves UTF-8 bytes")
@@ -278,35 +389,50 @@ pub(crate) fn relative_javascript_module(path: &str, import: &str) -> Option<Str
 
 fn mask_javascript_line_comment(bytes: &[u8], result: &mut [u8], mut index: usize) -> usize {
     while index < bytes.len() && bytes[index] != b'\n' {
-        result[index] = b' ';
+        if bytes[index] != b'\r' {
+            result[index] = b' ';
+        }
         index += 1;
     }
     index
 }
 
 fn mask_javascript_block_comment(bytes: &[u8], result: &mut [u8], mut index: usize) -> usize {
-    result[index] = b' ';
-    result[index + 1] = b' ';
+    result[index..index + 2].fill(b' ');
     index += 2;
-    while index + 1 < bytes.len() && bytes.get(index..index + 2) != Some(b"*/") {
-        if bytes[index] != b'\n' {
+    while index < bytes.len() {
+        if bytes.get(index..index + 2) == Some(b"*/") {
+            result[index..index + 2].fill(b' ');
+            return index + 2;
+        }
+        if !matches!(bytes[index], b'\n' | b'\r') {
             result[index] = b' ';
         }
         index += 1;
-    }
-    if index + 1 < bytes.len() {
-        result[index] = b' ';
-        result[index + 1] = b' ';
-        index += 2;
     }
     index
 }
 
 pub(crate) fn javascript_regex_literal_end(source: &str, index: usize) -> Option<usize> {
+    if source.as_bytes().get(index) != Some(&b'/') {
+        return None;
+    }
+    javascript_regex_literal_end_after_token(
+        source,
+        index,
+        starts_javascript_regex_literal(source, index),
+    )
+}
+
+pub(crate) fn javascript_regex_literal_end_after_token(
+    source: &str,
+    index: usize,
+    regex_allowed: bool,
+) -> Option<usize> {
     let bytes = source.as_bytes();
-    if bytes.get(index) != Some(&b'/')
+    if !regex_allowed
+        || bytes.get(index) != Some(&b'/')
         || matches!(bytes.get(index + 1), Some(b'/' | b'*'))
-        || !starts_javascript_regex_literal(source, index)
     {
         return None;
     }
@@ -315,7 +441,11 @@ pub(crate) fn javascript_regex_literal_end(source: &str, index: usize) -> Option
 
 fn mask_javascript_regex(bytes: &[u8], result: &mut [u8], index: usize) -> usize {
     let end = javascript_regex_end(bytes, index);
-    result[index..end].fill(b' ');
+    for byte in &mut result[index..end] {
+        if !matches!(*byte, b'\n' | b'\r') {
+            *byte = b' ';
+        }
+    }
     end
 }
 
@@ -356,7 +486,7 @@ fn mask_javascript_string(bytes: &[u8], result: &mut [u8], mut index: usize) -> 
             continue;
         }
         let closes = bytes[index] == quote;
-        if bytes[index] != b'\n' {
+        if !matches!(bytes[index], b'\n' | b'\r') {
             result[index] = b' ';
         }
         index += 1;
@@ -378,7 +508,11 @@ fn javascript_escape_end(bytes: &[u8], index: usize) -> usize {
 
 fn mask_javascript_escape(bytes: &[u8], result: &mut [u8], index: usize) -> usize {
     let end = javascript_escape_end(bytes, index);
-    result[index..end].fill(b' ');
+    for byte in &mut result[index..end] {
+        if !matches!(*byte, b'\n' | b'\r') {
+            *byte = b' ';
+        }
+    }
     end
 }
 
@@ -422,8 +556,12 @@ fn starts_javascript_regex_literal(source: &str, slash: usize) -> bool {
     while index > 0 && is_javascript_identifier_byte(bytes[index - 1]) {
         index -= 1;
     }
+    javascript_keyword_allows_regex(&source[index..end])
+}
+
+fn javascript_keyword_allows_regex(keyword: &str) -> bool {
     matches!(
-        &source[index..end],
+        keyword,
         "await"
             | "case"
             | "delete"
@@ -437,6 +575,18 @@ fn starts_javascript_regex_literal(source: &str, slash: usize) -> bool {
             | "void"
             | "yield"
     )
+}
+
+pub(crate) fn javascript_token_allows_regex(token: &str, previous_regex_allowed: bool) -> bool {
+    if matches!(token, "++" | "--") {
+        return previous_regex_allowed;
+    }
+    javascript_keyword_allows_regex(token)
+        || matches!(
+            token,
+            "!" | "%" | "&" | "(" | "*" | "+" | "," | "-" | "/" | ":" | ";"
+                | "<" | "=" | ">" | "?" | "[" | "^" | "{" | "|" | "~"
+        )
 }
 
 fn is_javascript_identifier_byte(byte: u8) -> bool {
@@ -461,7 +611,10 @@ static JS_BLOCK_ARROW: LazyLock<Regex> =
 
 #[cfg(test)]
 mod javascript_source_tests {
-    use super::javascript_functions;
+    use super::{
+        javascript_functions, mask_javascript_strings_and_comments,
+        mask_javascript_strings_and_comments_with_interpolations,
+    };
 
     #[test]
     fn incomplete_javascript_does_not_abort_complete_function_extraction() {
@@ -486,6 +639,57 @@ mod javascript_source_tests {
                 })
                 .collect::<Vec<_>>(),
             [("complete", 1, 3, "function complete() {\n  return true;\n}",)]
+        );
+    }
+
+    #[test]
+    fn template_expression_masking_is_opt_in_and_preserves_nested_code() {
+        let source = r#"const text = `prose ${(() => {
+    const brace = "}";
+    const pattern = /}/;
+    return `nested ${load()}`;
+})()} tail`;"#;
+        let opaque = mask_javascript_strings_and_comments("const text = `prose ${load()}`;");
+        assert!(!opaque.contains("load"));
+        let evaluated = mask_javascript_strings_and_comments_with_interpolations(source);
+        assert!(evaluated.contains("load()"));
+        assert!(evaluated.contains("const brace"));
+        assert!(!evaluated.contains("prose"));
+        assert!(!evaluated.contains("nested"));
+        assert!(!evaluated.contains("tail"));
+        assert!(!evaluated.contains("/}/"));
+        assert_eq!(evaluated.len(), source.len());
+        assert_eq!(evaluated.lines().count(), source.lines().count());
+    }
+
+    #[test]
+    fn unterminated_javascript_comments_preserve_utf8_offsets_and_line_endings() {
+        for source in [
+            "/*é",
+            "/*雪",
+            "/*🙂",
+            "const text = `x${/*é",
+            "const text = `x${/*é\r\n雪",
+            "/*é\r\n🙂\n",
+            "//é\r\nnext()",
+            "'é\r\n雪'",
+        ] {
+            for masked in [
+                mask_javascript_strings_and_comments(source),
+                mask_javascript_strings_and_comments_with_interpolations(source),
+            ] {
+                assert_eq!(masked.len(), source.len(), "{source:?}");
+                for (offset, byte) in source.bytes().enumerate() {
+                    if matches!(byte, b'\r' | b'\n') {
+                        assert_eq!(masked.as_bytes()[offset], byte, "{source:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(mask_javascript_strings_and_comments("/*é"), "    ");
+        assert_eq!(
+            mask_javascript_strings_and_comments_with_interpolations("`x${/*é"),
+            "        "
         );
     }
 }

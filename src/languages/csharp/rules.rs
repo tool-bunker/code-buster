@@ -8,6 +8,8 @@ use crate::config::Config;
 use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
 
+mod aspnet_lifetimes;
+
 pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
     let prefers_file_scoped_namespaces = fs::read_to_string(config.root.join(".editorconfig"))
         .ok()
@@ -73,6 +75,7 @@ fn analyze_source(path: &str, source: &str, prefers_file_scoped_namespaces: bool
         track_archive_paths(&mut state, index, &legacy_line);
         analyze_security(&mut state, index, &line);
     }
+    aspnet_lifetimes::analyze(&mut state, source);
     state.findings
 }
 
@@ -1267,6 +1270,7 @@ enum CommentScanState {
     BlockComment,
     LineComment,
     Quoted { delimiter: char, verbatim: bool },
+    Raw { width: usize },
 }
 
 struct CommentScanner {
@@ -1274,6 +1278,7 @@ struct CommentScanner {
     result: String,
     state: CommentScanState,
     index: usize,
+    mask_strings: bool,
 }
 
 impl CommentScanner {
@@ -1283,7 +1288,14 @@ impl CommentScanner {
             result: String::with_capacity(source.len()),
             state: CommentScanState::Code,
             index: 0,
+            mask_strings: false,
         }
+    }
+
+    fn code_mask(source: &str) -> String {
+        let mut scanner = Self::new(source);
+        scanner.mask_strings = true;
+        scanner.scan()
     }
 
     fn scan(mut self) -> String {
@@ -1298,18 +1310,57 @@ impl CommentScanner {
                     delimiter,
                     verbatim,
                 } => self.scan_quoted(character, next, delimiter, verbatim),
+                CommentScanState::Raw { width } => self.scan_raw(character, width),
             }
             self.index += 1;
         }
         self.result
     }
 
+    fn push_quoted(&mut self, character: char) {
+        if self.mask_strings && !matches!(character, '\n' | '\r') {
+            self.result
+                .extend(std::iter::repeat_n(' ', character.len_utf8()));
+        } else {
+            self.result.push(character);
+        }
+    }
+
+    fn scan_raw(&mut self, character: char, width: usize) {
+        if character == '"'
+            && self.characters[self.index..]
+                .iter()
+                .take_while(|candidate| **candidate == '"')
+                .count()
+                >= width
+        {
+            for _ in 0..width {
+                self.push_quoted('"');
+            }
+            self.index += width - 1;
+            self.state = CommentScanState::Code;
+        } else if matches!(character, '\n' | '\r') {
+            self.result.push(character);
+        } else {
+            // Legacy line-based consumers cannot carry a multiline raw-literal
+            // state. Keep its contents opaque in both scanner views.
+            self.result
+                .extend(std::iter::repeat_n(' ', character.len_utf8()));
+        }
+    }
+
     fn scan_block_comment(&mut self, character: char, next: Option<char>) {
         if character == '*' && next == Some('/') {
             self.state = CommentScanState::Code;
             self.index += 1;
+            if self.mask_strings {
+                self.result.push_str("  ");
+            }
         } else if character == '\n' {
             self.result.push('\n');
+        } else if self.mask_strings {
+            self.result
+                .extend(std::iter::repeat_n(' ', character.len_utf8()));
         }
     }
 
@@ -1317,6 +1368,9 @@ impl CommentScanner {
         if character == '\n' {
             self.state = CommentScanState::Code;
             self.result.push('\n');
+        } else if self.mask_strings {
+            self.result
+                .extend(std::iter::repeat_n(' ', character.len_utf8()));
         }
     }
 
@@ -1327,15 +1381,15 @@ impl CommentScanner {
         delimiter: char,
         verbatim: bool,
     ) {
-        self.result.push(character);
+        self.push_quoted(character);
         if !verbatim && character == '\\' {
             if let Some(escaped) = next {
-                self.result.push(escaped);
+                self.push_quoted(escaped);
                 self.index += 1;
             }
         } else if character == delimiter {
             if verbatim && next == Some(delimiter) {
-                self.result.push(delimiter);
+                self.push_quoted(delimiter);
                 self.index += 1;
             } else {
                 self.state = CommentScanState::Code;
@@ -1347,11 +1401,17 @@ impl CommentScanner {
         if character == '/' && next == Some('/') {
             self.state = CommentScanState::LineComment;
             self.index += 1;
+            if self.mask_strings {
+                self.result.push_str("  ");
+            }
             return;
         }
         if character == '/' && next == Some('*') {
             self.state = CommentScanState::BlockComment;
             self.index += 1;
+            if self.mask_strings {
+                self.result.push_str("  ");
+            }
             return;
         }
         if character == '"' {
@@ -1362,7 +1422,11 @@ impl CommentScanner {
                 verbatim: false,
             };
         }
-        self.result.push(character);
+        if matches!(character, '"' | '\'') {
+            self.push_quoted(character);
+        } else {
+            self.result.push(character);
+        }
     }
 
     fn scan_double_quote(&mut self) {
@@ -1372,9 +1436,10 @@ impl CommentScanner {
             .count();
         if width >= 3 {
             for _ in 1..width {
-                self.result.push('"');
+                self.push_quoted('"');
             }
             self.index += width - 1;
+            self.state = CommentScanState::Raw { width };
         } else {
             self.state = CommentScanState::Quoted {
                 delimiter: '"',

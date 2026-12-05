@@ -1,0 +1,244 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+static BATCH_LOOP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)\bfor\s*\(\s*let\s+(?P<cursor>[A-Za-z_$][\w$]*)\s*=\s*0\s*;
+        \s*(?P<test>[A-Za-z_$][\w$]*)\s*<\s*(?P<list>[A-Za-z_$][\w$]*)\s*\.\s*length\s*;
+        \s*(?P<update>[A-Za-z_$][\w$]*)\s*\+=\s*(?P<stride>[A-Za-z_$][\w$]*|[1-9][0-9]*)\s*\)\s*\{",
+    )
+    .expect("bounded batch loop header regex")
+});
+static BATCH_JOIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)\A\s*(?P<await>await)\s+Promise\s*\.\s*all\s*\(
+        \s*(?P<list>[A-Za-z_$][\w$]*)\s*\.\s*slice\s*\(
+        \s*(?P<start>[A-Za-z_$][\w$]*)\s*,\s*(?P<end>[A-Za-z_$][\w$]*)\s*\+\s*(?P<stride>[A-Za-z_$][\w$]*|[1-9][0-9]*)\s*\)
+        \s*\.\s*map\s*\(\s*",
+    )
+    .expect("bounded batch join regex")
+});
+static ITEM_CALLBACK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)\A(?P<bindings>[A-Za-z_$][\w$]*|\(\s*(?:[A-Za-z_$][\w$]*|\[
+        \s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*\]|\{
+        \s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*\})\s*\))
+        \s*=>\s*[A-Za-z_$][\w$]*\s*\(\s*(?P<args>[\w$.,\s]+)\)\s*,?\s*\)\s*,?\s*\)\s*;\s*\z",
+    )
+    .expect("bounded batch callback regex")
+});
+static FIXED_BOUND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*([1-9][0-9]*)\s*;")
+        .expect("bounded batch const stride regex")
+});
+static PROMISE_ALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bPromise\s*\.\s*all\b").expect("bounded batch runtime join regex")
+});
+
+pub(super) fn awaited_lines<'a>(
+    source: &'a str,
+    syntax: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    let mut candidates = BATCH_LOOP.captures_iter(syntax).peekable();
+    let unmodified_join = candidates.peek().is_some()
+        && super::unshadowed_global(syntax, "Promise")
+        && PROMISE_ALL.find_iter(syntax).all(|member| {
+            syntax[..member.start()].trim_end().ends_with('.')
+                || syntax[member.end()..].trim_start().starts_with('(')
+        });
+    unmodified_join
+        .then_some(candidates)
+        .into_iter()
+        .flatten()
+        .filter_map(move |candidate| {
+            let header = candidate.get(0)?;
+            let close = super::super::matching_delimiter(syntax, header.end() - 1, b'{', b'}')?;
+            let body = &syntax[header.end()..close];
+            // Avoid certifying another await on this line or a nested/continued expression.
+            let join = BATCH_JOIN.captures(body)?;
+            let awaited = header.end() + join.name("await")?.start();
+            let (cursor, list, stride) = (
+                &candidate["cursor"],
+                &candidate["list"],
+                &candidate["stride"],
+            );
+            if cursor != &candidate["test"]
+                || cursor != &candidate["update"]
+                || cursor != &join["start"]
+                || cursor != &join["end"]
+                || list != &join["list"]
+                || stride != &join["stride"]
+                || cursor == list
+                || !item_callback(&body[join.get(0)?.end()..], [cursor, list, stride])
+                || !fixed_stride(syntax, header.start(), close, stride)
+                || super::has_unmasked_literal(&source[header.start()..close])
+            {
+                return None;
+            }
+            let before = &syntax[..awaited];
+            before
+                .rsplit('\n')
+                .next()?
+                .trim()
+                .is_empty()
+                .then(|| before.bytes().filter(|byte| *byte == b'\n').count())
+        })
+}
+
+fn item_callback(source: &str, loop_names: [&str; 3]) -> bool {
+    let Some(callback) = ITEM_CALLBACK.captures(source) else {
+        return false;
+    };
+    let bindings = &callback["bindings"];
+    let identifiers = &*super::super::JAVASCRIPT_IDENTIFIERS;
+    !identifiers
+        .find_iter(bindings)
+        .any(|binding| loop_names.contains(&binding.as_str()))
+        && callback["args"].split(',').all(|argument| {
+            super::item_argument_root(argument).is_some_and(|root| {
+                identifiers
+                    .find_iter(bindings)
+                    .any(|binding| binding.as_str() == root)
+            })
+        })
+}
+
+fn fixed_stride(source: &str, start: usize, end: usize, stride: &str) -> bool {
+    if stride.as_bytes()[0].is_ascii_digit() {
+        // Array lengths fit in u32, so cursor + stride stays an exact JS integer.
+        return stride.parse::<u32>().is_ok();
+    }
+    let Some(bound) = FIXED_BOUND
+        .captures_iter(&source[..start])
+        .find(|bound| &bound[1] == stride)
+    else {
+        return false;
+    };
+    if bound[2].parse::<u32>().is_err()
+        || super::super::JAVASCRIPT_IDENTIFIERS
+            .find_iter(source)
+            .filter(|token| token.as_str() == stride)
+            .count()
+            != 3
+    {
+        return false;
+    }
+    let Some(declaration) = bound.get(0) else {
+        return false;
+    };
+    let before = &source[..declaration.start()];
+    if before.trim_end().ends_with('(') {
+        // A const in a for header does not bind a later sibling loop.
+        return false;
+    }
+    // The unique const declaration must be in a block enclosing the loop, or at module scope.
+    let mut closed = 0;
+    for (offset, byte) in before.as_bytes().iter().enumerate().rev() {
+        match byte {
+            b'}' => closed += 1,
+            b'{' if closed == 0 => {
+                return super::super::matching_delimiter(source, offset, b'{', b'}')
+                    .is_some_and(|block_end| end < block_end);
+            }
+            b'{' => closed -= 1,
+            _ => {}
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::loop_findings;
+
+    const BATCH: &str = "async function run(rasters) {\nif (background) {\nfor (let i = 0; i < rasters.length; i += 4) {\n// Bound the memory used by in-flight encodes.\nawait Promise.all(rasters.slice(i, i + 4).map(([name, bitmap]) => store(name, bitmap)));\n}\n}\n}";
+
+    #[test]
+    fn recognizes_bounded_batches_without_domain_names() {
+        for source in [
+            BATCH.to_owned(),
+            format!(
+                "const BATCH_SIZE = 4;\n{}",
+                BATCH.replace('4', "BATCH_SIZE")
+            ),
+            BATCH
+                .replace('4', "CAP")
+                .replace("if (background) {", "if (background) {\nconst CAP = 3;"),
+            BATCH.replace(
+                ".map(([name, bitmap]) => store(name, bitmap))",
+                "\n.map(item => store(item.bitmap))\n",
+            ),
+            BATCH.replace("// Bound", "// café: bound"),
+            BATCH.replace('\n', "\r\n"),
+        ] {
+            assert!(loop_findings(&source).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn retains_unproven_batch_joins() {
+        for source in [
+            BATCH.replace("i + 4", "i + 3"),
+            BATCH.replace('4', "0"),
+            BATCH.replace("i + 4", "j + 4"),
+            BATCH.replace("rasters.slice", "other.slice"),
+            BATCH.replace("i < rasters.length", "i < other.length"),
+            BATCH.replace("rasters.slice(i, i + 4)", "rasters"),
+            BATCH.replace("store(name, bitmap)", "{ void store(name, bitmap); }"),
+            BATCH.replace("store(name, bitmap)", "store(globalBitmap)"),
+            BATCH.replace("store(name, bitmap)", "store(name, bitmap).then(track)"),
+            BATCH.replace(")));", ")))`${detach()}`;"),
+            BATCH.replace("rasters)", "rasters, Promise)"),
+            format!("Promise.all = join;\n{BATCH}"),
+            format!("globalThis.Promise = custom;\n{BATCH}"),
+            format!("let CAP = 4;\n{}", BATCH.replace('4', "CAP")),
+            format!(
+                "if (other) {{ const CAP = 4; }}\n{}",
+                BATCH.replace('4', "CAP")
+            ),
+            format!("// const CAP = 4;\n{}", BATCH.replace('4', "CAP")),
+            BATCH.replace(")));", ")));\nrecordBatch();"),
+        ] {
+            let findings = loop_findings(&source);
+            assert_eq!(findings.len(), 1, "{source}");
+            let await_line = source.lines().position(|line| line.starts_with("await "));
+            assert_eq!(Some(findings[0].line), await_line.map(|line| line + 1));
+            assert_eq!(findings[0].path, "src/worker.ts");
+            assert_eq!(findings[0].confidence, "medium");
+            assert!(findings[0].related_files.is_empty());
+        }
+    }
+
+    #[test]
+    fn does_not_borrow_stride_from_an_earlier_for_header() {
+        let source = format!(
+            "for (const CAP = 4; ready; next()) {{}}\n{}",
+            BATCH.replace('4', "CAP")
+        );
+        let findings = loop_findings(&source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 6);
+        assert!(findings[0].related_files.is_empty());
+    }
+
+    #[test]
+    fn retains_advice_for_batches_with_extra_async_work() {
+        let source = BATCH.replace(")));", ")));\nawait notifyBatch();");
+        let findings = loop_findings(&source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 5);
+        assert_eq!(findings[0].related_files, ["src/worker.ts:6"]);
+    }
+
+    #[test]
+    fn does_not_suppress_neighboring_async_work() {
+        let source = BATCH.replace(
+            "if (background) {",
+            "for (const item of rasters) {\nawait encode(item);\n}\nif (background) {",
+        );
+        let findings = loop_findings(&source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 3);
+    }
+}

@@ -323,6 +323,10 @@ fn is_auxiliary_metadata_file(relative: &str) -> bool {
             "pubspec.yaml",
             "pyproject.toml",
             "rust-toolchain.toml",
+            "svelte.config.js",
+            "svelte.config.mjs",
+            "svelte.config.cjs",
+            "svelte.config.ts",
             "Makefile",
         ]
         .contains(&name)

@@ -7,6 +7,8 @@ use crate::findings::{CodeFlowStep, Finding, Severity};
 use crate::function_sources::{self, FunctionSource};
 use crate::rule_catalog;
 
+mod copy_lock_receiver;
+
 pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     let go_sources = sources
         .iter()
@@ -15,6 +17,7 @@ pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
         .collect::<BTreeMap<_, _>>();
     let functions = function_sources::extract(&go_sources);
     let mut findings = Vec::new();
+    findings.extend(copy_lock_receiver::analyze(&go_sources));
     findings.extend(defer_in_loop(&go_sources));
     findings.extend(deferred_close_before_error_check(&functions));
     findings.extend(derived_context_cancel(&functions));

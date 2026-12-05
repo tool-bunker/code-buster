@@ -9,14 +9,15 @@
   "legacyGroup": "nim-style",
   "why": "This frontend construct can weaken accessibility, security, or maintainability.",
   "suggestion": "Use the safer accessible frontend pattern described by the rule.",
-  "version": 3,
+  "version": 14,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
     "style"
   ],
   "requirements": [
-    "sourceText"
+    "sourceText",
+    "projectSources"
   ],
   "packs": [
     "html",
@@ -29,6 +30,18 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Customized built-in inputs with both `is` and non-empty `label` attributes are treated as labeled component contracts."
+    "Customized built-in inputs with both `is` and non-empty `label` attributes are treated as labeled component contracts.",
+    "Svelte recognizes adjacent, directly imported ui-sdk FieldLabel and Input children of the same imported Field. It does not infer context through arbitrary wrappers or conditional children. Field labeling uses the SDK's aria-labelledby contract even when native id or for props are explicit.",
+    "Selected Svelte sources can establish native labels supplied by resolved default component imports. Inference requires simple exported string props, a native label with matching for/text props (optionally guarded by that text prop), and an unconditional default slot. A const identifier exposed by the default slot can also establish a single-interpolation label target through a matching let binding. Only one native input with an exactly matching caller target and no competing matching element IDs in either the provider or caller is accepted; unknown child components, named slots, snippets, spread overrides, and shadowed imports remain conservative.",
+    "Repeated non-control siblings do not invalidate an otherwise proven projected label. Inputs or wrappers inside repeated or unrendered template regions remain unresolved, as do arbitrary dynamic rendering and markup injection.",
+    "Local component imports may resolve through explicit relative paths, nearest-package literal internal imports, unambiguous explicit TypeScript path mappings, or source-established SvelteKit library configuration. Configuration is never executed. Missing providers, conflicting or dynamic mappings, unresolved inheritance and arbitrary package imports do not establish a label contract.",
+    "A producer may rely on external labels only when a stable public input-ID mapping and names at every observed resolved consumer are source-established. Direct and destructuring writes invalidate public binding defaults; property reads, member targets and recognized local declaration shadows do not mutate that binding. Missing or mismatched names, shadowed identities, re-exports and indirect module references to that producer retain advice; an arbitrary id alone is not a label. This is selected-source evidence, not proof about computed imports, unknown external consumers or runtime rendering.",
+    "Conditional forwarding uses branch identity, not textual resemblance: alternatives of the same if/else chain do not coexist, while independent conditionals can. A render origin is excluded for a caller only by supported strict string comparisons on stable public props and literal caller values or defaults. Unsupported conditions and values remain potentially active; repeated controls, source shadows, mutations, spreads and bound props do not establish inactivity.",
+    "Resolved local content components may preserve an existing projected label when their selected source contains no controls, target IDs, native labels, spreads, actions or opaque rendering. Slotless renderers require self-closing calls; transparent containers require one unconditional default slot with no fallback and no foreign-namespace content. Empty named slots do not certify named caller content. A native svelte:element container requires a stable literal public default or literal caller override; bound, dynamic, shadowed, missing or conflicting contracts remain unresolved. This establishes no name without the independently matched label/for/id contract and does not execute component scripts or certify runtime DOM behavior.",
+    "Literal non-whitespace title text supplies a native input name fallback, including default SDK inputs whose native attributes are forwarded. Simple Svelte string literals and nonempty literal portions of quoted interpolation are recognized; unknown bindings, shorthand values, escaped/computed JavaScript and template-marked HTML remain unresolved. HTML whitespace references do not establish text, while JavaScript literal strings are not HTML-entity decoded. Recognizing a title does not certify its visual purpose, usability or overall accessibility.",
+    "Svelte component names are case-sensitive. For SDK-owned controls, only the exact named Input export from @ui-sdk/svelte/input (including capitalized component aliases) supplies that SDK contract; unresolved external and member components are not assumed to be native inputs. Lowercase tag names remain native elements even when a script imports a same-named alias.",
+    "Native labels containing SDK inputs supply implicit association only without a for attribute; explicit targets must match the input ID. This does not change the default SDK FieldLabel aria-labelledby contract.",
+    "Svelte markup bindings shadow imported identities within their lexical template scopes. Destructuring and module-to-instance shadow checks conservatively treat all identifiers in a binding pattern as possible bindings.",
+    "Inputs with spread props or custom render snippets are unresolved rather than assumed to render unnamed native controls. Explicitly referenced SDK labels can supply names even when hidden, including their hidden descendants; hidden descendants of a visible label do not alone establish text. Visibility recognizes explicit hidden attributes and inline styles, not external CSS or the runtime value of general expressions."
   ]
 }

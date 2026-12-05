@@ -343,6 +343,168 @@ static const int rows[][13] = {\n\
     }
 
     #[test]
+    fn distinguishes_named_imports_from_runtime_collections() {
+        let findings = analyze(
+            &sources(&[
+                (
+                    "Panel.svelte",
+                    r#"<script lang="ts">
+  import { A,B,C,D,E,F,G,H,I,J,K,L,M } from 'icons';
+  import Widget, { A as A2,B as B2,C as C2,D as D2,E as E2,F as F2,G as G2,H as H2,I as I2,J as J2,K as K2,L as L2,M as M2 } from 'more'; const live = [0,1,2,3,4,5,6,7,8,9,10,11,12];
+  import type
+    { T1,T2,T3,T4,T5,T6,T7,T8,T9,T10,T11,T12,T13 }
+    from 'types';
+  /* import { A,B,C,D,E,F,G,H,I,J,K,L,M } from 'ignored'; */
+  const text = "import { A,B,C,D,E,F,G,H,I,J,K,L,M } from 'ignored'";
+</script>
+<style>
+  .box { font-family: a,b,c,d,e,f,g,h,i,j,k,l,m; }
+</style>"#,
+                ),
+                (
+                    "module.mjs",
+                    r#"import /* named */ { A,B,C,D,E,F,G,H,I,J,K,L,M } from './values.js'
+const result = import(makeUrl({ a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9,j:10,k:11,l:12,m:13 }));
+"#,
+                ),
+                ("runtime.py", "values = [0,1,2,3,4,5,6,7,8,9,10,11,12]"),
+            ]),
+            &config(),
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| finding.code == "large-inline-list")
+                .map(|finding| (finding.path.as_str(), finding.line, finding.confidence.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Panel.svelte", 3, "medium"),
+                ("module.mjs", 2, "medium"),
+                ("runtime.py", 1, "medium"),
+            ]
+        );
+    }
+
+    #[test]
+    fn distinguishes_typescript_const_numeric_tables_from_runtime_collections() {
+        let findings = analyze(
+            &sources(&[(
+                "tables.ts",
+                r#"export const factors = [1 / 8, 1 / 6, 1 / 5, 1 / 4, 1 / 3, 1 / 2, 1, 2, 3, 4, 5, 6, 8, 12, 18, 28, 38, 50, 70, 90, 128] as const;
+const data = [
+  [-0.125, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1_000, 12345678] as const,
+];
+const large = [0,1,2,3,4,5,6,7,8,9,10,11,12345679] as const;
+const mutable = [0,1,2,3,4,5,6,7,8,9,10,11,12];
+const evaluated = [getValue(),1,2,3,4,5,6,7,8,9,10,11,12] as const;
+const mixed = ['label',1,2,3,4,5,6,7,8,9,10,11,12] as const;
+const computed = [here / 2,1,2,3,4,5,6,7,8,9,10,11,12] as const;
+const residual = [0,1,2,3,4,5,6,7,8,9,10,11,12] as const; run([0,1,2,3,4,5,6,7,8,9,10,11,12]);
+const measured =
+    [-0.125, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1_000, 1 / 20] as const;
+"#,
+            )]),
+            &config(),
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| {
+                    matches!(finding.code.as_str(), "large-inline-list" | "large-number-ungrouped")
+                })
+                .map(|finding| (finding.code.as_str(), finding.path.as_str(), finding.line))
+                .collect::<Vec<_>>(),
+            vec![
+                ("large-number-ungrouped", "tables.ts", 3),
+                ("large-number-ungrouped", "tables.ts", 5),
+                ("large-inline-list", "tables.ts", 3),
+                ("large-inline-list", "tables.ts", 6),
+                ("large-inline-list", "tables.ts", 7),
+                ("large-inline-list", "tables.ts", 8),
+                ("large-inline-list", "tables.ts", 9),
+                ("large-inline-list", "tables.ts", 10),
+            ]
+        );
+    }
+
+    #[test]
+    fn numeric_const_tables_allow_comments_and_typescript_component_scripts() {
+        let findings = analyze(
+            &sources(&[
+                (
+                    "tables.ts",
+                    "const levels = [0,1,2,3,4,5,6,7,8,9,10,11, /* 'label, not a value' */12] as const;\r\n\
+const mixed = [0,1,2,3,4,5,6,7,8,9,10,11,'twelve'] as const;\r\n\
+const computed = [0,1,2,3,4,5,6,7,8,9,10,11,getValue()] as const;\r\n",
+                ),
+                (
+                    "Numbers.svelte",
+                    "<script lang=\"ts\">\r\n\
+const levels = [0,1,2,3,4,5,6,7,8,9,10,11, /* data */12] as const;\r\n\
+const mutable = [0,1,2,3,4,5,6,7,8,9,10,11,12];\r\n\
+</script>\r\n",
+                ),
+            ]),
+            &config(),
+        );
+        assert_eq!(
+            findings.iter()
+                .filter(|finding| finding.code == "large-inline-list")
+                .map(|finding| (finding.path.as_str(), finding.line))
+                .collect::<Vec<_>>(),
+            vec![("Numbers.svelte", 3), ("tables.ts", 2), ("tables.ts", 3)]
+        );
+    }
+
+    #[test]
+    fn excludes_svelte_styles_without_hiding_script_or_template_decimals() {
+        let findings = analyze(
+            &sources(&[
+                (
+                    "Palette.svelte",
+                    r##"<script module>
+  const sample = '<style>'; const first = 12345678; // 87654321
+</script>
+<!-- <style> -->
+{'<style>'}<p data-example="<style>">{23456789}</p>
+<style data-example="a > b">
+  .box { background: repeating-linear-gradient(45deg, #16121985, #12345678); }
+  .image { background-image: url(http://example.com/image.png); } </style><script> const last = 34567890; const values = [0,1,2,3,4,5,6,7,8,9,10,11,12]; </script>
+"##,
+                ),
+                (
+                    "other.js",
+                    "const sample = '<style>'; const outside = 45678901; const end = '</style>';",
+                ),
+            ]),
+            &config(),
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| {
+                    matches!(finding.code.as_str(), "large-inline-list" | "large-number-ungrouped")
+                })
+                .map(|finding| {
+                    (
+                        finding.code.as_str(),
+                        finding.path.as_str(),
+                        finding.line,
+                        finding.confidence.as_str(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                ("large-number-ungrouped", "Palette.svelte", 2, "high"),
+                ("large-number-ungrouped", "Palette.svelte", 5, "high"),
+                ("large-number-ungrouped", "Palette.svelte", 8, "high"),
+                ("large-number-ungrouped", "other.js", 1, "high"),
+                ("large-inline-list", "Palette.svelte", 8, "medium"),
+            ]
+        );
+    }
+
+    #[test]
     fn distinguishes_command_literals_from_split_argument_lists() {
         let findings = analyze(
             &sources(&[

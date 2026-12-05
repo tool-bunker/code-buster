@@ -422,7 +422,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
 
     match command.as_deref() {
         Some("version") => Ok(Command::Version),
-        Some("summary") => Ok(Command::Summary(options)),
+        Some("summary") | None => Ok(Command::Summary(options)),
         Some("update") => Ok(Command::Update(options)),
         Some("quality") => Ok(Command::Quality(options, quality_view)),
         Some("review") => {
@@ -478,7 +478,6 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             include_vendored: options.include_vendored,
         })),
         Some(value) => Err(format!("Unknown Code Buster command: {value}")),
-        None => Ok(Command::Summary(options)),
     }
 }
 

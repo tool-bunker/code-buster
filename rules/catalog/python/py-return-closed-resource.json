@@ -1,0 +1,28 @@
+{
+  "id": "py-return-closed-resource",
+  "language": "python",
+  "group": "correctness",
+  "listingTitle": "Do not return a context-managed file handle",
+  "title": "Do not return a context-managed file handle",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "Returning a file handle from inside its builtin open context exits the with block and closes the file before the caller can use it.",
+  "suggestion": "Return the file contents, open the file in the caller, or yield it from a context manager so its lifetime includes the caller's use.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["python"],
+  "implementation": "src/languages/python/rules/return_closed_resource.rs",
+  "languages": ["python"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Tracks only direct identifier returns from block-form with statements binding an unshadowed builtin open call in the same function; multiline declarations, parenthesized returns and multiple context items are supported.",
+    "Qualified io.open calls, aliases, custom context managers, inline suites, returned attributes, derived values and indirect ownership transfers are not inferred.",
+    "Any visible rebinding in later context items or the tracked with suite, including assignment expressions, global or nonlocal declarations for the handle name, wildcard imports, dynamic namespace access and ambiguous open bindings conservatively suppress detection; control-flow feasibility is not evaluated.",
+    "Inline rebinding is recognized only in compound-statement suites, not expression or annotation colon suffixes. Runtime monkey-patching, external namespace mutation and ownership changes hidden in arbitrary helpers are not resolved; identifiers are limited to ASCII Python names."
+  ]
+}

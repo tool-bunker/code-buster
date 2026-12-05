@@ -5,11 +5,23 @@ use regex::Regex;
 
 use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
+use crate::source_analysis_context::SourceAnalysisContext;
 
-pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+#[cfg(test)]
+mod svelte_alias_tests;
+#[cfg(test)]
+mod svelte_delegated_tests;
+mod svelte_inputs;
+#[cfg(test)]
+mod svelte_label_tests;
+
+pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+    let sources = context.sources();
     let mut findings = Vec::new();
+    let resolver = svelte_inputs::ComponentResolver::new(context.auxiliary_files());
+    let project_labels = svelte_inputs::ProjectLabels::new(sources, &resolver);
     for (path, source) in sources.iter().filter(|(path, _)| is_markup_path(path)) {
-        analyze_file(path, source, &mut findings);
+        analyze_file(path, source, &project_labels, &mut findings);
     }
     findings
 }
@@ -19,7 +31,12 @@ fn is_markup_path(path: &str) -> bool {
     path.ends_with(".html") || path.ends_with(".htm") || path.ends_with(".svelte")
 }
 
-fn analyze_file(path: &str, source: &str, findings: &mut Vec<Finding>) {
+fn analyze_file(
+    path: &str,
+    source: &str,
+    project_labels: &svelte_inputs::ProjectLabels<'_>,
+    findings: &mut Vec<Finding>,
+) {
     let markup = mask_html_comments(source);
     let active_markup = mask_escaped_markup(&markup);
     let semantic_markup = mask_html_raw_text(&active_markup);
@@ -27,7 +44,11 @@ fn analyze_file(path: &str, source: &str, findings: &mut Vec<Finding>) {
     analyze_media_accessibility(path, &semantic_markup, is_svelte, findings);
     let lines = source.split('\n').collect::<Vec<_>>();
     let masked_lines = active_markup.split('\n').collect::<Vec<_>>();
-    let input_label_lines = inputs_without_label(&active_markup);
+    let input_label_lines = if is_svelte {
+        svelte_inputs::unlabelled_lines(path, &active_markup, &semantic_markup, project_labels)
+    } else {
+        inputs_without_label(&active_markup)
+    };
 
     {
         let mut analyzer = HtmlLineAnalyzer {
@@ -276,6 +297,7 @@ struct MarkupTagScanner<'a> {
     source: &'a str,
     bytes: &'a [u8],
     cursor: usize,
+    svelte: bool,
 }
 
 impl<'a> MarkupTagScanner<'a> {
@@ -284,6 +306,14 @@ impl<'a> MarkupTagScanner<'a> {
             source,
             bytes: source.as_bytes(),
             cursor: 0,
+            svelte: false,
+        }
+    }
+
+    fn svelte(source: &'a str) -> Self {
+        Self {
+            svelte: true,
+            ..Self::new(source)
         }
     }
 
@@ -293,6 +323,10 @@ impl<'a> MarkupTagScanner<'a> {
             match byte {
                 delimiter @ (b'"' | b'\'' | b'`') => {
                     index = self.quoted_end(index + 1, delimiter)?;
+                    continue;
+                }
+                b'{' if self.svelte => {
+                    index = svelte_inputs::expression_end(self.source, index)?;
                     continue;
                 }
                 b'{' => braces += 1,
@@ -321,11 +355,16 @@ impl<'a> Iterator for MarkupTagScanner<'a> {
     type Item = MarkupTag<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(relative) = self.bytes[self.cursor..]
-            .iter()
-            .position(|byte| *byte == b'<')
-        {
-            let start = self.cursor + relative;
+        while self.cursor < self.bytes.len() {
+            if self.svelte && self.bytes[self.cursor] == b'{' {
+                self.cursor = svelte_inputs::expression_end(self.source, self.cursor)?;
+                continue;
+            }
+            if self.bytes[self.cursor] != b'<' {
+                self.cursor += 1;
+                continue;
+            }
+            let start = self.cursor;
             let mut index = start + 1;
             let closing = self.bytes.get(index) == Some(&b'/');
             index += usize::from(closing);
@@ -334,11 +373,9 @@ impl<'a> Iterator for MarkupTagScanner<'a> {
                 self.cursor = index.saturating_add(1);
                 continue;
             }
-            while self
-                .bytes
-                .get(index)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':'))
-            {
+            while self.bytes.get(index).is_some_and(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':' | b'.' | b'_' | b'$')
+            }) {
                 index += 1;
             }
             let name_end = index;
@@ -605,6 +642,7 @@ fn input_has_label(source: &str, tag: &str, offset: usize, labels: &LabelIndex<'
     !id.is_empty() && labels.targets.contains(id)
         || !bound_id.is_empty() && labels.bound_targets.contains(bound_id)
         || is_inside_label(source, offset)
+        || svelte_inputs::input_has_title(tag, false)
 }
 
 fn is_inside_label(source: &str, offset: usize) -> bool {
@@ -983,8 +1021,12 @@ static SVG_DEFINITION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<sym
 mod tests {
     use super::*;
 
+    fn analyze_sources(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+        super::analyze(&SourceAnalysisContext::unchanged(sources))
+    }
+
     fn codes(source: &str) -> BTreeSet<String> {
-        analyze(&BTreeMap::from([(
+        analyze_sources(&BTreeMap::from([(
             "index.html".to_owned(),
             source.to_owned(),
         )]))
@@ -1051,7 +1093,7 @@ mod tests {
   <a target="_blank">first</a>
   <a target="_blank">second</a>
 </body></html>"#;
-        let findings = analyze(&BTreeMap::from([(
+        let findings = analyze_sources(&BTreeMap::from([(
             "index.html".to_owned(),
             source.to_owned(),
         )]))
@@ -1079,7 +1121,7 @@ mod tests {
  target="_blank"
  rel="noopener">open</a>
 </body></html>"#;
-        let findings = analyze(&BTreeMap::from([(
+        let findings = analyze_sources(&BTreeMap::from([(
             "index.html".to_owned(),
             source.to_owned(),
         )]));
@@ -1088,13 +1130,457 @@ mod tests {
         let svelte = r#"{#if first}<section id="panel"></section>
 {:else}<section id="panel"></section>{/if}"#;
         assert!(
-            analyze(&BTreeMap::from([(
+            analyze_sources(&BTreeMap::from([(
                 "component.svelte".to_owned(),
                 svelte.to_owned()
             )]))
             .into_iter()
             .all(|finding| finding.code != "html-duplicate-id")
         );
+    }
+
+    #[test]
+    fn svelte_input_labels_require_real_sdk_imports_and_a_shared_field() {
+        let source = r#"<script lang="ts">
+import { Field, FieldLabel as Caption } from "@ui-sdk/svelte/field";
+import {
+  Input /* renamed control */ as TextBox,
+} from '@ui-sdk/svelte/input';
+const example = '<Input />';
+</script>
+<Field><Caption>Name</Caption><TextBox /></Field>
+<Field>
+  <TextBox oninput={(event) => record(event)} />
+  <Caption><b>{label}</b></Caption>
+</Field>
+<Field><TextBox /></Field>
+<Field><Caption>Sibling field</Caption></Field><TextBox />
+<Field>{#if show}<Caption>Name</Caption>{:else}<TextBox />{/if}</Field>
+<Field><Caption>Name</Caption><input /></Field>
+<Field><Caption aria-hidden="true">Hidden</Caption><TextBox /></Field>
+<Field><Caption> </Caption><TextBox /></Field>
+<Field><Caption>Name</Caption><TextBox id="unrelated" /></Field>
+<Field><Caption>Name</Caption><TextBox /><TextBox /></Field>
+<TextBox aria-label="Explicit name" />
+<label for="native">Native name</label><input id="native" />"#;
+        assert_eq!(
+            label_finding_lines("Fields.svelte", source),
+            vec![13, 14, 15, 16, 18, 20]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_reject_foreign_components_and_example_imports() {
+        let source = r#"<script>
+import { Field, FieldLabel } from './components';
+import { Input } from '@ui-sdk/svelte/input';
+const example = `import { Field, FieldLabel } from '@ui-sdk/svelte/field'`;
+// import { Field, FieldLabel } from '@ui-sdk/svelte/field'
+</script>
+<Field><FieldLabel>Name</FieldLabel><Input /></Field>"#;
+        assert_eq!(label_finding_lines("Foreign.svelte", source), vec![7]);
+        let source = r#"<script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input } from './components';
+</script>
+<Field><FieldLabel>Name</FieldLabel><Input /></Field>"#;
+        assert!(label_finding_lines("Foreign.svelte", source).is_empty());
+    }
+
+    #[test]
+    fn svelte_input_labels_keep_lowercase_import_aliases_native() {
+        let source = r#"<script>
+import { Field, FieldLabel, Field as field } from '@ui-sdk/svelte/field';
+import { Input, Input as input } from '@ui-sdk/svelte/input';
+</script>
+<Field><FieldLabel>Name</FieldLabel><input /></Field>
+<field><FieldLabel>Name</FieldLabel><Input /></field>
+<Field><FieldLabel>Name</FieldLabel><Input /></Field>"#;
+        assert_eq!(label_finding_lines("Aliases.svelte", source), vec![5, 6]);
+    }
+
+    #[test]
+    fn svelte_input_labels_keep_component_identities_and_template_scopes() {
+        let source = r#"<script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input, Input as TextBox } from '@ui-sdk/svelte/input';
+</script>
+<Input />
+<input />
+<INPUT />
+<Input.Other />
+{#each components as Input}<Input />{/each}
+<Input />
+{#snippet example(TextBox)}<TextBox />{/snippet}
+<TextBox />
+<Wrapper let:Input><Input /></Wrapper>
+<Input />
+<div>{@const Input = Component}<Input /></div>
+<Input />
+{#each fields as Field}<Field><FieldLabel>Name</FieldLabel><TextBox /></Field>{/each}
+<Field><FieldLabel>Name</FieldLabel><TextBox /></Field>"#;
+        assert_eq!(
+            label_finding_lines("Identity.svelte", source),
+            vec![5, 6, 10, 12, 14, 16, 17]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_ignore_expression_examples_and_nested_script_imports() {
+        let source = r#"<script>
+import { Input } from '@ui-sdk/svelte/input';
+const example = '<Input />';
+</script>
+{'<Input />'}
+{`<Input />`}
+{(() => { /* <Input /> */ return '<Input />'; })()}
+<!-- <Input /> -->
+<Input
+  data-example="a string with render={custom} id='example'"
+  oninput={() => { /* } > */ update(); }}
+/>
+<div><script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+</script></div>
+<Field><FieldLabel>Name</FieldLabel><Input /></Field>"#;
+        assert_eq!(label_finding_lines("Examples.svelte", source), vec![9, 16]);
+    }
+
+    #[test]
+    fn svelte_input_labels_keep_scanning_after_nested_template_interpolations() {
+        for expression in [
+            r#"{`outer ${`{`}`}"#,
+            r#"{`outer ${`middle ${`{<Input />}`}`}`}"#,
+            r#"{`é ${`inner ${/[{}]/.test(value) ? '{' : '}'}`}`}"#,
+            r#"{`outer ${/* } <Input /> */ `inner ${'{'}`} tail`}"#,
+            r#"{`outer ${/* note */ /[}]/.test(value) ? `é ${'{'}` : '}'}`}"#,
+            r#"{`escaped \${literal} ${`inner \` ${"}"}`}`}"#,
+            r#"<div data-value={`outer ${`{`}`}></div>"#,
+        ] {
+            let source = format!(
+                "<script>import {{ Input }} from '@ui-sdk/svelte/input';</script>\n\
+                 {expression}\n<input />\n<Input />\n<input title=\"Name\" />"
+            );
+            assert_eq!(
+                label_finding_lines("NestedTemplates.svelte", &source),
+                vec![3, 4],
+                "{expression}"
+            );
+        }
+        let source = r#"<script>import { Input } from '@ui-sdk/svelte/input';</script>
+{`outer ${// } <Input />
+`inner ${/[}]/.test(value) /* { */ ? `é ${'{'}` : '}'}`}`}
+<input />
+<Input />"#;
+        assert_eq!(
+            label_finding_lines("MultilineTemplates.svelte", source),
+            vec![4, 5]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_keep_scanning_after_deeply_nested_templates() {
+        let source = format!(
+            "{{{}'{{'{}}}\n<input />",
+            "`outer ${".repeat(4096),
+            "}`".repeat(4096)
+        );
+        assert_eq!(
+            label_finding_lines("DeepTemplates.svelte", &source),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn svelte_sdk_inputs_require_matching_explicit_native_label_targets() {
+        let source = r#"<script>
+import { Input } from '@ui-sdk/svelte/input';
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+</script>
+<label for="other">Name <Input id="actual" /></label>
+<label for="">Name <Input /></label>
+<label for={other}>Name <Input id={actual} /></label>
+<label>Name <span><Input /></span></label>
+<label for="matching">Name <Input id="matching" /></label>
+<label for={target}>Name <Input id={target} /></label>
+<Field><FieldLabel for="other">Name</FieldLabel><Input id="actual" /></Field>
+<label for="external">Name</label><Input id="external" />
+<Input />"#;
+        assert_eq!(
+            label_finding_lines("NativeSdkLabels.svelte", source),
+            vec![5, 6, 7, 13]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_separate_module_and_instance_bindings() {
+        let source = r#"<script module>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input, Input as TextBox } from '@ui-sdk/svelte/input';
+</script>
+<script>
+import { Input } from './named-component';
+const Field = OtherField;
+</script>
+<Input />
+<TextBox />
+<Field><FieldLabel>Name</FieldLabel><TextBox /></Field>"#;
+        assert_eq!(label_finding_lines("Scripts.svelte", source), vec![10, 11]);
+    }
+
+    #[test]
+    fn svelte_input_labels_check_visible_text_and_structural_overrides() {
+        let source = r#"<script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input } from '@ui-sdk/svelte/input';
+</script>
+<Field><FieldLabel hidden={false}>Name</FieldLabel><Input bind:value={name} /></Field>
+<Field><FieldLabel><span hidden>Name</span></FieldLabel><Input /></Field>
+<Field><FieldLabel>{""}</FieldLabel><Input /></Field>
+<Field><FieldLabel hidden>Name</FieldLabel><Input /></Field>
+<Field><FieldLabel title="for=example render=custom">Name</FieldLabel><Input /></Field>
+<Field><FieldLabel><span hidden>*</span>Name</FieldLabel><Input /></Field>
+<Field><FieldLabel>Name</FieldLabel><Input {id} /></Field>
+<Field><FieldLabel {...labelProps}>Name</FieldLabel><Input /></Field>
+<Input render={custom} />
+<Input {...controlProps} />
+<Input>{#snippet render({ props })}<input {...props} aria-label="Custom" />{/snippet}</Input>
+<label for={nameId}>Name</label><Input id={nameId} />
+<Input id={otherId} />
+<Field><FieldLabel for="different">Name</FieldLabel><Input id="actual" /></Field>
+<Field><FieldLabel hidden="{false}" title="style='display:none'">Name</FieldLabel><Input /></Field>"#;
+        assert_eq!(
+            label_finding_lines("Visibility.svelte", source),
+            vec![6, 7, 12, 17]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_include_hidden_referenced_label_subtrees() {
+        let source = r#"<script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input } from '@ui-sdk/svelte/input';
+</script>
+<Field><FieldLabel hidden>Name</FieldLabel><Input /></Field>
+<Field><FieldLabel aria-hidden="true">Name</FieldLabel><Input /></Field>
+<Field><FieldLabel style="display:none"><span hidden>Name</span></FieldLabel><Input /></Field>
+<Field><FieldLabel><span hidden>Name</span></FieldLabel><Input /></Field>
+<Field><FieldLabel hidden><span> </span></FieldLabel><Input /></Field>
+<Field><FieldLabel hidden>{""}</FieldLabel><Input /></Field>"#;
+        assert_eq!(
+            label_finding_lines("Referenced.svelte", source),
+            vec![8, 9, 10]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_group_repeated_controls_by_source_line() {
+        let source = r#"<script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input } from '@ui-sdk/svelte/input';
+</script>
+<Field><FieldLabel>First</FieldLabel><Input /></Field>
+<Field><FieldLabel>Second</FieldLabel><Input /></Field>
+<Field><FieldLabel>Ambiguous</FieldLabel><Input /><Input /></Field>
+<Input /><Input />
+<Input />"#;
+        let findings = analyze_sources(&BTreeMap::from([(
+            "Grouped.svelte".to_owned(),
+            source.to_owned(),
+        )]))
+        .into_iter()
+        .filter(|finding| finding.code == "html-input-label")
+        .collect::<Vec<_>>();
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>(),
+            vec![7, 8, 9]
+        );
+        assert!(findings.iter().all(|finding| {
+            finding.path == "Grouped.svelte"
+                && finding.confidence == "medium"
+                && finding.end_line == finding.line
+                && finding.related_files.is_empty()
+        }));
+    }
+
+    #[test]
+    fn svelte_input_labels_do_not_borrow_labels_from_expression_strings() {
+        let source = r#"<script>
+import { Input } from '@ui-sdk/svelte/input';
+</script>
+{'<label for="example">Example</label>'}<Input id="example" />
+{'<label>'}<input />
+{/<Input[}>]/.test(value)}
+<Input {...props} />
+<input {...props} />
+<Input>
+  {#snippet
+    render({ props })}
+    <input {...props} />
+  {/snippet}
+</Input>"#;
+        assert_eq!(
+            label_finding_lines("LiteralLabels.svelte", source),
+            vec![4, 5]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_support_multiline_shadowing_and_await_branches() {
+        let source = r#"<script>
+import { Input } from '@ui-sdk/svelte/input';
+</script>
+{#each components as
+  Input}<Input />{:else}<Input />{/each}
+{#await promise}<Input />{:then Input}<Input />{:catch error}<Input />{/await}
+<Input />"#;
+        assert_eq!(
+            label_finding_lines("Branches.svelte", source),
+            vec![5, 6, 7]
+        );
+    }
+
+    #[test]
+    fn svelte_input_labels_accept_empty_paired_controls_and_shadow_snippet_names() {
+        let source = r#"<script>
+import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+import { Input } from '@ui-sdk/svelte/input';
+</script>
+<Field><FieldLabel>Name</FieldLabel><Input></Input></Field>
+<Field><Input></Input><FieldLabel>Name</FieldLabel></Field>
+<Field><FieldLabel><span style:display="none">Hidden</span></FieldLabel><Input /></Field>
+<div>{#snippet Input(props)}<span />{/snippet}<Input /></div>
+<Input />"#;
+        assert_eq!(label_finding_lines("Paired.svelte", source), vec![7, 9]);
+    }
+
+    #[test]
+    fn native_input_titles_supply_literal_names_without_accepting_blank_values() {
+        let source = r#"<input title="Area code">
+<INPUT TITLE='Search'>
+<input title=Search>
+<input title="Find &amp; replace">
+<input
+ type="text"
+ title="First three digits">
+<input title="&#83;">
+<input title="&#x0053;">
+<input title="">
+<input title=" &#32;&Tab;&#x2003;&nbsp ">
+<input title="&#X00A0;&ThickSpace;&NonBreakingSpace;">
+<input title=" &#133; ">
+<input title="&nbsp=">
+<input data-title="Search">
+<input title>
+<input title="{{ title }}">
+<!-- <input title="Commented example"> -->
+<input data-example="title='Search'">"#;
+        for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let findings = analyze_sources(&BTreeMap::from([("Titles.html".to_owned(), source)]))
+                .into_iter()
+                .filter(|finding| finding.code == "html-input-label")
+                .collect::<Vec<_>>();
+            assert_eq!(
+                findings
+                    .iter()
+                    .map(|finding| finding.line)
+                    .collect::<Vec<_>>(),
+                vec![10, 11, 12, 15, 16, 17, 19]
+            );
+            assert!(findings.iter().all(|finding| finding.path == "Titles.html"
+                && finding.confidence == "medium"
+                && finding.end_line == finding.line
+                && finding.related_files.is_empty()));
+        }
+    }
+
+    #[test]
+    fn svelte_input_titles_require_literal_text_in_native_attribute_values() {
+        let source = r#"<script>import {Input} from '@ui-sdk/svelte/input'; let title=''; let value='';</script>
+<input title="Search"/>
+<input title={'Search'}/>
+<input title={`Search`}/>
+<input title={` ${value} `}/>
+<input title="Search {value}"/>
+<input title="{value} search"/>
+<input title=" {value} "/>
+<input title="{'Search'} {value}"/>
+<input title={'&nbsp;'}/>
+<input title="&nbsp;"/>
+<input title={title}/>
+<input {title}/>
+<input title="{title}"/>
+<input title={'  '}/>
+<input/>
+<Input title="Search"/>
+<Input title={title}/>
+<Custom title="Search"><input/></Custom>
+<input data-example="title='Search'"/>
+<!-- <input title="Commented example"/> -->
+{'<input title="Example"/>'}
+<input title={'\u0020'}/>"#;
+        for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+            assert_eq!(
+                label_finding_lines("Titles.svelte", &source),
+                vec![5, 8, 11, 12, 13, 14, 15, 16, 18, 19, 20, 23]
+            );
+        }
+    }
+
+    #[test]
+    fn html_input_titles_do_not_use_encoded_whitespace_as_names() {
+        for reference in [
+            "&MediumSpace;",
+            "&NewLine;",
+            "&NonBreakingSpace;",
+            "&Tab;",
+            "&ThickSpace;",
+            "&ThinSpace;",
+            "&VeryThinSpace;",
+            "&emsp13;",
+            "&emsp14;",
+            "&emsp;",
+            "&ensp;",
+            "&hairsp;",
+            "&nbsp",
+            "&nbsp;",
+            "&numsp;",
+            "&puncsp;",
+            "&thinsp;",
+        ] {
+            let source = format!(
+                "<input title=\"{reference}\">\n<input title=\"Search{reference}\">\n<input>"
+            );
+            assert_eq!(
+                label_finding_lines("Blank.html", &source),
+                vec![1, 3],
+                "{reference}"
+            );
+        }
+        for codepoint in [
+            9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200,
+            8201, 8202, 8232, 8233, 8239, 8287, 12288,
+        ] {
+            let source = format!(
+                "<input title=\"&#{codepoint};\">\n<input title=\"&#x{codepoint:x};\">\n<input title=\"&#X00{codepoint:X};\">\n<input title=\"Named\">\n<input>"
+            );
+            assert_eq!(
+                label_finding_lines("Blank.html", &source),
+                vec![1, 2, 3, 5],
+                "{codepoint}"
+            );
+        }
+    }
+
+    fn label_finding_lines(path: &str, source: &str) -> Vec<usize> {
+        analyze_sources(&BTreeMap::from([(path.to_owned(), source.to_owned())]))
+            .into_iter()
+            .filter(|finding| finding.code == "html-input-label")
+            .map(|finding| finding.line)
+            .collect()
     }
 
     #[test]
@@ -1118,7 +1604,7 @@ mod tests {
   <path d="M0 0h10v10z"></path>
 </svg>
 <canvas></canvas>"#;
-        let findings = analyze(&BTreeMap::from([(
+        let findings = analyze_sources(&BTreeMap::from([(
             "index.html".to_owned(),
             source.to_owned(),
         )]));
@@ -1165,7 +1651,7 @@ mod tests {
 <Button title="Toggle theme"><svg><path></path></svg></Button>
 <Video autoplay></Video>
 <Canvas></Canvas>"#;
-        let findings = analyze(&BTreeMap::from([(
+        let findings = analyze_sources(&BTreeMap::from([(
             "component.svelte".to_owned(),
             source.to_owned(),
         )]));
@@ -1211,7 +1697,7 @@ mod tests {
     }
     #[test]
     fn skips_javadoc_package_metadata_and_redirect_viewports() {
-        let package = analyze(&BTreeMap::from([(
+        let package = analyze_sources(&BTreeMap::from([(
             "src/api/package.html".to_owned(),
             "<html><head></head><body>Package documentation</body></html>".to_owned(),
         )]));

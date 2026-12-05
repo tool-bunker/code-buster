@@ -1,0 +1,28 @@
+{
+  "id": "aspnet-background-request-capture",
+  "language": "csharp",
+  "group": "correctness",
+  "listingTitle": "Request-scoped state in discarded background work",
+  "title": "Keep request-scoped state out of discarded background tasks",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "Discarded Task.Run work can outlive an ASP.NET request. Captured HttpContext, HttpRequest, HttpResponse and injected EF DbContext objects can then be unavailable, disposed, or used concurrently outside their supported lifetime.",
+  "suggestion": "Copy the required request data before scheduling work. Use a hosted background service and create a separate dependency-injection scope or DbContext factory for background database work; otherwise await the task within the request.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["csharp"],
+  "implementation": "src/languages/csharp/rules/aspnet_lifetimes.rs",
+  "languages": ["csharp"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires source-resolved canonical ASP.NET Core controller inheritance, RequestDelegate ownership, or a canonical WebApplication/IEndpointRouteBuilder endpoint; package metadata and type names alone are not evidence. Endpoint registration requires a proven bare local or parameter receiver; member receivers are not resolved.",
+    "Only standalone Task.Run lambda calls and explicit discard assignments with a trailing semicolon are considered fire-and-forget. Awaited, returned, stored, chained and joined tasks are not reported.",
+    "Recognizes explicitly typed request parameters, own fields assigned from proven request objects through unqualified or explicit this writes, controller request properties, direct local aliases, constructor-assigned EF fields and FromServices action parameters. Local DbContext subclasses require a unique direct canonical base declaration in the caller's declaration scope; conflicting aliases do not borrow unrelated local types.",
+    "Groups captured roots once per task. Compile-time operands and declaration/generic type-only tokens do not establish runtime captures; runtime property-pattern and switch-expression inputs remain reads. Cross-file imports/inheritance, indirect aliases, interpolated string expressions, expression-bodied handlers and arbitrary task wrappers are not resolved; visible custom type names and local binding shadows are treated conservatively."
+  ]
+}

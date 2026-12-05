@@ -1032,11 +1032,8 @@ fn self_calls(file: &JavaFile<'_>, caller: &Method, target: &Method) -> Vec<usiz
             index += 1;
             continue;
         };
-        if direct {
-            let arity = argument_count(file, open, close);
-            if arity == target.parameters {
-                result.push(file.tokens[index].start);
-            }
+        if direct && argument_count(file, open, close) == target.parameters {
+            result.push(file.tokens[index].start);
         }
         index += 1;
     }

@@ -213,8 +213,13 @@ Ordinary application UI, `compile_failure` directories, and production `compile_
 modules stay production. Preserve `--include-tests`, `--all`, explicit classification
 overrides, and `cb inspect`.
 
-Conventional `testData` and `test_data` directories are test support. Sample-, mock-,
-or fixture-named JavaScript/TypeScript modules exporting literal objects or arrays
+JavaScript/TypeScript `.e2e.*` suffixes are test contracts alongside `.test.*` and
+`.spec.*`. Keep `e2e.ts`, `e2e-client.ts` and other production lookalikes eligible;
+explicit test inclusion still restores end-to-end files.
+
+Conventional `__test__`, `__tests__`, `testData` and `test_data` directories are
+test support. Sample-, mock-, or fixture-named JavaScript/TypeScript modules
+exporting literal objects or arrays
 can also be test support when real relative test imports establish their use and no
 visible production import, re-export or literal file-read path references them.
 This inference requires unrestricted automatic discovery: language/path filters,
@@ -247,6 +252,13 @@ Comments, descriptive strings, test-only dependencies, and test/generated/vendor
 manifests are not framework evidence. Dynamic Gradle configuration, version-catalog
 aliases, unresolved Maven properties, profile activation, and remote parents are
 not evaluated.
+
+Maven XML lexing yields borrowed text/header tokens; only the tree builder owns
+nesting, root uniqueness and parent ranges. Keep malformed input all-or-nothing,
+including errors after apparent dependency evidence. Do not decode coordinate
+entities or enable document types, CDATA or external resources. Regression cases
+must preserve quoted delimiters, UTF-8 positions and LF/CRLF behavior, including
+malformed nested manifests blocking ancestor framework evidence.
 
 Detectors bind explicit/wildcard imports or fully qualified canonical annotations.
 Managed-class evidence is limited to top-level, nonabstract classes with canonical
@@ -309,6 +321,79 @@ an intermediate report buffer. Preserve flush-before-policy-exit behavior;
 `tests/cli/output.rs` covers both formats, excluded inspections, plan ordering
 parity, write errors, and reports saved on finding/quality-gate failure.
 
+### Declaration status and resource ownership
+
+`shell-declaration-masks-status` reports direct command substitutions in variable
+declarations, not literal or arithmetic-only assignments. It groups repeated
+occurrences per file. Keep statement boundaries, quoting, escapes and heredocs
+distinct, and preserve UTF-8 byte offsets in the shared quote mask.
+
+`go-copy-lock-receiver` requires a local nongeneric struct with a direct standard
+`sync.Mutex` or `sync.RWMutex` value field. Import bindings are file-local; receiver
+types resolve only within an unambiguous directory/package pair. Pointer fields,
+pointer receivers and custom packages are not equivalent evidence. Aliases,
+by-value arrays and nested value structs remain unresolved.
+
+The Go declaration scan keeps delimiter depth and line positions in one pass.
+Field specifications retain continuations after dots and commas rather than
+treating every newline as a separator. Package binding conflicts must be counted
+before resolving methods; splitting these decisions must not borrow an import
+from another file or certify one of several possible type declarations.
+
+`py-return-closed-resource` tracks direct same-function returns from builtin
+`open` contexts, not arbitrary context managers. Reuse masked lines and
+continuation facts; files without open/with candidates need no ownership index.
+Scope indexing gathers all local `open` bindings before checking visibility,
+including bindings textually below a return. Keep raw indentation and original
+line locations while joining multiline statements.
+
+Python return evidence remains provisional until the context suite ends: a later
+loop iteration may reach an earlier return after rebinding below it. Binding
+checks distinguish top-level assignment targets and walrus writes from call
+keyword arguments, and preserve nested-function and global/nonlocal boundaries.
+These declaration, scope and ownership transitions retain contextual complexity;
+their positive and shadowing/rebinding regression cases protect the invariants.
+
+### Deferred work and repeated file writes
+
+`shell-pipeline-subshell-update` requires a scalar update inside a piped `while`
+and a later parent-shell expansion before overwrite or a scope/exit boundary.
+Its statement scan must distinguish pipeline separators from quoting, command
+substitutions, parameter expansions and arithmetic parentheses. Preserve a pipe
+across physical lines. Nested-loop matching and subsequent reads share original
+line evidence; one loop groups its affected bindings. Bash `lastpipe` launch or
+runtime configuration, including unresolved dynamic configuration, prevents a
+claim that the final pipeline command necessarily runs in a subshell.
+
+`py-loop-closure-capture` reuses the resource rule's logical statements, scope
+index and binding predicates. A fresh local list must escape by a direct return
+after an ordinary loop. Every intervening use matters: consumption, aliases,
+rebinding, early exits and nested-scope writes can invalidate the deferred-use
+proof. Named callbacks require a free read, not a local/parameter binding.
+Default arguments capture values instead and must stay unreported.
+
+ASP.NET lifetime checks require canonical source-resolved framework types and
+clear discarded-task boundaries, not a matching class name. Request provenance
+comes from typed parameters, controller properties, constructor assignment and
+resolved aliases. Gather field and parameter origins before processing aliases;
+later reassignment removes evidence. Preserve namespace and alias ownership for
+local database subclasses. Runtime reads exclude compiler-only operands and
+type tokens; a copied value or retained accessor is not a captured request.
+Endpoint ownership and shadowing checks precede handler analysis. Keep raw
+multiline literal contents opaque without changing source byte/line positions.
+
+`rust-unbuffered-file-write-in-loop` is contextual performance advice, not a
+finding that buffering is always faster or semantically interchangeable.
+Resolve explicit standard File imports and lexical writer bindings, including
+non-File shadows. Mutation below a write can affect the next iteration; a flush
+inside a deferred closure does not establish an iteration boundary. Keep these
+effects tied to the same resolved writer and enclosing function. Fixed-array
+element count must not depend on value-expression syntax or quoted punctuation.
+Unknown bulk sizes, buffered writers and explicit streaming/durability boundaries
+remain excluded. The focused tests cover these coupled state transitions;
+remaining threshold advice is retained rather than weakening the checks or
+fragmenting their ordered ownership and scope decisions.
+
 ### JavaScript and TypeScript parser boundaries
 
 Comment and string scanners must recognize regex literals before interpreting
@@ -326,6 +411,62 @@ Use executable tokens, not schema-related names, as evidence; a schema's
 `safeParse` cannot catch an earlier `JSON.parse` exception. Caller recovery does not
 validate result shape or disable local-storage and security advice.
 
+Svelte input-label checks distinguish native lowercase elements from imported
+component identities and lexical template shadows. SDK field association needs
+the documented shared context; native `id`/`for` overrides do not erase an
+SDK-managed `aria-labelledby` connection. Explicitly referenced hidden labels
+include their hidden subtrees in accessible-name computation; hidden descendants
+of a visible label do not alone supply text. Keep example strings out of markup,
+and keep unknown render/spread contracts opaque. Numeric const-table recognition
+uses comment-free text with literals preserved, so comments cannot defeat data
+recognition or turn a quoted value into a numeric one.
+
+Cross-component Svelte label evidence comes only from selected provider source,
+resolved default imports, native label/text/target props and an unconditional
+default slot. A const identifier passed through that slot can establish a
+matching `let:` target. Keep empty labels, shadows, missing providers, extra
+controls and unresolved rendering reportable; never exempt arbitrary custom
+ancestors.
+
+Resolve local aliases only through unambiguous nearest configuration. Package
+imports, explicit TypeScript paths and SvelteKit library directories are data,
+not permission to execute project configuration. Use the existing auxiliary-file
+pipeline and include configuration as well as provider changes in cache inputs.
+Delegated inputs require a stable public ID mapping, distinct rendered targets
+and names at every observed resolved consumer. Zero, bare, mismatched, escaped or
+unresolved uses retain the producer advisory, including literal indirect imports
+and re-exports. Selected-source evidence does not establish that computed imports
+or unknown external consumers are named.
+
+Conditional ownership follows the specific producer's render site. Distinct
+branches of the same `if` chain cannot introduce simultaneous duplicate IDs;
+independent conditionals can. Exclude a caller only when a stable public prop and
+a literal argument or default disprove that render site's branch. Unknown
+conditions stay potentially active and still require names. Preserve lexical
+shadows, writes, spreads, bindings and repeated-control boundaries.
+
+Delegated naming proofs may reuse scope facts and parsed visible-label targets
+only within one immutable source snapshot. Keep label offsets: co-rendering,
+lexical shadows, uniqueness and forwarding remain call-specific checks. Never
+cache a naming decision by component or alias. An unused stable alias contributes
+no observation; any unnamed active use still invalidates the producer proof.
+
+Native `title` is a fallback name, not a certification of visual purpose or
+accessible design. Require literal non-whitespace text; distinguish HTML
+character references from JavaScript literal strings. A quoted Svelte title can
+have a proven literal portion alongside unknown bindings, but an unknown
+binding alone is not proof. Do not borrow titles from surrounding components,
+infer arbitrary custom-component forwarding, or accept encoded whitespace as a
+name.
+
+Compose projected labels only through resolved content contracts. A control-free
+leaf must not introduce IDs, controls, labels or opaque rendering; a slotted
+container must render its default slot once and unconditionally. Dynamic native
+container names need the existing stable-public-default proof plus a literal
+caller value or default. Keep unknown imports, shadows, repeated/conditional
+slots, named caller content, spreads and target-changing overrides unresolved.
+Do not treat Tailwind-looking classes or tooltip text as a label association.
+
 ### JavaScript and TypeScript loop waits
 
 Treat bare `for (;;)` and `while (true)` alike as service-loop contexts for
@@ -333,6 +474,11 @@ sequential-await advice. Use the nearest enclosing loop: a finite nested loop
 remains independently reviewable, and leaving an inner service loop must restore
 the outer loop's policy. Initialized or updating `for` headers remain ordinary
 review contexts. Comments and quoted loop examples must not establish the policy.
+
+Expression-bodied callback awaits belong to that callback, not an outer loop
+that registers it. Preserve neighboring loop work, directly awaited wrappers
+and immediately invoked arrows, and finite loops inside nested block callbacks.
+Keep delimiter, expression-line-boundary, comment and CRLF cases covered.
 
 Keep cooperative yields and deliberate timer waits out of parallelization advice.
 Recognize simple awaited Promise executors only when their single action schedules
@@ -353,6 +499,12 @@ zero-argument async worker, an index claim before each job await, a capped
 `Array.from` launch and an immediate `Promise.all` join. Check binding uses so an
 escaped worker or reused cursor cannot borrow that exemption. Keep other awaits
 in the same function or file eligible.
+
+Fixed-stride batch recognition requires matching cursors, slice widths and list
+bindings plus a real joined item callback. A constant in an earlier `for` header
+does not belong to a later loop. Partial-success evidence requires unconditional
+error propagation and direct item arguments, not a conditional expression whose
+first token happens to name the item. Count executable references, not comments.
 
 Terminal loop-await recognition requires a direct, semicolon-terminated call
 followed only by straight-line calls and an unconditional return in the same

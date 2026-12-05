@@ -7,16 +7,34 @@ use super::is_shell_source;
 use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
 
+mod declaration_status;
+#[cfg(test)]
+mod declaration_status_tests;
+mod pipeline_updates;
+
 #[derive(Debug)]
 struct LogicalCommand {
     line: usize,
     code: String,
+    outside_quotes: String,
+}
+
+impl LogicalCommand {
+    fn new(line: usize, code: String) -> Self {
+        let outside_quotes = mask_quoted_content(code.trim());
+        Self {
+            line,
+            code,
+            outside_quotes,
+        }
+    }
 }
 
 #[derive(Default)]
 struct ShellScanState {
     unquoted_expansion_reported: bool,
     ignored_failure_reported: bool,
+    declaration_mask_reported: bool,
 }
 
 pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
@@ -33,9 +51,11 @@ pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
 fn analyze_source(path: &str, source: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut state = ShellScanState::default();
-    for command in logical_commands(source) {
-        analyze_command(path, &command, &mut state, &mut findings);
+    let commands = logical_commands(source);
+    for command in &commands {
+        analyze_command(path, command, &mut state, &mut findings);
     }
+    findings.extend(pipeline_updates::analyze(path, source, &commands));
     findings
 }
 
@@ -49,13 +69,13 @@ fn analyze_command(
     if code.is_empty() || code.starts_with("#!") {
         return;
     }
-    let outside_quotes = mask_quoted_content(code);
-    let dangerous_rm = report_security_findings(path, command, code, &outside_quotes, findings);
+    let outside_quotes = &command.outside_quotes;
+    let dangerous_rm = report_security_findings(path, command, code, outside_quotes, findings);
     report_general_findings(
         path,
         command,
         code,
-        &outside_quotes,
+        outside_quotes,
         dangerous_rm,
         state,
         findings,
@@ -154,6 +174,16 @@ fn report_general_findings(
         ));
         state.ignored_failure_reported = true;
     }
+    if !state.declaration_mask_reported && declaration_status::masks_status(code, outside_quotes) {
+        findings.push(finding(
+            "shell-declaration-masks-status",
+            path,
+            command.line,
+            "declaration hides the exit status of its command substitution",
+            "high",
+        ));
+        state.declaration_mask_reported = true;
+    }
 }
 
 #[derive(Default)]
@@ -190,10 +220,10 @@ impl LogicalCommandBuilder {
             return None;
         }
         self.heredoc = heredoc_delimiter(&self.current);
-        Some(LogicalCommand {
-            line: self.start_line,
-            code: std::mem::take(&mut self.current),
-        })
+        Some(LogicalCommand::new(
+            self.start_line,
+            std::mem::take(&mut self.current),
+        ))
     }
 
     fn consume_heredoc_line(&mut self, raw: &str) -> bool {
@@ -212,10 +242,8 @@ impl LogicalCommandBuilder {
     }
 
     fn finish(self) -> Option<LogicalCommand> {
-        (!self.current.trim().is_empty()).then_some(LogicalCommand {
-            line: self.start_line,
-            code: self.current,
-        })
+        (!self.current.trim().is_empty())
+            .then(|| LogicalCommand::new(self.start_line, self.current))
     }
 }
 
@@ -365,7 +393,9 @@ fn mask_quoted_content(line: &str) -> String {
             ShellCharacter::Unquoted(value) | ShellCharacter::QuoteDelimiter(value) => {
                 output.push(value);
             }
-            ShellCharacter::Quoted => output.push(' '),
+            ShellCharacter::Quoted => {
+                output.extend(std::iter::repeat_n(' ', character.len_utf8()));
+            }
         }
     }
     output

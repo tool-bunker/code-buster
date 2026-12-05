@@ -190,15 +190,13 @@ fn inherits_spring<'a>(
     let Some((key, candidate)) = manifests.get_key_value(parent_path.as_str()) else {
         return false;
     };
-    if candidate.group != parent.group
-        || candidate.artifact != parent.artifact
-        || candidate.version != parent.version
-        || parent.group.is_empty()
-        || parent.artifact.is_empty()
-        || parent.version.is_empty()
-        || parent.group.contains('$')
-        || parent.artifact.contains('$')
-        || parent.version.contains('$')
+    if [
+        (candidate.group, parent.group),
+        (candidate.artifact, parent.artifact),
+        (candidate.version, parent.version),
+    ]
+    .into_iter()
+    .any(|(actual, declared)| actual != declared || declared.is_empty() || declared.contains('$'))
     {
         return false;
     }
@@ -225,83 +223,59 @@ struct Xml<'a> {
     nodes: Vec<XmlNode<'a>>,
 }
 
+// Tokens borrow the manifest; the tree builder alone owns element nesting.
+enum XmlToken<'a> {
+    Ignored,
+    Text(&'a str),
+    Start {
+        name: &'a str,
+        content_start: usize,
+        empty: bool,
+    },
+    End {
+        name: &'a str,
+        tag_start: usize,
+    },
+}
+
 impl<'a> Xml<'a> {
     fn parse(source: &'a str) -> Option<Self> {
         let mut nodes: Vec<XmlNode<'a>> = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
         let mut offset = 0;
         while offset < source.len() {
-            let rest = &source[offset..];
-            if rest.starts_with("<!--") {
-                offset += rest.find("-->")? + 3;
-                continue;
-            }
-            if rest.starts_with("<?") {
-                offset += rest.find("?>")? + 2;
-                continue;
-            }
-            if !rest.starts_with('<') {
-                let end = rest.find('<').map_or(source.len(), |end| offset + end);
-                if stack.is_empty() && !source[offset..end].trim().is_empty() {
-                    return None;
-                }
-                offset = end;
-                continue;
-            }
-            if rest.starts_with("<!") {
-                return None;
-            }
-            let mut quote = None;
-            let mut end = None;
-            for (index, byte) in source.as_bytes().iter().enumerate().skip(offset + 1) {
-                match (quote, *byte) {
-                    (Some(delimiter), byte) if delimiter == byte => quote = None,
-                    (None, b'\'' | b'"') => quote = Some(*byte),
-                    (None, b'>') => {
-                        end = Some(index);
-                        break;
-                    }
-                    (None, b'<') => return None,
-                    _ => {}
-                }
-            }
-            let end = end?;
-            let tag = source[offset + 1..end].trim();
-            if let Some(name) = tag.strip_prefix('/') {
-                let index = stack.pop()?;
-                if nodes[index].name != name.trim() {
-                    return None;
-                }
-                nodes[index].end = offset;
-            } else {
-                let name = tag
-                    .split(|value: char| value.is_whitespace() || value == '/')
-                    .next()?;
-                if name.is_empty()
-                    || !name.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
-                    })
-                {
-                    return None;
-                }
-                if !xml_attributes_valid(&tag[name.len()..]) {
-                    return None;
-                }
-                if stack.is_empty() && !nodes.is_empty() {
-                    return None;
-                }
-                let index = nodes.len();
-                nodes.push(XmlNode {
+            match xml_token(source, &mut offset)? {
+                XmlToken::Start {
                     name,
-                    parent: stack.last().copied(),
-                    start: end + 1,
-                    end: end + 1,
-                });
-                if !tag.ends_with('/') {
-                    stack.push(index);
+                    content_start,
+                    empty,
+                } => {
+                    if stack.is_empty() && !nodes.is_empty() {
+                        return None;
+                    }
+                    let index = nodes.len();
+                    nodes.push(XmlNode {
+                        name,
+                        parent: stack.last().copied(),
+                        start: content_start,
+                        end: content_start,
+                    });
+                    if !empty {
+                        stack.push(index);
+                    }
                 }
+                XmlToken::End { name, tag_start } => {
+                    let index = stack.pop()?;
+                    if nodes[index].name != name {
+                        return None;
+                    }
+                    nodes[index].end = tag_start;
+                }
+                XmlToken::Text(text) if stack.is_empty() && !text.trim().is_empty() => {
+                    return None;
+                }
+                XmlToken::Text(_) | XmlToken::Ignored => {}
             }
-            offset = end + 1;
         }
         if !stack.is_empty() || nodes.is_empty() {
             return None;
@@ -328,6 +302,68 @@ impl<'a> Xml<'a> {
     }
 }
 
+// Called only before EOF. None rejects the whole manifest, never partial evidence.
+fn xml_token<'a>(source: &'a str, offset: &mut usize) -> Option<XmlToken<'a>> {
+    let start = *offset;
+    let rest = &source[start..];
+    if rest.starts_with("<!--") {
+        *offset += rest.find("-->")? + 3;
+        return Some(XmlToken::Ignored);
+    }
+    if rest.starts_with("<?") {
+        *offset += rest.find("?>")? + 2;
+        return Some(XmlToken::Ignored);
+    }
+    if !rest.starts_with('<') {
+        *offset = rest.find('<').map_or(source.len(), |end| start + end);
+        return Some(XmlToken::Text(&source[start..*offset]));
+    }
+    if rest.starts_with("<!") {
+        return None;
+    }
+    let end = xml_tag_end(source, start)?;
+    let tag = source[start + 1..end].trim();
+    *offset = end + 1;
+    if let Some(name) = tag.strip_prefix('/') {
+        return Some(XmlToken::End {
+            name: name.trim(),
+            tag_start: start,
+        });
+    }
+    let name = tag
+        .split(|value: char| value.is_whitespace() || value == '/')
+        .next()?;
+    if !xml_name_valid(name) || !xml_attributes_valid(&tag[name.len()..]) {
+        return None;
+    }
+    Some(XmlToken::Start {
+        name,
+        content_start: *offset,
+        empty: tag.ends_with('/'),
+    })
+}
+
+fn xml_tag_end(source: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (index, byte) in source.bytes().enumerate().skip(start + 1) {
+        match (quote, byte) {
+            (Some(delimiter), byte) if delimiter == byte => quote = None,
+            (None, b'\'' | b'"') => quote = Some(byte),
+            (None, b'>') => return Some(index),
+            (None, b'<') => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn xml_name_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
 fn xml_attributes_valid(attributes: &str) -> bool {
     let mut remaining = attributes.trim();
     while !remaining.is_empty() && remaining != "/" {
@@ -335,11 +371,7 @@ fn xml_attributes_valid(attributes: &str) -> bool {
             .find(|character: char| character.is_whitespace() || character == '=')
             .unwrap_or(remaining.len());
         let name = &remaining[..name_end];
-        if name.is_empty()
-            || !name.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
-            })
-        {
+        if !xml_name_valid(name) {
             return false;
         }
         let Some(value) = remaining[name_end..].trim_start().strip_prefix('=') else {
@@ -647,6 +679,76 @@ mod tests {
             "fixtures/build.gradle",
         ] {
             assert!(!manifest_uses_spring(path, SPRING), "{path}");
+        }
+    }
+
+    #[test]
+    fn preserves_maven_evidence_across_xml_lexical_boundaries() {
+        for source in [
+            format!("<?xml version='1.0'?>\n<!-- μ > <fake/> -->\n{SPRING}\n<?cb complete?>"),
+            SPRING.replacen(
+                "<project>",
+                r#"<project note="a 'quote' > b" other='μ > ν' xmlns="urn:maven">"#,
+                1,
+            ),
+            SPRING.replacen(
+                "<dependencies>",
+                "<description>Ångström &amp; text</description><properties/>\n<dependencies>",
+                1,
+            ),
+            SPRING.replace("><", ">\n<"),
+        ] {
+            for ending in ["\n", "\r\n"] {
+                let source = source.replace('\n', ending);
+                assert!(manifest_uses_spring("app/pom.xml", &source), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_or_expanding_xml_without_partial_spring_evidence() {
+        for source in [
+            format!("{SPRING}<second/>"),
+            format!("α{SPRING}"),
+            format!("{SPRING}α"),
+            format!("{SPRING}<!-- unfinished"),
+            format!("{SPRING}<?unfinished"),
+            format!("{SPRING}<"),
+            format!("</project>{SPRING}"),
+            format!("<!DOCTYPE project SYSTEM 'file:///untrusted.dtd'>{SPRING}"),
+            format!("<!DOCTYPE project [<!ENTITY group 'org.springframework'>]>{SPRING}"),
+            SPRING.replacen("<project>", "<project><![CDATA[ignored]]>", 1),
+            SPRING.replacen("<project>", "<project note='unfinished>", 1),
+            SPRING.replacen("<project>", "<project note='<fake>'>", 1),
+            SPRING.replace("</project>", "</dependencies>"),
+            SPRING.replace("</dependencies>", "</dependencies unexpected>"),
+            SPRING.replacen("<dependencies>", "<dependencies/><dependencies>", 1),
+            SPRING.replace("org.springframework", "org&#46;springframework"),
+            SPRING.replace("org.springframework", "org.<!-- split -->springframework"),
+        ] {
+            for ending in ["\n", "\r\n"] {
+                let source = source.replace('\n', ending);
+                assert!(!manifest_uses_spring("pom.xml", &source), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_maven_modules_keep_their_own_framework_boundary() {
+        for suffix in ["<!-- unfinished", "<?unfinished", "<", "<second/>", "α"] {
+            for ending in ["\n", "\r\n"] {
+                let broken = format!("{SPRING}\n{suffix}").replace('\n', ending);
+                let projects = SpringProjects::new(&BTreeMap::from([
+                    ("pom.xml".to_owned(), SPRING.to_owned()),
+                    ("broken/pom.xml".to_owned(), broken),
+                ]));
+                assert_eq!(
+                    projects.module_for("broken/src/Service.java"),
+                    None,
+                    "{suffix}"
+                );
+                assert_eq!(projects.module_for("other/src/Service.java"), Some(""));
+            }
         }
     }
 

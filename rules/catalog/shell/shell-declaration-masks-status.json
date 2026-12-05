@@ -1,0 +1,28 @@
+{
+  "id": "shell-declaration-masks-status",
+  "language": "shell",
+  "group": "correctness",
+  "listingTitle": "Preserve command-substitution failures",
+  "title": "Separate declarations from command substitutions",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "Declaration builtins return their own status rather than the command substitution's status, so conditionals, errexit, and error traps can miss an acquisition or build failure.",
+  "suggestion": "Declare the variable first, assign the command output in a separate statement, and handle that assignment's failure before exporting or marking the value readonly.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["correctness"],
+  "requirements": ["sourceText"],
+  "packs": ["shell"],
+  "implementation": "src/languages/shell/rules.rs",
+  "languages": ["shell"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Recognizes direct static-name assignments with dollar-parenthesis or backtick command substitutions in local, export, readonly, declare, and typeset commands, including builtin and command prefixes. Parameter-expansion fallback words retain nested expansions, quoting and whitespace when locating substitutions.",
+    "Function and print/query declaration flags are excluded. Literal, escaped, single-quoted and arithmetic-only expansions, separate assignments, comments and heredoc bodies are not evidence. Command-separator lookalikes inside parameter-expansion data are excluded.",
+    "At most one representative finding is reported per file. Backslash continuations and quoted multiline assignments retain their first command line.",
+    "Shell function or alias overrides of declaration builtins, dynamic variable names, and shell-option-dependent declaration semantics are not resolved. The rule identifies hidden status, not whether a particular command will fail."
+  ]
+}

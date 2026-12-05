@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::discovery::PreparedPreview;
+use crate::languages::functions::mask_javascript_strings_and_comments_with_interpolations;
 use crate::rust_rules::function_lexical_facts;
 
 #[derive(Debug, Default)]
@@ -57,7 +58,8 @@ impl DependencyGraph {
 
         let mut javascript = by_language.remove("javascript").unwrap_or_default();
         javascript.append(&mut by_language.remove("typescript").unwrap_or_default());
-        resolved.merge(javascript_graph(&javascript));
+        let (javascript_edges, javascript_cycle_edges) = javascript_graph(&javascript);
+        resolved.merge_with_cycle_edges(javascript_edges, javascript_cycle_edges);
         resolved.merge(go_graph(by_language.get("go")));
         resolved.merge(owner_graph(by_language.get("java"), &JAVA_TYPE));
         resolved.merge(wren_graph(by_language.get("wren")));
@@ -742,56 +744,80 @@ fn resolve_python(path: &str, module: &str, known: &BTreeSet<String>) -> Option<
         .find(|candidate| known.contains(candidate))
 }
 
-fn javascript_graph(sources: &BTreeMap<String, String>) -> BTreeMap<String, BTreeSet<String>> {
+fn javascript_graph(
+    sources: &BTreeMap<String, String>,
+) -> (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+) {
     let known = sources.keys().cloned().collect::<BTreeSet<_>>();
-    sources
-        .iter()
-        .map(|(path, source)| {
-            let mut dependencies = BTreeSet::new();
-            for specifier in javascript_specifiers(source) {
-                if !specifier.starts_with('.') {
-                    continue;
-                }
-                let base = normalize_join(dirname(path), &specifier);
-                let mut candidates = vec![base.clone()];
-                for suffix in JS_EXTENSIONS {
-                    candidates.push(format!("{base}{suffix}"));
-                }
-                for suffix in JS_EXTENSIONS {
-                    candidates.push(format!("{base}/index{suffix}"));
-                }
-                if let Some(target) = candidates
-                    .into_iter()
-                    .find(|candidate| known.contains(candidate))
-                    && target != *path
-                {
-                    dependencies.insert(target);
-                }
+    let mut edges = BTreeMap::new();
+    let mut cycle_edges = BTreeMap::new();
+    for (path, source) in sources {
+        let mut dependencies = BTreeSet::new();
+        let mut eager_dependencies = BTreeSet::new();
+        for (specifier, eager) in javascript_module_specifiers(source) {
+            if !specifier.starts_with('.') {
+                continue;
             }
-            (path.clone(), dependencies)
-        })
-        .collect()
+            let base = normalize_join(dirname(path), specifier);
+            let mut candidates = vec![base.clone()];
+            for suffix in JS_EXTENSIONS {
+                candidates.push(format!("{base}{suffix}"));
+            }
+            for suffix in JS_EXTENSIONS {
+                candidates.push(format!("{base}/index{suffix}"));
+            }
+            if let Some(target) = candidates
+                .into_iter()
+                .find(|candidate| known.contains(candidate))
+                && target != *path
+            {
+                if eager {
+                    eager_dependencies.insert(target.clone());
+                }
+                dependencies.insert(target);
+            }
+        }
+        edges.insert(path.clone(), dependencies);
+        cycle_edges.insert(path.clone(), eager_dependencies);
+    }
+    (edges, cycle_edges)
 }
 
 pub(crate) fn javascript_specifiers(source: &str) -> Vec<String> {
-    let mut positions = None;
-    JS_SPECIFIER
-        .captures_iter(source)
-        .filter_map(|capture| {
-            let matched = capture.get(0)?;
-            let positions = positions.get_or_insert_with(|| code_positions(source));
-            if !positions.get(matched.start()).copied().unwrap_or(false) {
-                return None;
-            }
-            let directive = matched.as_str().trim_start();
-            if directive.starts_with("import type ") || directive.starts_with("export type ") {
-                return None;
-            }
-            capture
-                .get(1)
-                .map(|specifier| specifier.as_str().to_owned())
-        })
+    javascript_module_specifiers(source)
+        .map(|(specifier, _)| specifier.to_owned())
         .collect()
+}
+
+fn javascript_module_specifiers(source: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut masked = None;
+    JS_MODULE_KEYWORD
+        .find_iter(source)
+        .filter_map(move |keyword| {
+            let code = masked.get_or_insert_with(|| {
+                mask_javascript_strings_and_comments_with_interpolations(source)
+            });
+            if code.get(keyword.range()) != Some(keyword.as_str()) {
+                return None;
+            }
+            let capture = JS_SPECIFIER.captures(&source[keyword.start()..])?;
+            let matched = capture.get(0)?.as_str();
+            let mut words = matched.split_whitespace();
+            if matches!(words.next(), Some("import" | "export")) && words.next() == Some("type") {
+                return None;
+            }
+            let specifier = capture.get(1).or_else(|| capture.get(2)).or_else(|| {
+                capture
+                    .get(3)
+                    .filter(|specifier| !specifier.as_str().contains("${"))
+            })?;
+            let eager = !matched
+                .strip_prefix("import")
+                .is_some_and(|tail| tail.trim_start().starts_with('('));
+            Some((specifier.as_str(), eager))
+        })
 }
 
 fn go_graph(sources: Option<&BTreeMap<String, String>>) -> BTreeMap<String, BTreeSet<String>> {
@@ -1422,8 +1448,20 @@ static PYTHON_BLOCK: LazyLock<Regex> =
 static PYTHON_TYPE_CHECKING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^if\s+(?:typing\.)?TYPE_CHECKING\s*:").unwrap());
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"["']([^"']+)["']"#).unwrap());
+static JS_MODULE_KEYWORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:import|export|require)\b").unwrap());
 static JS_SPECIFIER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:import\s+(?:[^;'"\n]*?\s+from\s+)?|export\s+[^;'"\n]*?\s+from\s+|require\s*\()\s*["']([^"']+)["']"#).unwrap()
+    let identifier = r"[A-Za-z_$][A-Za-z0-9_$]*";
+    let bindings = format!(r#"(?:\{{[^{{}};'`"]*\}}|\*\s+as\s+{identifier})"#);
+    let import_clause =
+        format!(r"(?:type\s+)?(?:{identifier}(?:\s*,\s*{bindings})?|{bindings})\s+from\s+");
+    let export_clause =
+        format!(r#"(?:type\s+)?(?:\{{[^{{}};'`"]*\}}|\*(?:\s+as\s+{identifier})?)\s+from\s+"#);
+    let pattern = format!(
+        r#"\A(?:import\s*(?:\(\s*|(?:{import_clause})?)|export\s+{export_clause}|require\s*\()\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`]+)`)"#
+    );
+    // Invariant: every grammar fragment is a fixed source literal, never runtime input.
+    Regex::new(&pattern).expect("fixed JavaScript module grammar must be a valid regex")
 });
 static GO_MODULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*module\s+(\S+)").unwrap());
@@ -1612,6 +1650,140 @@ mod tests {
             ("dependency.wren".to_owned(), String::new()),
         ]);
         assert!(wren_graph(Some(&wren))["main.wren"].is_empty());
+    }
+
+    #[test]
+    fn javascript_specifiers_preserve_runtime_imports_and_reexports() {
+        let source = r#"
+import {
+    default as Control
+} from './Control.svelte';
+export {
+    default as Exported
+} from './Exported.svelte';
+const lazy = import('./Lazy.svelte');
+const literal = import(`./Literal.svelte`);
+const computed = import(`./${name}.svelte`);
+const required = require('./Required.svelte');
+import
+    type Only from './Only.svelte';
+export type { Only } from './OnlyExport.svelte';
+const example = "import('./Example.svelte')";
+// import './Comment.svelte';
+"#;
+        assert_eq!(
+            javascript_specifiers(source),
+            [
+                "./Control.svelte",
+                "./Exported.svelte",
+                "./Lazy.svelte",
+                "./Literal.svelte",
+                "./Required.svelte",
+            ]
+        );
+    }
+
+    #[test]
+    fn javascript_specifiers_preserve_directives_after_semicolonless_type_aliases() {
+        let source = r#"
+export type Options = string
+export { default } from './Input.svelte'
+export type Other = {
+    value: string
+}
+export *
+    as controls
+    from './Controls.svelte'
+type State = string
+import Default,
+    { named as local }
+    from './Runtime.svelte'
+import type Only from './Only.svelte'
+export type { Hidden } from './Hidden.svelte'
+"#;
+        assert_eq!(
+            javascript_specifiers(source),
+            ["./Input.svelte", "./Controls.svelte", "./Runtime.svelte"]
+        );
+    }
+
+    #[test]
+    fn javascript_specifiers_ignore_template_prose_but_keep_evaluated_imports() {
+        let source = r#"
+const example = `import('./Example.svelte')`;
+const prose = `export { default } from './Prose.svelte'`;
+const expression = `render ${import('./Evaluated.svelte')}`;
+const nested = `outer ${`inner ${import('./Nested.svelte')}`}`;
+const escaped = `\${import('./Escaped.svelte')}`;
+const computed = import(`./${await import('./ComputedDependency.svelte')}`);
+const literal = import(`./Literal.svelte`);
+const regex = /import('.\/Regex.svelte')/;
+const block = `prose ${(() => {
+    const brace = "}";
+    const pattern = /}/;
+    return `nested ${import('./Block.svelte')}`;
+})()} tail`;
+"#;
+        assert_eq!(
+            javascript_specifiers(source),
+            [
+                "./Evaluated.svelte",
+                "./Nested.svelte",
+                "./ComputedDependency.svelte",
+                "./Literal.svelte",
+                "./Block.svelte",
+            ]
+        );
+    }
+
+    #[test]
+    fn javascript_specifiers_handle_deep_template_nesting_iteratively() {
+        let mut source = "const value = ".to_owned();
+        for _ in 0..512 {
+            source.push_str("`x${");
+        }
+        source.push_str("import('./Leaf.svelte')");
+        for _ in 0..512 {
+            source.push_str("}`");
+        }
+        source.push_str("; export { default } from './After.svelte';");
+        assert_eq!(
+            javascript_specifiers(&source),
+            ["./Leaf.svelte", "./After.svelte"]
+        );
+    }
+
+    #[test]
+    fn javascript_specifiers_preserve_imports_after_comment_separated_regex_and_division() {
+        let source = r#"
+const regex = `${/* note */ /[}]/.test(s) ? import('./Regex.svelte') : 0}`;
+const line = `${// note
+    /[}]/.test(s) ? import('./Line.svelte') : 0}`;
+const division = `${total /* note */ / count + import('./Division.svelte')}`;
+const divisor = `${total / /[}]/.test(s) + import('./Divisor.svelte')}`;
+const quoted = `${"value" /* note */ / count + import('./Quoted.svelte')}`;
+const postfix = `${total++ /* note */ / count + import('./Postfix.svelte')}`;
+const example = `${/* note */ /import('.\/Example.svelte')/.test(s)}`;
+"#;
+        assert_eq!(
+            javascript_specifiers(source),
+            [
+                "./Regex.svelte",
+                "./Line.svelte",
+                "./Division.svelte",
+                "./Divisor.svelte",
+                "./Quoted.svelte",
+                "./Postfix.svelte",
+            ]
+        );
+    }
+
+    #[test]
+    fn javascript_specifiers_preserve_directives_before_unterminated_unicode_comments() {
+        assert_eq!(
+            javascript_specifiers("import './Before.svelte'; const value = `x${/*é"),
+            ["./Before.svelte"]
+        );
     }
 
     #[test]

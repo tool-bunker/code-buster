@@ -381,6 +381,10 @@ fn is_repository_metadata_file(relative: &Path) -> bool {
         "requirements.txt",
         "rust-toolchain.toml",
         "makefile",
+        "svelte.config.js",
+        "svelte.config.mjs",
+        "svelte.config.cjs",
+        "svelte.config.ts",
     ]
     .contains(&lower.as_str())
         || lower == "codeowners"

@@ -1,0 +1,28 @@
+{
+  "id": "rust-unbuffered-file-write-in-loop",
+  "language": "rust",
+  "group": "performance",
+  "listingTitle": "Review small direct file writes in Rust loops",
+  "title": "Consider buffering repeated small file writes",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "performance",
+  "why": "Repeated small writes directly to std::fs::File can issue many operating-system writes. This source pattern is contextual performance advice, not evidence of a measured bottleneck; immediate visibility or durability can make direct writes intentional.",
+  "suggestion": "Profile before changing streaming semantics. When delayed visibility is acceptable, keep a BufWriter outside the loop and explicitly handle its fallible flush before reporting success; dropping BufWriter does not report flush failures. Preserve intentional visibility and sync_all/sync_data durability boundaries.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": ["performance"],
+  "requirements": ["sourceText"],
+  "packs": ["rust"],
+  "implementation": "src/languages/rust/rules/file_buffering.rs",
+  "languages": ["rust"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Source-only evidence requires a local initialized by an unambiguous standard File::create, create_new or open call extracted with ?, unwrap or expect, or an explicit standard File type annotation. Qualified std::fs::File paths and explicit standard imports, nested use trees and aliases are recognized within their lexical scopes; competing imports and declarations are checked where the type is referenced, not in unrelated sibling scopes. Wildcard imports, re-exports, custom type aliases, unresolved helper constructors, OpenOptions chains and cross-file type resolution are not inferred.",
+    "Only identifier receivers established before the innermost recognized braced loop are considered: write_all of a nonempty byte literal or a fixed byte array of at most 64 source bytes/elements, and writeln! with a format literal of at most 64 source bytes (or a newline alone). Fixed-array size is independent of whether byte values come from literals, dereferences, indexing or calls; nested expressions and literal punctuation do not change its element count. Dynamic or bulk buffers, field receivers, arbitrary Write implementations, in-memory buffers and BufWriter are not evidence. Formatted argument output size, array values, loop bounds and actual syscall counts are not measured.",
+    "Findings group by the innermost loop and resolved local writer binding. Comments, string lookalikes, embedded test code, unknown macro expansions, deferred closures, async blocks and nested function bodies that are not themselves loop bodies are excluded. Unqualified writeln! requires no visible custom macro definition or competing explicit import, including aliases and nested use trees; explicit std::writeln! remains recognized. Conservative ambiguous imports, generic names, pattern bindings, reassignment and unknown mutable borrows can suppress advice; no control-flow or interprocedural ownership analysis is performed.",
+    "A visible flush, sync_all or sync_data call on the same binding anywhere in the same loop suppresses advice, including conditional boundaries; execution on every path is not proven. Calls after the loop or inside deferred bodies do not establish an iteration boundary. No buffering rewrite is performed, and buffering must not silently change streaming visibility, error handling or durability semantics."
+  ]
+}

@@ -5,6 +5,7 @@ use regex::Regex;
 
 use crate::languages::functions::javascript_function_regions;
 
+mod batch_joins;
 mod partial_progress;
 mod stabilization;
 mod terminal_paths;
@@ -22,24 +23,220 @@ static RESOLVER: LazyLock<Regex> = LazyLock::new(|| {
 static SCHEDULER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(setTimeout|setImmediate)\s*\(").expect("timer scheduler regex")
 });
+static ITEM_ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A([A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\z")
+        .expect("sequential loop item argument regex")
+});
 
 pub(super) fn sequential_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
     let mut lines = direct_promise_wait_lines(syntax);
+    lines.extend(expression_arrow_await_lines(source, syntax));
     if syntax.contains("await")
         && (syntax.contains("Promise")
             || syntax.contains("Array")
             || syntax.contains("return")
             || syntax.contains("break")
+            || syntax.contains("throw")
             || syntax.contains("do") && syntax.contains("!=="))
     {
         let functions = javascript_function_regions(syntax);
         lines.extend(wait_helpers::awaited_lines(source, syntax, &functions));
         lines.extend(worker_pools::awaited_lines(syntax, &functions));
+        lines.extend(batch_joins::awaited_lines(source, syntax));
         lines.extend(terminal_paths::awaited_lines(syntax, &functions));
-        lines.extend(partial_progress::awaited_lines(syntax, &functions));
+        lines.extend(partial_progress::awaited_lines(source, syntax, &functions));
         lines.extend(stabilization::awaited_lines(syntax, &functions));
     }
     lines
+}
+
+struct ArrowExpression {
+    depth: usize,
+    braces: usize,
+    start: usize,
+}
+
+fn expression_arrow_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    if !syntax.contains("=>") || !syntax.contains("await") {
+        return lines;
+    }
+    let bytes = syntax.as_bytes();
+    let mut arrows: Vec<ArrowExpression> = Vec::new();
+    let mut questions = Vec::<(usize, usize)>::new();
+    let mut depth = 0_usize;
+    let mut braces = 0_usize;
+    let mut line = 0;
+    let mut line_start = true;
+    let mut cursor = 0;
+    while let Some(&byte) = bytes.get(cursor) {
+        let offset = cursor;
+        cursor += 1;
+        if byte == b'\n' {
+            if arrows
+                .last()
+                .is_some_and(|arrow| arrow.depth == depth && offset >= arrow.start)
+                && !arrow_expression_continues(source, syntax, offset)
+            {
+                while arrows.last().is_some_and(|arrow| {
+                    arrow.depth == depth
+                        && offset >= arrow.start
+                        // An arrow's own conditional can continue on a line starting with `:`.
+                        && questions.last().is_none_or(|&(level, question)| {
+                            level != depth || question < arrow.start
+                        })
+                }) {
+                    arrows.pop();
+                }
+            }
+            line += 1;
+            line_start = true;
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if line_start
+            && byte == b'a'
+            && syntax[offset..].starts_with("await ")
+            && arrows
+                .last()
+                .is_some_and(|arrow| offset >= arrow.start && arrow.braces == braces)
+        {
+            lines.insert(line);
+        }
+        line_start = false;
+        if byte == b'=' && bytes.get(offset + 1) == Some(&b'>') {
+            let tail = &syntax[offset + 2..];
+            let start = syntax.len() - tail.trim_start().len();
+            if bytes.get(start).is_some_and(|byte| *byte != b'{')
+                && !has_unmasked_literal(&source[offset + 2..start])
+            {
+                arrows.push(ArrowExpression {
+                    depth,
+                    braces,
+                    start,
+                });
+            }
+        }
+        match byte {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                braces += usize::from(byte == b'{');
+            }
+            b')' | b']' | b'}' | b',' | b';' => {
+                while arrows.last().is_some_and(|arrow| arrow.depth >= depth) {
+                    arrows.pop();
+                }
+                while questions.last().is_some_and(|&(level, _)| level >= depth) {
+                    questions.pop();
+                }
+                if matches!(byte, b')' | b']' | b'}') {
+                    depth = depth.saturating_sub(1);
+                    braces = braces.saturating_sub(usize::from(byte == b'}'));
+                }
+            }
+            b'?' if is_conditional_question(syntax, offset) => questions.push((depth, offset)),
+            b':' => {
+                let Some(&(level, question)) = questions.last() else {
+                    continue;
+                };
+                if level != depth {
+                    continue;
+                }
+                if let Some(arrow) = annotated_arrow_operator(syntax, offset) {
+                    line += bytes[cursor..arrow]
+                        .iter()
+                        .filter(|&&byte| byte == b'\n')
+                        .count();
+                    cursor = arrow;
+                    continue;
+                }
+                questions.pop();
+                // A question before the arrow body places the arrow in its consequent.
+                while arrows
+                    .last()
+                    .is_some_and(|arrow| arrow.depth == depth && arrow.start > question)
+                {
+                    arrows.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+fn is_conditional_question(syntax: &str, offset: usize) -> bool {
+    let tail = &syntax[offset + 1..];
+    !syntax[..offset].ends_with('?')
+        && !tail.starts_with('?')
+        // `?.` followed by a decimal digit starts a conditional such as `ok?.5 : 0`.
+        && (!tail.starts_with('.') || tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+        && !tail.trim_start().starts_with([':', ')', ']', ','])
+}
+
+static ARROW_RETURN_TYPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)\A\s*(?:[A-Za-z_$][\w$.]*|\{[^{}]*\})
+        (?:\s*<(?:[\w$\s<>,.\[\]|&]|\{[^{}]*\})+>)?(?:\s*\[\s*\])*\s*=>",
+    )
+    .expect("expression arrow return type regex")
+});
+
+fn annotated_arrow_operator(syntax: &str, colon: usize) -> Option<usize> {
+    let head = syntax[..colon].trim_end().strip_suffix(')')?;
+    let return_type = ARROW_RETURN_TYPE.find(&syntax[colon + 1..])?;
+    let mut depth = 1;
+    let open = head.bytes().enumerate().rev().find_map(|(offset, byte)| {
+        match byte {
+            b')' => depth += 1,
+            b'(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(offset)
+    })?;
+    let prefix = head[..open].trim_end();
+    let prefix = if trailing_identifier(prefix) == "async" {
+        prefix[..prefix.len() - "async".len()].trim_end()
+    } else {
+        prefix
+    };
+    // Do not mistake a consequent ending in an ordinary call for arrow parameters.
+    (prefix.is_empty() || prefix.ends_with(['?', ':', '>', '=', '(', '[', ',']))
+        .then_some(colon + 1 + return_type.end() - "=>".len())
+}
+
+fn arrow_expression_continues(source: &str, syntax: &str, newline: usize) -> bool {
+    let prefix = syntax[..newline].trim_end();
+    // A masked literal is an operand, not whitespace after an unfinished operator.
+    if has_unmasked_literal(&source[prefix.len()..newline]) {
+        return false;
+    }
+    if prefix.ends_with("++") || prefix.ends_with("--") || prefix.ends_with('!') {
+        return false;
+    }
+    prefix.as_bytes().last().is_some_and(|&byte| {
+        matches!(
+            byte,
+            b'=' | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'%'
+                | b'&'
+                | b'|'
+                | b'^'
+                | b'!'
+                | b'~'
+                | b'?'
+                | b':'
+                | b'.'
+        )
+    }) || trailing_identifier(prefix) == "await"
+        || syntax[newline + 1..]
+            .trim_start()
+            .starts_with(['(', '[', '.'])
 }
 
 fn direct_promise_wait_lines(syntax: &str) -> BTreeSet<usize> {
@@ -133,6 +330,7 @@ fn unshadowed_global(syntax: &str, name: &str) -> bool {
                             | "import"
                     )
                 ) && (after.starts_with('(')
+                    || name == "Error" && trailing_identifier(before) == "instanceof"
                     || matches!(name, "Promise" | "Array" | "Math")
                         && after.starts_with(['<', '.']))
         })
@@ -145,18 +343,148 @@ fn trailing_identifier(source: &str) -> &str {
         .unwrap_or_default()
 }
 
+fn item_argument_root(argument: &str) -> Option<&str> {
+    ITEM_ARGUMENT
+        .captures(argument.trim())?
+        .get(1)
+        .map(|root| root.as_str())
+}
+
+// These proofs allow comments, but not expressions hidden by the whole-literal mask.
+fn has_unmasked_literal(source: &str) -> bool {
+    let markers = ['\'', '"', '`', '/'];
+    source.contains(markers) && super::without_comments(source).contains(markers)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use crate::source_analysis_context::SourceAnalysisContext;
 
-    fn loop_findings(source: &str) -> Vec<super::super::Finding> {
+    pub(super) fn loop_findings(source: &str) -> Vec<super::super::Finding> {
         let sources = BTreeMap::from([("src/worker.ts".to_owned(), source.to_owned())]);
         super::super::analyze(&SourceAnalysisContext::unchanged(&sources))
             .into_iter()
             .filter(|finding| finding.code == "ts-await-in-loop")
             .collect()
+    }
+
+    #[test]
+    fn keeps_expression_callbacks_out_of_the_enclosing_loop() {
+        for callback in [
+            "async () =>\nAsyncResult.isSuccess(\nawait runCommand(item),\n)",
+            "async value =>\nawait runCommand(value)",
+            "async (value: Item): Promise<boolean> =>\n(\nawait runCommand(value)\n)",
+            "async () =>\nready ?\nawait runCommand(item) : false",
+            "async () => /* await fake(); */\nAsyncResult.isSuccess(\nawait runCommand(item)\n)",
+        ] {
+            let source = format!(
+                "async function run() {{\nfor (const item of items) {{\nvoid retry(\n{callback},\noptions,\n);\nawait persist(item);\nawait notify(item);\n}}\n}}"
+            );
+            for source in [&source, &source.replace('\n', "\r\n")] {
+                let findings = loop_findings(source);
+                let persist = source
+                    .lines()
+                    .position(|line| line == "await persist(item);")
+                    .unwrap()
+                    + 1;
+                assert_eq!(findings.len(), 1, "{source}");
+                assert_eq!(findings[0].line, persist, "{source}");
+                assert_eq!(
+                    findings[0].related_files,
+                    [format!("src/worker.ts:{}", persist + 1)]
+                );
+                assert_eq!(findings[0].confidence, "medium");
+                assert_eq!(findings[0].path, "src/worker.ts");
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_enclosing_and_callback_conditionals() {
+        for action in [
+            "ready ? async () => prepare(item) :\nawait persist(item)",
+            "ready ? available ? async () =>\nawait prepare(item)\n: async () =>\nawait recover(item)\n:\nawait persist(item)",
+            "ready ? async () => available ? async () =>\nawait prepare(item)\n:\nawait recover(item)\n:\nawait persist(item)",
+            "ready ? async (value?: Item): Promise<Result<Item, number>> => available ?\nawait prepare(value)\n:\nawait recover(value)\n:\nawait persist(item)",
+            "ready ? async (value: { path: string }) =>\nawait prepare({ path: value.path }) :\nawait persist(item)",
+            "ready ? async () => item?.options?.mode ?? (\nawait prepare(item)\n) :\nawait persist(item)",
+            "ready ? async () => decimal?.5 :\nawait prepare(item)\n:\nawait persist(item)",
+        ] {
+            let source = format!(
+                "async function run() {{\nfor (const item of items) {{\nconst action = {action};\nawait notify(item);\n}}\n}}"
+            );
+            let findings = loop_findings(&source);
+            let persist = source
+                .lines()
+                .position(|line| line == "await persist(item);")
+                .unwrap()
+                + 1;
+            assert_eq!(findings.len(), 1, "{source}");
+            assert_eq!(findings[0].line, persist, "{source}");
+            assert_eq!(
+                findings[0].related_files,
+                [format!("src/worker.ts:{}", persist + 1)],
+                "{source}"
+            );
+            assert_eq!(findings[0].confidence, "medium");
+            assert_eq!(findings[0].path, "src/worker.ts");
+        }
+    }
+
+    #[test]
+    fn retains_awaited_callback_calls_and_nested_finite_loops() {
+        for call in [
+            "await retry(async () =>\nawait runCommand(item)\n);",
+            "await (async () =>\nawait runCommand(item)\n)();",
+        ] {
+            let source = format!(
+                "async function run() {{\nfor (const item of items) {{\n{call}\nawait persist(item);\n}}\n}}"
+            );
+            let findings = loop_findings(&source);
+            assert_eq!(findings.len(), 1, "{source}");
+            assert_eq!(findings[0].line, 3, "{source}");
+            assert_eq!(findings[0].related_files, ["src/worker.ts:6"], "{source}");
+        }
+        let source = "async function run() {\nfor (const item of items) {\nregister(async () =>\ninvoke(async () => {\nfor (const child of item.children) {\nawait persist(child);\n}\n})\n);\nawait notify(item);\n}\n}";
+        let findings = loop_findings(source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 6);
+        assert_eq!(findings[0].related_files, ["src/worker.ts:10"]);
+    }
+
+    #[test]
+    fn ends_expression_callbacks_before_following_loop_work() {
+        for callback in [
+            "const callback = async () =>\nawait prepare(item)",
+            "const callback = async () =>\nready",
+            "const callback = async () =>\nitem++",
+            "const callback = async () =>\nitem--",
+            "const callback = async () =>\nitem!",
+            "const callback = async () =>\n'literal'",
+            "const callback = async () =>\nawait 'literal'",
+            "const callback = async () =>\nitem + 'literal'",
+            "type Callback = () => Promise<void>",
+            "const sample = 'async () => await fake()';",
+            "// async () => await fake()",
+        ] {
+            let source = format!(
+                "async function run() {{\nfor (const item of items) {{\n{callback}\nawait persist(item);\nawait notify(item);\n}}\n}}"
+            );
+            let findings = loop_findings(&source);
+            let persist = source
+                .lines()
+                .position(|line| line == "await persist(item);")
+                .unwrap()
+                + 1;
+            assert_eq!(findings.len(), 1, "{source}");
+            assert_eq!(findings[0].line, persist, "{source}");
+            assert_eq!(
+                findings[0].related_files,
+                [format!("src/worker.ts:{}", persist + 1)]
+            );
+        }
     }
 
     #[test]

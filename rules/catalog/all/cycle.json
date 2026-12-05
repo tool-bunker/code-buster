@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A circular dependency exists in the module graph.",
   "suggestion": "Extract shared code into a third module or invert one dependency.",
-  "version": 9,
+  "version": 10,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "JavaScript, TypeScript, Dart, and Python module cycles are reported as medium-confidence warnings because static imports alone do not prove initialization failure."
+    "JavaScript, TypeScript, Dart, and Python module cycles are reported as medium-confidence warnings because static imports alone do not prove initialization failure.",
+    "Literal JavaScript and TypeScript dynamic imports remain reachability edges but are excluded from initialization cycles; runtime scheduling and computed module specifiers are not evaluated."
   ]
 }

@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "An empty, split, or unexpectedly broad path expansion in rm -rf can remove data outside the intended target.",
   "suggestion": "Validate the target, require a non-empty expansion such as ${dir:?}, quote it, and avoid appending globs to unguarded variables.",
-  "version": 3,
+  "version": 4,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
