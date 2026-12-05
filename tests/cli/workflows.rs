@@ -150,10 +150,17 @@ fn update_dry_run_reinstalls_the_local_checkout() {
 
 #[test]
 fn update_dry_run_detects_a_homebrew_executable() {
-    let root = TempDirectory::new("cb-update-homebrew");
+    let root = tempfile::Builder::new()
+        .prefix("cb-update-homebrew")
+        .tempdir_in(
+            Path::new(env!("CARGO_BIN_EXE_cb"))
+                .parent()
+                .expect("Cargo-built cb must have a parent directory"),
+        )
+        .expect("same-filesystem executable fixture directory must be created");
     let executable_name = if cfg!(windows) { "cb.exe" } else { "cb" };
     let executable = root
-        .path
+        .path()
         .join("Cellar/code-buster/0.13.0/bin")
         .join(executable_name);
     fs::create_dir_all(
@@ -162,12 +169,14 @@ fn update_dry_run_detects_a_homebrew_executable() {
             .expect("fixture executable must have a parent"),
     )
     .expect("Homebrew fixture directory must be created");
-    fs::copy(env!("CARGO_BIN_EXE_cb"), &executable).expect("cb fixture executable must be copied");
+    // Linking never opens the executable inode for writing during parallel spawns.
+    fs::hard_link(env!("CARGO_BIN_EXE_cb"), &executable)
+        .expect("cb fixture executable must be hard-linked");
 
     let output = Command::new(executable)
         .args(["update", "--dry-run"])
         .output()
-        .expect("copied cb must execute");
+        .expect("hard-linked cb must execute");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     assert_eq!(

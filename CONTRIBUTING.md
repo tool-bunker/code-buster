@@ -652,6 +652,11 @@ cargo package --allow-dirty --locked
 cargo run --locked -- version
 ```
 
+Executable-path fixtures should hard-link the Cargo-built binary rather than copy
+it immediately before execution. Create their temporary directory beside the
+binary so the link stays on the same filesystem. This avoids Linux `ETXTBSY`
+failures during parallel process launches without retries or test serialization.
+
 For performance-sensitive changes, run `cb summary --profile` on the affected
 real repository and compare the slowest rule packs and shared analysis stages.
 The profiler bypasses analysis caches automatically. Verify exact finding
