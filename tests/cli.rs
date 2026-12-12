@@ -176,3 +176,6 @@ impl TempDirectory {
         fs::write(path, bytes).expect("fixture must be written");
     }
 }
+
+#[path = "cli/migration.rs"]
+mod migration;

@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Omitting a stable key prop on mapped JSX elements forces positional reconciliation, which can corrupt child state and degrade list updates.",
   "suggestion": "Pass a unique, stable `key` prop derived from each item identity on the outermost JSX element returned by `.map(...)`.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -32,6 +32,7 @@
   ],
   "languageVersions": [],
   "limitations": [
-    "Inspects direct JSX elements returned from `.map(...)` callbacks in `.jsx` and `.tsx` files and exempts spread props."
+    "Inspects direct JSX elements returned from `.map(...)` callbacks in `.jsx` and `.tsx` files and exempts spread props.",
+    "Skips files importing SolidJS without a static React import. JSX runtime selection through compiler configuration alone is not resolved."
   ]
 }

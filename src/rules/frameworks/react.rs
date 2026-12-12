@@ -176,6 +176,17 @@ fn missing_mapped_keys(source: &ReactSource<'_>, findings: &mut Vec<Finding>) {
     if !lower.ends_with(".jsx") && !lower.ends_with(".tsx") {
         return;
     }
+    // JSX alone cannot establish React reconciliation in a mixed workspace.
+    if source.comment_masked.contains("solid-js") {
+        let imports = |module| {
+            super::framework_imports(&source.comment_masked, &source.masked, module)
+                .next()
+                .is_some()
+        };
+        if (imports("solid-js") || imports("solid-js/web")) && !imports("react") {
+            return;
+        }
+    }
     for captures in MAPPED_JSX_ELEMENT.captures_iter(&source.comment_masked) {
         let Some(tag_attrs) = captures.get(2) else {
             continue;
@@ -227,7 +238,7 @@ static ASYNC_USE_EFFECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?:React\.)?use(?:Layout|Insertion)?Effect\s*\(\s*async\b").unwrap()
 });
 static CONTROL_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:if|else\s+if|for|while|switch)\s*(?:\(|[^{;]*\{)").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?:if|else\s+if|for(?:\s+await)?|while|switch)\s*\(").unwrap());
 static REACT_HOOK_CALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^.\w$])(?:React\.)?(use[A-Z][A-Za-z0-9_]*)\s*\(").unwrap());
 static MAPPED_JSX_ELEMENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -312,6 +323,74 @@ export function SafeDashboard({ items }: Props) {
         let sources = BTreeMap::from([("src/SafeDashboard.tsx".to_owned(), source.to_owned())]);
         let context = SourceAnalysisContext::unchanged(&sources);
         assert!(analyze(&context).is_empty());
+    }
+
+    #[test]
+    fn conditional_hooks_require_control_keywords_not_identifier_prefixes() {
+        let path = "src/form.tsx";
+        let source = r#"import React from "react";
+function Form() {
+  const {
+    formState: { errors },
+  } = useForm();
+  const {
+    switchOptions: { values },
+  } = useOptions();
+  for (const item of items) {
+    useItem(item);
+  }
+  if (ready) {
+    useState(0);
+  }
+}"#;
+        let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let findings = analyze(&context);
+        assert_eq!(
+            findings.iter().map(|f| f.line).collect::<Vec<_>>(),
+            [10, 13]
+        );
+        for finding in findings {
+            assert_eq!(finding.code, "react-hook-in-condition-or-loop");
+            assert_eq!(finding.path, path);
+            assert_eq!(finding.confidence, "high");
+        }
+    }
+
+    #[test]
+    fn mapped_keys_distinguish_solid_from_react_in_mixed_projects() {
+        for (imports, expected) in [
+            (
+                "import {\n  createSignal,\n  Show\n} from 'solid-js';",
+                false,
+            ),
+            ("import { Portal } from 'solid-js/web';", false),
+            ("import { useState } from 'react';", true),
+            ("// import { Show } from 'solid-js';", true),
+            (
+                "const example = `\nimport { Show } from 'solid-js';\n`;",
+                true,
+            ),
+            (
+                "import { Show } from 'solid-js';\nimport React from 'react';",
+                true,
+            ),
+        ] {
+            let path = "src/list.tsx";
+            let source = format!(
+                "{imports}\nconst rows = items.map(item => (\n  <option value={{item.id}}>{{item.name}}</option>\n));"
+            );
+            let sources = BTreeMap::from([(path.to_owned(), source)]);
+            let context = SourceAnalysisContext::unchanged(&sources);
+            let findings = analyze(&context);
+            assert_eq!(findings.len(), usize::from(expected), "{imports}");
+            if let Some(finding) = findings.first() {
+                assert_eq!(finding.code, "react-missing-key-in-list");
+                assert_eq!(finding.confidence, "high");
+                assert_eq!(finding.line, imports.lines().count() + 1);
+                assert_eq!(finding.path, path);
+            }
+        }
     }
 
     #[test]

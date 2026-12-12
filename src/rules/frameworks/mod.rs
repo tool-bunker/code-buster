@@ -12,7 +12,7 @@ pub(crate) mod spring_project;
 pub(crate) mod svelte;
 
 static FRAMEWORK_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^[\t ]*(?P<keyword>import)\s+(?P<bindings>(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^{}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s+from\s+(?P<module>"(?:react|svelte)"|'(?:react|svelte)')"#).unwrap()
+    Regex::new(r#"(?m)^[\t ]*(?P<keyword>import)\s+(?P<bindings>(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^{}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s+from\s+(?P<module>"(?:react|svelte|solid-js(?:/web)?)"|'(?:react|svelte|solid-js(?:/web)?)')"#).unwrap()
 });
 
 fn framework_imports<'a>(

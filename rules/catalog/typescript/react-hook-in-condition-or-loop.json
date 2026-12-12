@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "React relies on a stable hook call order across renders; calling hooks inside conditions or loops corrupts component state alignment.",
   "suggestion": "Hoist the hook call to the top level of the component or custom hook and move conditional logic inside the hook or after its return.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -31,6 +31,7 @@
   ],
   "languageVersions": [],
   "limitations": [
-    "Checks use* calls inside lexical control blocks. Custom hooks require JSX/TSX or a static React import in the file. Hook ownership and early returns are not resolved."
+    "Checks use* calls inside lexical control blocks. Custom hooks require JSX/TSX or a static React import in the file. Hook ownership and early returns are not resolved.",
+    "Control headers require a keyword and an opening parenthesis on the same line. Destructuring names with keyword prefixes do not introduce control flow."
   ]
 }

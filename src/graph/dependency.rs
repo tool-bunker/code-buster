@@ -939,10 +939,10 @@ struct LuaDependencies<'a> {
 }
 
 impl<'a> LuaDependencies<'a> {
-    fn new(path: &'a str, source: &str) -> Self {
+    fn new(path: &'a str, source: &str, positions: &[bool]) -> Self {
         Self {
             path,
-            code: mask_comments_and_strings(source),
+            code: mask_comments_and_strings(source, positions),
             all: BTreeSet::new(),
             load_time: BTreeSet::new(),
         }
@@ -969,7 +969,7 @@ fn parse_lua_dependencies<'a>(
 ) -> LuaDependencies<'a> {
     let positions = code_positions(source);
     let aliases = discover_lua_aliases(path, source, &positions);
-    let mut dependencies = LuaDependencies::new(path, source);
+    let mut dependencies = LuaDependencies::new(path, source, &positions);
     parse_lua_requires(source, &positions, known, &mut dependencies);
     parse_lua_roblox_requires(source, &positions, known, &aliases, &mut dependencies);
     parse_lua_dofiles(source, &positions, known, &mut dependencies);
@@ -1142,18 +1142,17 @@ fn roblox_script_base(source_path: &str) -> String {
     }
 }
 
-fn mask_comments_and_strings(source: &str) -> String {
-    let positions = code_positions(source);
-    source
-        .char_indices()
-        .map(|(index, character)| {
-            if positions[index] || character == '\n' {
-                character
-            } else {
-                ' '
-            }
-        })
-        .collect()
+fn mask_comments_and_strings(source: &str, positions: &[bool]) -> String {
+    // Lua calls are located in the original source using byte offsets.
+    let mut masked = String::with_capacity(source.len());
+    for (index, character) in source.char_indices() {
+        if positions[index] || character == '\n' {
+            masked.push(character);
+        } else {
+            masked.extend(std::iter::repeat_n(' ', character.len_utf8()));
+        }
+    }
+    masked
 }
 
 #[derive(Clone, Copy)]
@@ -1525,8 +1524,8 @@ mod tests {
 
     use super::{
         CSHARP_TYPE, code_positions, dart_directive_uris, go_graph, javascript_graph,
-        javascript_specifiers, nim_modules, odin_graph, owner_graph, python_graph, rust_graph,
-        wren_graph,
+        javascript_specifiers, lua_graph, nim_modules, odin_graph, owner_graph, python_graph,
+        rust_graph, wren_graph,
     };
 
     #[test]
@@ -1854,6 +1853,31 @@ const example = `${/* note */ /import('.\/Example.svelte')/.test(s)}`;
             javascript_specifiers("import './Before.svelte'; const value = `x${/*é"),
             ["./Before.svelte"]
         );
+    }
+
+    #[test]
+    fn lua_unicode_in_masked_text_preserves_load_time_edges() {
+        let sources = BTreeMap::from([
+            (
+                "main.lua".to_owned(),
+                r#"-- 🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀 require("ignored")
+local label = "雪 function"
+local function later()
+    require("lazy")
+end
+require("eager")"#
+                    .to_owned(),
+            ),
+            ("lazy.lua".to_owned(), String::new()),
+            ("eager.lua".to_owned(), String::new()),
+            ("ignored.lua".to_owned(), String::new()),
+        ]);
+        let (all, load_time) = lua_graph(Some(&sources));
+        assert_eq!(
+            all["main.lua"],
+            ["eager.lua".to_owned(), "lazy.lua".to_owned()].into()
+        );
+        assert_eq!(load_time["main.lua"], ["eager.lua".to_owned()].into());
     }
 
     #[test]

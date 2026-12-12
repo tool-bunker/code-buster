@@ -11,6 +11,8 @@ use crate::rule_catalog;
 use crate::summary_command;
 use crate::write_target::WriteTarget;
 
+mod migration;
+
 pub enum BaselineOutcome {
     Success,
     Empty,
@@ -18,6 +20,16 @@ pub enum BaselineOutcome {
 
 pub fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, String> {
     let target = options.targets.first().map(String::as_str);
+    if target == Some("migrate") {
+        return migration::execute(options);
+    }
+    snapshot(options, target)
+}
+
+fn snapshot(
+    options: &RepositoryViewOptions,
+    target: Option<&str>,
+) -> Result<BaselineOutcome, String> {
     let default_root = (target != Some("stats") && options.common.output.is_none())
         .then(|| options.common.root.canonicalize());
     let run = summary_command::analyze(&options.common)?;

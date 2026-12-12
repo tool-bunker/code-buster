@@ -1,0 +1,65 @@
+repository,revision,languages,files,code_lines,published_status,stable_actionable,rc1_actionable,stable_advisory,rc1_advisory,stable_cold_ms,rc1_cold_ms,stable_warm_ms,rc1_warm_ms,baseline_entries,baseline_stale,local_actionable,local_advisory
+App-vNext/Polly,c1ef2cfe03998ea6f62747e02d60b1337f2046aa,csharp javascript,417,21222,complete,54,54,38,38,593.15,585.82,90.89,90.91,92,0,54,38
+BurntSushi/ripgrep,3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f,lua rust shell,87,24960,complete,60,60,60,60,519.01,508.84,76.3,76.13,120,0,60,60
+DapperLib/Dapper,050288cf5c186af282848fbe760322c25de9a9ae,csharp html,65,8017,complete,12,13,53,53,259.56,257.49,34.09,34.36,65,0,13,53
+FasterXML/jackson-core,024fa6b29096fe4ead7c6deb3446848295115a17,html java shell,157,38232,complete,0,0,201,201,817.6,817.1,74.52,74.87,201,0,0,201
+Humanizr/Humanizer,4574b93883bf48e3f0f3bca73297054537317ab2,csharp css javascript typescript,274,47321,complete,8,7,992,992,856.76,852.28,114.86,115.36,1000,1,7,992
+SnapKit/Masonry,8bd77ea92bbe995e14c454f821200b222e5a8804,cpp objective-c shell,147,4742,complete,4,4,29,29,99.98,105.2,34.41,34.48,33,0,4,29
+Snowflake-Labs/dbt_constraints,57957d1b465f85cffde6df6a5c18b1d2fe5e7d27,html shell sql,10,3102,complete,2,2,37,36,238.79,237.14,53.95,54.19,39,1,2,36
+TanStack/query,56db3b870cb63519e3adb17dadbdaeba9bbe2ebb,css html javascript typescript,483,39771,complete,10,12,218,218,815.2,826.56,168.93,169.54,228,1,10,218
+Velir/dbt-ga4,664be28505018ba6e5409a91e0aa1fce11d321dc,python shell sql,78,3138,complete,0,0,68,68,85.76,85.81,31.39,31.63,68,0,0,68
+axel-op/dart-package-analyzer,56afb7e6737bd2b7cee05382ae7f0e8111138080,dart,6,481,complete,0,0,28,28,99.9,100.46,20.62,20.6,28,0,0,28
+axios/axios,26fd9fd43a0c8690341a4254abcd60649c27e9c2,html javascript typescript,91,9587,complete,2,2,52,52,235.05,234.08,37.77,37.71,54,0,2,52
+bats-core/bats-core,5b252c171df0478e620ee30035c4bd1c347fbfad,python shell,27,3543,complete,27,27,65,65,79.33,79.39,29.12,29.32,92,0,27,65
+ccgus/fmdb,9affbae94f9cbc5ef88261fbd0fb6dac86d3781b,cpp objective-c,20,2968,complete,0,0,11,11,79.3,84.84,25.35,25.29,11,0,0,11
+clap-rs/clap,275db34ea9ac56b0f07bba784ab77a535bb492cc,rust,118,23445,complete,135,136,86,86,468.13,468.0,79.31,79.54,221,0,136,86
+colinhacks/zod,9758cb66f47e82328f80ca59974dad0707f9ed48,css html javascript shell typescript,226,37092,complete,7,8,150,150,671.76,674.89,74.13,74.44,157,0,8,150
+dart-lang/collection,96afcc2fce622ea7e75053af5b73f8db07491bc4,dart,29,3424,complete,0,0,17,17,276.15,274.98,24.3,24.34,17,0,0,17
+dart-lang/http,d8f9574c26ece25469294296fec1d2ff9f15d313,dart objective-c shell,112,13424,complete,1,1,275,275,637.73,638.74,58.27,58.19,276,0,1,275
+dart-lang/shelf,ec6c15dcad7bedbde00d6c356bded07608834bd6,dart shell,54,3355,complete,2,2,99,99,201.7,202.32,30.68,30.67,101,0,2,99
+dom96/jester,00f6536a27b8f308c2e1025f3792396a4d703711,nim,5,1561,complete,0,0,307,253,73.17,76.9,21.62,21.71,430,134,0,253
+encode/httpx,e347fb5e93b91f7cf63a575f595f33db8d90fe20,css html python shell,33,7441,complete,4,4,40,46,124.41,123.43,28.51,28.35,44,2,4,46
+expressjs/express,43fca52d28a422c8be48fd489cbd4f2d6152bab6,javascript,7,1141,complete,0,0,2,2,80.99,78.86,23.77,23.95,2,0,0,2
+fmtlib/fmt,146888b730afcff6b6f8411e8e0e0d65917b7a81,cpp css javascript python,27,16831,complete,3,3,79,82,228.26,237.48,32.32,32.53,82,5,3,82
+folke/lazy.nvim,306a05526ada86a7b30af95c5cc81ffba93fef97,lua,54,8114,complete,10,10,40,40,255.97,254.33,29.65,29.57,50,0,10,40
+gin-gonic/gin,eb4d4b52e5a0cf794e915ac2a62f0b0e3c631fa8,go,58,5410,complete,2,2,23,23,105.29,110.94,29.79,29.84,25,0,2,23
+go-chi/chi,7a71d40988a63728d8a700c0667325ed29fd3933,go,37,2995,complete,0,0,16,16,84.36,87.75,26.95,26.96,16,0,0,16
+google/googletest,fcf5529f043a9f445af921815a8013577a69ed75,cpp html shell,60,25237,complete,3,3,172,172,356.01,372.56,45.28,45.34,175,0,3,172
+google/gson,b222bd63834fe33649c621ecf25b8b1d1f9b0640,java,104,13255,complete,0,0,76,76,355.18,357.73,48.26,48.4,76,0,0,76
+google/leveldb,29465588d3dfdc80fba5e198037582b8fdb5dd60,cpp,97,12391,complete,0,0,319,319,179.25,187.92,38.32,38.13,319,0,0,319
+gorilla/mux,db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265,go,6,1231,complete,0,0,12,12,62.03,65.06,21.16,21.21,12,0,0,12
+jdg/MBProgressHUD,7f31af00897d5eb1992e3f7e91c64f8047f8df59,cpp objective-c,2,994,complete,0,0,4,4,56.37,59.77,21.51,21.62,4,0,0,4
+jenv/jenv,a771525269be4637e5b29d6adbba28be93953c02,shell,75,1787,complete,15,15,14,14,60.49,60.05,29.09,29.28,29,0,15,14
+joshgoebel/wren-testie,ea0bc9b6c4696e8d777013c92ab4605e8b49c6e4,wren,7,496,complete,0,0,36,33,47.46,47.66,19.72,19.89,36,1,0,33
+jqlang/jq,0ae0618cff9e563f53e8f8da7e8a0faddd82e2bf,cpp css javascript python shell,52,20540,complete,8,8,113,118,202.41,215.45,37.53,37.73,121,1,8,118
+junegunn/fzf,6307f4dd36e7dcc942df3e51749c198259a2c9c7,go shell,69,25269,complete,18,18,140,140,233.11,250.25,38.87,38.81,158,0,18,140
+junit-team/junit5,fd3ffd0740826d04a5c406629d5428109a92873c,css html java shell,901,49426,complete,2,2,157,157,1485.59,1451.37,215.07,211.99,159,0,2,157
+karaxnim/karax,34029a0641d74dce0001369055996e3d7a2d7961,css html nim,46,6204,complete,1,1,1196,1135,120.58,122.73,31.66,31.58,1477,307,1,1135
+labstack/echo,fc23d5b14141bdf68406a824651139ef8875cecb,go html,50,8680,complete,0,0,55,55,150.71,158.93,39.89,40.06,55,0,0,55
+localsend/localsend,6220ad62af652cb72d4cac0b466ef505230877f2,cpp dart html rust shell,379,38125,complete,52,53,444,444,1070.17,1072.35,103.01,102.57,496,0,53,444
+lodash/lodash,2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8,html javascript,22,9838,complete,4,4,36,36,300.4,299.08,33.86,34.1,40,0,4,36
+necolas/normalize.css,fc091cce1534909334c1911709a39c22d406977b,css html,2,549,complete,0,0,18,18,47.88,45.96,19.93,20.79,18,0,0,18
+nim-lang/nimble,9d01187fd7f350e91e108b5e4ad9373dfe3c8f6e,nim,61,16348,complete,0,0,2707,2255,314.04,330.65,59.96,58.17,4210,1649,0,2255
+nvim-telescope/telescope.nvim,1e1bab730218eaf97fce743be3f56e51075928ac,lua,59,14404,both crashed,,,,,,,,,,,17,116
+pallets/click,656c391b60c93f2cb052967f7e9c66a8d678900d,python,17,9318,complete,6,6,30,50,141.41,143.13,29.2,29.48,36,15,6,50
+pallets/flask,49943b5a94413a530761350f04e896f76e8d620e,python,24,7553,complete,9,9,19,27,118.83,118.64,29.82,30.05,28,2,9,27
+picocss/pico,a07563ddc856e6ed31a740e33b0397814227d469,css javascript,122,275412,complete,0,0,20661,20661,4497.23,4404.19,247.13,243.33,20661,0,0,20661
+psf/requests,76dfda3dbbe33933fa68700320ad889a3b97aa6a,css html python,24,5129,complete,0,0,49,56,108.81,110.57,29.02,28.97,49,6,0,56
+pydantic/pydantic,fbe42e12864312cf95ffb1592f943d1778306e4d,css html javascript python rust shell,220,63937,complete,87,87,256,290,801.84,792.66,116.87,117.37,343,45,87,290
+python-attrs/attrs,d58e3a2c63cb392ffae9503ba49f547a3033a403,css python,21,5445,complete,1,1,17,21,107.45,113.06,28.18,28.79,18,8,1,21
+react-hook-form/react-hook-form,99615a8ad1a13bdf578da034a78653520a65a246,css html javascript typescript,200,15581,complete,7,8,80,80,269.35,270.23,45.95,46.45,87,0,7,80
+reduxjs/redux,ce8d8362218b43219437badba5ec23e3cfaa918e,css javascript typescript,53,3980,complete,0,0,29,29,145.88,148.5,33.23,33.33,29,0,0,29
+rust-lang/regex,fde4946d4a3cb367338a21493ec91ec7106a12b4,cpp rust shell,178,83590,complete,390,390,185,185,1412.58,1409.64,174.24,174.7,575,0,390,185
+serde-rs/serde,0233d417233589e5429d6235cacdb93d738d543a,rust,57,19056,complete,27,27,51,51,354.99,352.73,53.89,55.58,78,0,27,51
+sharkdp/bat,51f0085f39eb9898a4ff6b1a1ed05749cff7761f,rust shell,43,8311,complete,28,28,33,33,235.61,363.62,57.94,63.16,61,0,28,33
+sharkdp/fd,5c8c8050820e7d52294023dacbf1b93b8be119ca,rust shell,28,3690,complete,14,14,18,18,125.02,124.48,29.62,29.61,32,0,14,18
+spf13/cobra,adbc8813901bba65827259daa8e22ff94ec1f30e,go,20,4907,complete,0,0,28,28,103.42,107.25,27.21,27.22,28,0,0,28
+spring-projects/spring-petclinic,1a87d2987d2cb7bd4247859db286b068cad1c40c,css html shell sql,22,9559,complete,2,2,1910,1910,293.98,291.53,38.06,38.18,1912,0,2,1910
+square/javapoet,b9017a9503b76e11b4ad4c1a9f050e2d29112cb0,java,17,3633,complete,0,0,19,19,144.98,146.11,24.91,25.21,19,0,0,19
+sveltejs/kit,7fc7ee18c372d10488760a63f760c02a056da574,html javascript typescript,314,32938,complete,4,4,238,238,790.77,783.69,165.38,165.56,242,0,4,238
+sveltejs/realworld,df796708040f5200ec572b28ab7f88ecee5794dd,css html javascript,44,2362,complete,1,1,33,33,90.49,90.58,25.44,25.69,34,0,1,33
+tmux/tmux,264e7494e6f23d155054c492d4eb662b1cee8988,cpp python shell,612,142222,complete,2,3,454,456,788.87,826.56,145.33,145.78,456,3,3,456
+tokio-rs/axum,7b4c83c96fd596f61ca787d0b64cc79b542b5b59,html javascript rust,119,16340,complete,79,79,35,34,394.15,392.29,75.44,75.13,114,1,79,34
+vuejs/router,8639d4c16624c85072dd2a358082e17159eacbbc,css html javascript shell typescript,203,22325,complete,1,1,288,288,443.09,443.63,75.88,78.24,289,0,1,288
+wg/wrk,a211dd5a7050b1f9e8a9870b95513060e72ac4a0,cpp lua,37,4880,complete,0,0,36,36,99.94,110.04,27.04,26.76,36,0,0,36
+wren-lang/wren,99d2f0b8fc2686134b32b18166e037639f7e9f2c,cpp css html javascript lua python shell wren,56,13175,complete,12,12,173,181,238.33,245.68,44.87,45.4,185,1,12,181

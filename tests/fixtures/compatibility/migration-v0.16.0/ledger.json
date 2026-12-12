@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "code": "complex-function",
+      "confidence": "medium",
+      "end_line": 1,
+      "expiry": "",
+      "fingerprint": "65F7A8BD4738",
+      "history": [
+        {
+          "from": null,
+          "reason": "baseline snapshot",
+          "to": "accepted"
+        }
+      ],
+      "line": 1,
+      "message": "process complexity=4 cognitive=3",
+      "owner": "",
+      "path": "app.py",
+      "reason": "baseline snapshot",
+      "related_files": [],
+      "rule_version": 15,
+      "severity": "warn",
+      "snippet": "",
+      "source_fingerprint": "65F7A8BD4738",
+      "status": "accepted",
+      "suggestion": "Split branches into smaller helpers or simplify control flow.",
+      "why": "The function exceeds configured complexity thresholds."
+    },
+    {
+      "code": "ts-inner-html",
+      "confidence": "medium",
+      "end_line": 1,
+      "expiry": "",
+      "fingerprint": "24A0DA76F842",
+      "history": [
+        {
+          "from": null,
+          "reason": "baseline snapshot",
+          "to": "accepted"
+        }
+      ],
+      "line": 1,
+      "message": "raw HTML injection sink used",
+      "owner": "",
+      "path": "view.tsx",
+      "reason": "baseline snapshot",
+      "related_files": [],
+      "rule_version": 7,
+      "severity": "warn",
+      "snippet": "",
+      "source_fingerprint": "24A0DA76F842",
+      "status": "accepted",
+      "suggestion": "Use the safer explicit pattern described by the rule.",
+      "why": "This scripting construct can weaken correctness, security, or runtime performance."
+    }
+  ],
+  "kind": "code-buster-triage-ledger",
+  "schemaVersion": 2
+}

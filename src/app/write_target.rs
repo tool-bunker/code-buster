@@ -79,6 +79,21 @@ impl<'a> WriteTarget<'a> {
         self,
         render: impl FnOnce(&mut fs::File) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.publish_with(render, false)
+    }
+
+    pub(crate) fn publish_new(
+        self,
+        render: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.publish_with(render, true)
+    }
+
+    fn publish_with(
+        self,
+        render: impl FnOnce(&mut fs::File) -> io::Result<()>,
+        create_only: bool,
+    ) -> io::Result<()> {
         let parent = self
             .destination
             .parent()
@@ -87,6 +102,12 @@ impl<'a> WriteTarget<'a> {
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         render(temporary.as_file_mut())?;
         self.recheck_parent(parent)?;
+        if create_only {
+            return temporary
+                .persist_noclobber(&self.destination)
+                .map(|_| ())
+                .map_err(|error| error.error);
+        }
         if let Some(metadata) = self.metadata()? {
             temporary
                 .as_file()

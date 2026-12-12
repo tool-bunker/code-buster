@@ -115,13 +115,7 @@ fn broad_exception() -> HumanMessage<'static> {
 
 fn complexity<'a>(message: &'a str, config: &Config) -> Option<HumanMessage<'a>> {
     let (message, grouping) = message.split_once("; ").unwrap_or((message, ""));
-    let (prefix, cognitive) = message.rsplit_once(" cognitive=")?;
-    let (subject, cyclomatic) = prefix.rsplit_once(" complexity=")?;
-    if subject.is_empty() {
-        return None;
-    }
-    let cyclomatic = cyclomatic.parse::<usize>().ok()?;
-    let cognitive = cognitive.parse::<usize>().ok()?;
+    let (subject, cyclomatic, cognitive) = crate::findings::complexity_parts(message)?;
     let concern = match (
         cyclomatic as i64 > config.complexity_threshold,
         cognitive as i64 > config.cognitive_threshold,

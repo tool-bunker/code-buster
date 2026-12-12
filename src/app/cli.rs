@@ -23,7 +23,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "Show scores, complexity, hotspots, or structure.",
     ),
     ("rules", "List rules or explain one rule."),
-    ("baseline", "Create, update, prune, or inspect a baseline."),
+    (
+        "baseline",
+        "Create, update, migrate, prune, or inspect a baseline.",
+    ),
     ("fix", "Preview or apply supported safe fixes."),
     ("init", "Create language-aware repository configuration."),
     ("doctor", "Diagnose setup and source discovery."),

@@ -103,8 +103,7 @@ impl Finding {
     }
 
     pub fn fingerprint(&self) -> String {
-        let digest = Sha256::digest(self.key().as_bytes());
-        format!("{digest:X}")[..12].to_owned()
+        fingerprint(&self.key())
     }
 
     pub fn to_json(&self) -> Value {
@@ -175,6 +174,27 @@ pub fn rule_suggestion(code: &str) -> &'static str {
         }
         _ => "Review the finding and update code or configuration as appropriate.",
     }
+}
+
+fn fingerprint(key: &str) -> String {
+    let digest = Sha256::digest(key.as_bytes());
+    format!("{digest:X}")[..12].to_owned()
+}
+
+pub(crate) fn active_ledger_identity(value: &Value) -> Option<(&str, &str, &str)> {
+    let entry = convert_baseline_entry(value)?;
+    let (code, path, message) = entry.identity?;
+    let key = format!("{code}|{path}|{message}");
+    (entry.fingerprint? == fingerprint(&key)).then_some((code, path, message))
+}
+
+pub(crate) fn complexity_parts(message: &str) -> Option<(&str, usize, usize)> {
+    let (prefix, cognitive) = message.rsplit_once(" cognitive=")?;
+    let (subject, cyclomatic) = prefix.rsplit_once(" complexity=")?;
+    if subject.is_empty() {
+        return None;
+    }
+    Some((subject, cyclomatic.parse().ok()?, cognitive.parse().ok()?))
 }
 
 pub fn read_baseline(path: Option<&Path>) -> Result<BTreeSet<String>, String> {

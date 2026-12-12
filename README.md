@@ -108,6 +108,21 @@ Pin the engine version in CI. Before upgrading a blocking check, compare
 Check `cb baseline stats` before updating an existing baseline. Each active
 ledger entry counts once, even when it has both a fingerprint and a message.
 
+Starting with 1.0.0-rc.2, you can preview the migration of 0.16.0
+complexity and JSX fingerprints on the same source revision. Use the same
+analysis configuration as the original scan and a new output file.
+
+```sh
+cb baseline migrate --baseline .code-buster-baseline --output proposed.json
+cb baseline stats --output proposed.json
+git diff --no-index .code-buster-baseline proposed.json
+```
+
+Review each change before adopting the proposed ledger, especially increased
+complexity scores and HTML sinks. The command keeps unresolved rows and
+never replaces an existing file. Normal scans continue to use exact matches.
+See the [migration criteria](docs/rc1-validation.md#reviewing-the-rc2-migration).
+
 See the [changelog](CHANGELOG.md) for changes to findings and the
 [1.x compatibility policy](CONTRIBUTING.md#compatibility-policy-for-1x)
 for the CLI, configuration, reports and GitHub Action.

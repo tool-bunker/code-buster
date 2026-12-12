@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 1.0.0-rc.2
+
+This second candidate addresses a crash and three false positives found in
+[64 public repositories](https://github.com/tool-bunker/code-buster/blob/v1.0.0-rc.2/docs/rc1-validation.md).
+Install with `cargo install code-buster --locked --version '=1.0.0-rc.2'`
+or pin `tool-bunker/code-buster@v1.0.0-rc.2` in a test workflow.
+
+### Baseline upgrades
+
+- Use `cb baseline migrate --baseline old.json --output proposed.json` on
+  the original source revision to review eligible 0.16.0 complexity and JSX
+  fingerprint changes. The command preserves triage metadata and records
+  the prior identity in history. Review the diff before adopting the copy.
+- RC1 fingerprints continue to work unchanged. Baseline migration is optional.
+  No findings are automatically accepted during regular scans.
+
+### Fixed
+
+- Preserve UTF-8 byte offsets when checking Lua and Luau load-time dependencies. A comment or string containing multibyte characters could cause a crash or misclassify a later import.
+- Ignore SolidJS components without a React import when checking mapped JSX for missing React keys.
+- Require a control-flow keyword followed by a parenthesis before reporting conditional React hooks. This avoids treating destructured properties such as `formState` as loops.
+
 ## 1.0.0-rc.1
 
 This is the first release candidate for Code Buster 1.0. To try it alongside
