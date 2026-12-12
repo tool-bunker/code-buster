@@ -1065,7 +1065,6 @@ fn call_openings<'a>(source: &'a str, callable: &'a str) -> impl Iterator<Item =
         })
 }
 
-// code-buster-ignore complex-function: the single-pass quote scan keeps delimiter and escape state local.
 fn is_code_offset(source: &str, target: usize) -> bool {
     let mut quote = None;
     let mut escaped = false;
@@ -1085,53 +1084,94 @@ fn is_code_offset(source: &str, target: usize) -> bool {
     quote.is_none()
 }
 
-// code-buster-ignore complex-function: the argument parser keeps quote and three delimiter depths local.
-fn call_arguments(source: &str, open: usize) -> Option<Vec<&str>> {
-    let mut arguments = Vec::new();
-    let body_start = open + 1;
-    let mut argument_start = body_start;
-    let mut quote = None;
-    let mut escaped = false;
-    let mut parentheses = 1_i32;
-    let mut brackets = 0_i32;
-    let mut braces = 0_i32;
-    for (relative, character) in source[body_start..].char_indices() {
-        let offset = body_start + relative;
-        if let Some(delimiter) = quote {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == delimiter {
-                quote = None;
-            }
-            continue;
-        }
+#[derive(Default)]
+struct Grouping {
+    parentheses: i32,
+    brackets: i32,
+    braces: i32,
+}
+
+impl Grouping {
+    fn track_grouping(&mut self, character: char) {
         match character {
-            '"' | '\'' | '`' => quote = Some(character),
-            '(' => parentheses += 1,
-            ')' => {
-                parentheses -= 1;
-                if parentheses == 0 {
-                    let argument = source[argument_start..offset].trim();
-                    if !argument.is_empty() {
-                        arguments.push(argument);
-                    }
-                    return Some(arguments);
-                }
-            }
-            '[' => brackets += 1,
-            ']' => brackets -= 1,
-            '{' => braces += 1,
-            '}' => braces -= 1,
-            ',' if parentheses == 1 && brackets == 0 && braces == 0 => {
-                arguments.push(source[argument_start..offset].trim());
-                argument_start = offset + character.len_utf8();
-            }
+            '(' => self.parentheses += 1,
+            ')' => self.parentheses -= 1,
+            '[' => self.brackets += 1,
+            ']' => self.brackets -= 1,
+            '{' => self.braces += 1,
+            '}' => self.braces -= 1,
             _ => {}
         }
     }
-    None
+
+    fn at_top_level(&self) -> bool {
+        self.parentheses == 0 && self.brackets == 0 && self.braces == 0
+    }
+
+    fn underflowed(&self) -> bool {
+        self.parentheses < 0 || self.brackets < 0 || self.braces < 0
+    }
+}
+
+fn call_arguments(source: &str, open: usize) -> Option<Vec<&str>> {
+    split_items(&source[open + 1..], ItemBoundary::ClosingParen)
+}
+
+enum ItemBoundary {
+    ClosingParen,
+    EndOfInput,
+}
+
+fn split_items(source: &str, boundary: ItemBoundary) -> Option<Vec<&str>> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut quote = QuotedText::default();
+    let mut grouping = Grouping::default();
+    for (offset, character) in source.char_indices() {
+        if quote.consume(character) {
+            continue;
+        }
+        match character {
+            ',' if grouping.at_top_level() => {
+                items.push(source[start..offset].trim());
+                start = offset + 1;
+            }
+            ')' if boundary.closes_call(&grouping) => {
+                return Some(finish_items(items, &source[start..offset]));
+            }
+            _ => grouping.track_grouping(character),
+        }
+        if boundary.invalid_depth(&grouping) {
+            return None;
+        }
+    }
+    if boundary.complete(&quote, &grouping) {
+        Some(finish_items(items, &source[start..]))
+    } else {
+        None
+    }
+}
+
+impl ItemBoundary {
+    fn complete(&self, quote: &QuotedText, grouping: &Grouping) -> bool {
+        matches!(self, Self::EndOfInput) && quote.delimiter.is_none() && grouping.at_top_level()
+    }
+
+    fn closes_call(&self, grouping: &Grouping) -> bool {
+        matches!(self, Self::ClosingParen) && grouping.parentheses == 0
+    }
+
+    fn invalid_depth(&self, grouping: &Grouping) -> bool {
+        matches!(self, Self::EndOfInput) && grouping.underflowed()
+    }
+}
+
+fn finish_items<'a>(mut items: Vec<&'a str>, tail: &'a str) -> Vec<&'a str> {
+    let item = tail.trim();
+    if !item.is_empty() {
+        items.push(item);
+    }
+    items
 }
 
 fn spawn_uses_dynamic_shell_input(arguments: &[&str]) -> bool {
@@ -1159,52 +1199,8 @@ fn is_static_spawn_input(expression: &str) -> bool {
         .is_some_and(|items| items.iter().all(|item| is_static_command_expression(item)))
 }
 
-// code-buster-ignore complex-function: the top-level splitter keeps quote and three delimiter depths local.
 fn split_top_level(source: &str) -> Option<Vec<&str>> {
-    let mut items = Vec::new();
-    let mut start = 0;
-    let mut quote = None;
-    let mut escaped = false;
-    let mut parentheses = 0_i32;
-    let mut brackets = 0_i32;
-    let mut braces = 0_i32;
-    for (offset, character) in source.char_indices() {
-        if let Some(delimiter) = quote {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == delimiter {
-                quote = None;
-            }
-            continue;
-        }
-        match character {
-            '"' | '\'' | '`' => quote = Some(character),
-            '(' => parentheses += 1,
-            ')' => parentheses -= 1,
-            '[' => brackets += 1,
-            ']' => brackets -= 1,
-            '{' => braces += 1,
-            '}' => braces -= 1,
-            ',' if parentheses == 0 && brackets == 0 && braces == 0 => {
-                items.push(source[start..offset].trim());
-                start = offset + character.len_utf8();
-            }
-            _ => {}
-        }
-        if parentheses < 0 || brackets < 0 || braces < 0 {
-            return None;
-        }
-    }
-    if quote.is_some() || parentheses != 0 || brackets != 0 || braces != 0 {
-        return None;
-    }
-    let final_item = source[start..].trim();
-    if !final_item.is_empty() {
-        items.push(final_item);
-    }
-    Some(items)
+    split_items(source, ItemBoundary::EndOfInput)
 }
 
 fn is_static_command_expression(source: &str) -> bool {
@@ -2576,9 +2572,7 @@ fn static_inner_html_bindings_before(lines: &[&str], index: usize) -> BTreeSet<S
 struct InnerHtmlExpression {
     result: String,
     quote: QuotedText,
-    parentheses: i32,
-    brackets: i32,
-    braces: i32,
+    grouping: Grouping,
     ternaries: i32,
 }
 
@@ -2595,34 +2589,18 @@ impl InnerHtmlExpression {
     fn consume_character(&mut self, character: char) -> bool {
         if !self.quote.consume(character) {
             match character {
-                ';' if self.at_top_level() => return true,
-                '?' if self.at_top_level() => self.ternaries += 1,
-                ':' if self.ternaries > 0 && self.at_top_level() => self.ternaries -= 1,
-                _ => self.track_grouping(character),
+                ';' if self.grouping.at_top_level() => return true,
+                '?' if self.grouping.at_top_level() => self.ternaries += 1,
+                ':' if self.ternaries > 0 && self.grouping.at_top_level() => self.ternaries -= 1,
+                _ => self.grouping.track_grouping(character),
             }
         }
         self.result.push(character);
         false
     }
 
-    fn track_grouping(&mut self, character: char) {
-        match character {
-            '(' => self.parentheses += 1,
-            ')' => self.parentheses -= 1,
-            '[' => self.brackets += 1,
-            ']' => self.brackets -= 1,
-            '{' => self.braces += 1,
-            '}' => self.braces -= 1,
-            _ => {}
-        }
-    }
-
-    fn at_top_level(&self) -> bool {
-        self.parentheses == 0 && self.brackets == 0 && self.braces == 0
-    }
-
     fn finish_at_line_end(&mut self) -> bool {
-        if self.quote.delimiter.is_some() || !self.at_top_level() || self.ternaries != 0 {
+        if self.quote.delimiter.is_some() || !self.grouping.at_top_level() || self.ternaries != 0 {
             return false;
         }
         let collected = self.result.trim_end();
@@ -3456,6 +3434,22 @@ static JAVASCRIPT_IDENTIFIERS: LazyLock<Regex> =
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nested_argument_lists_preserve_quotes_and_stop_at_the_call_boundary() {
+        assert_eq!(
+            super::call_arguments(r#"f("a,b", [g(1,2), {x:`λ,λ`}], 'end',).next()"#, 1),
+            Some(vec![r#""a,b""#, "[g(1,2), {x:`λ,λ`}]", "'end'"])
+        );
+        assert_eq!(super::call_arguments("f(nested()", 1), None);
+        assert_eq!(
+            super::split_top_level("'a,b', [x,y],"),
+            Some(vec!["'a,b'", "[x,y]"])
+        );
+        for malformed in ["'unfinished", "x, [", "x, ]", "x, (", "x, }"] {
+            assert_eq!(super::split_top_level(malformed), None);
+        }
+    }
+
     use super::{
         analyze, is_parse_of_stringified_variable, is_static_string_literal,
         without_string_literal_text,

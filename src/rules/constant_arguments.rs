@@ -204,7 +204,28 @@ pub(crate) fn is_private(function: &FunctionSource) -> bool {
     }
 }
 
-// code-buster-ignore complex-function: cross-language parameter parsing keeps declaration normalization in one routine.
+fn required_parameter_name(mut parameter: &str, go: bool) -> Option<&str> {
+    if let Some((before_default, _)) = parameter.split_once('=') {
+        parameter = before_default.trim();
+    }
+    if parameter.contains(['(', '{', '[']) {
+        return None;
+    }
+    let name_source = parameter
+        .split_once(':')
+        .map_or(parameter, |(before_colon, _)| before_colon);
+    let identifiers = IDENTIFIER
+        .find_iter(name_source)
+        .map(|identifier| identifier.as_str())
+        .collect::<Vec<_>>();
+    if go {
+        identifiers.first()
+    } else {
+        identifiers.last()
+    }
+    .copied()
+}
+
 pub(crate) fn required_parameter_names(function: &FunctionSource) -> Option<Vec<String>> {
     let open = declaration_open(&function.source, &function.name)?;
     let close = matching_delimiter(&function.source, open, b'(', b')')?;
@@ -214,32 +235,15 @@ pub(crate) fn required_parameter_names(function: &FunctionSource) -> Option<Vec<
     }
     let mut result = Vec::new();
     for raw in split_top_level(parameters) {
-        let mut parameter = raw.trim().trim_matches(|character: char| {
+        let parameter = raw.trim().trim_matches(|character: char| {
             character.is_whitespace() || matches!(character, '{' | '}' | '[' | ']')
         });
         if parameter.is_empty() || is_cpp(&function.path) && parameter == "void" {
             continue;
         }
-        if let Some((before_default, _)) = parameter.split_once('=') {
-            parameter = before_default.trim();
-        }
-        if parameter.contains(['(', '{', '[']) {
-            return None;
-        }
-        let name_source = parameter
-            .split_once(':')
-            .map_or(parameter, |(before_colon, _)| before_colon);
-        let identifiers = IDENTIFIER
-            .find_iter(name_source)
-            .map(|identifier| identifier.as_str())
-            .collect::<Vec<_>>();
-        let name = if function.path.ends_with(".go") {
-            identifiers.first()
-        } else {
-            identifiers.last()
-        }?;
-        if !matches!(*name, "this" | "self") {
-            result.push((*name).to_owned());
+        let name = required_parameter_name(parameter, function.path.ends_with(".go"))?;
+        if !matches!(name, "this" | "self") {
+            result.push(name.to_owned());
         }
     }
     Some(result)

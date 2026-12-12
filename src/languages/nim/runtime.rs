@@ -149,8 +149,7 @@ fn analyze_layout_documentation(context: &LineContext<'_>, findings: &mut Vec<Fi
     }
 }
 
-// code-buster-ignore complex-function: a single line scan deliberately dispatches related capture security rules.
-fn analyze_security(context: &LineContext<'_>, state: &mut ScanState, findings: &mut Vec<Finding>) {
+fn track_security_state(context: &LineContext<'_>, state: &mut ScanState, findings: &mut Vec<Finding>) {
     pop_scopes(context.indent, &mut state.capture_indents);
     if CAPTURE_START.is_match(context.line) {
         if !state.capture_indents.is_empty() {
@@ -173,6 +172,10 @@ fn analyze_security(context: &LineContext<'_>, state: &mut ScanState, findings: 
     {
         state.unordered_tables.insert(captures[1].to_owned());
     }
+}
+
+fn analyze_security(context: &LineContext<'_>, state: &mut ScanState, findings: &mut Vec<Finding>) {
+track_security_state(context,state,findings);
     if EXEC_CALL.is_match(context.line)
         && (context.line.contains('&') || context.line.contains('$'))
         && state
@@ -515,7 +518,13 @@ fn analyze_nested_collision(
     }
 }
 
-// code-buster-ignore complex-function: render-loop checks share camera and procedure state in one line scan.
+fn track_asset_usage(context:&LineContext<'_>,state:&mut ScanState){
+    let asset_load = context.lower.contains("load") && ASSET_WORD.is_match(context.lower);
+    let asset_free = ASSET_FREE.is_match(context.lower) && ASSET_FREE_WORD.is_match(context.lower);
+    state.asset_load_count += usize::from(asset_load);
+    state.asset_free_count += usize::from(asset_free);
+}
+
 fn analyze_runtime_rendering(
     context: &LineContext<'_>,
     state: &mut ScanState,
@@ -529,10 +538,7 @@ fn analyze_runtime_rendering(
     if in_draw && CAMERA_RESTORE.is_match(context.lower) {
         state.camera_restored = true;
     }
-    let asset_load = context.lower.contains("load") && ASSET_WORD.is_match(context.lower);
-    let asset_free = ASSET_FREE.is_match(context.lower) && ASSET_FREE_WORD.is_match(context.lower);
-    state.asset_load_count += usize::from(asset_load);
-    state.asset_free_count += usize::from(asset_free);
+track_asset_usage(context,state);
     if in_draw
         && DRAW_PRIMITIVE.is_match(context.lower)
         && DEBUG_WORD.is_match(&context.raw.to_ascii_lowercase())
@@ -775,21 +781,7 @@ fn analyze_hot_loop_saves(
     }
 }
 
-// code-buster-ignore complex-function: end-of-line runtime checks share loop and render state.
-fn analyze_runtime_tail(
-    context: &LineContext<'_>,
-    proc_declaration: bool,
-    state: &mut ScanState,
-    findings: &mut Vec<Finding>,
-) {
-    if !state.draw_proc_indents.is_empty() {
-        if RENDER_BEGIN.is_match(context.lower) {
-            state.render_begin_count += 1;
-        }
-        if RENDER_END.is_match(context.lower) {
-            state.render_end_count += 1;
-        }
-    }
+fn check_mutation_during_iteration(context:&LineContext<'_>,state:&ScanState, findings:&mut Vec<Finding>){
     if !state.loop_collections.is_empty() && !context.line.starts_with("for ") {
         for (collection, _) in &state.loop_collections {
             if has_member_call(
@@ -809,6 +801,23 @@ fn analyze_runtime_tail(
             }
         }
     }
+}
+
+fn analyze_runtime_tail(
+    context: &LineContext<'_>,
+    proc_declaration: bool,
+    state: &mut ScanState,
+    findings: &mut Vec<Finding>,
+) {
+    if !state.draw_proc_indents.is_empty() {
+        if RENDER_BEGIN.is_match(context.lower) {
+            state.render_begin_count += 1;
+        }
+        if RENDER_END.is_match(context.lower) {
+            state.render_end_count += 1;
+        }
+    }
+check_mutation_during_iteration(context,state,findings);
     if proc_declaration
         && let (Some(open), Some(close)) = (context.line.find('('), context.line.rfind(')'))
         && close > open

@@ -6,86 +6,22 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::Serialize;
 
 use crate::config::{Config, absolute_root};
 use crate::languages::{self, Language};
+use crate::model::analysis::{
+    AnalysisProfile, ChangedLineRange, GeneratedProvenance, PreparedPreview, ProcessingDiagnostic,
+    SourceFile,
+};
 use crate::options::PreviewOptions;
 use crate::repository_defaults::{
     RepositoryDefaults, RepositoryDirectoryCache, RepositoryDirectoryEntry, RepositoryInspection,
-    RepositoryMetadataFile,
 };
 
 mod git_scope;
 pub(crate) use git_scope::deleted_workflows;
 
 mod test_data;
-
-#[derive(Clone, Debug, Serialize)]
-pub struct SourceFile {
-    pub path: String,
-    pub language: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct GeneratedProvenance {
-    pub path: String,
-    pub reason: String,
-    pub source: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ProcessingDiagnostic {
-    pub code: &'static str,
-    pub severity: &'static str,
-    pub stage: &'static str,
-    pub message: String,
-    pub path: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ChangedLineRange {
-    pub start: usize,
-    pub end: usize,
-}
-
-#[derive(Debug)]
-pub struct RulePackTiming {
-    pub id: String,
-    pub family: String,
-    pub duration_microseconds: u128,
-}
-
-#[derive(Debug, Default)]
-pub struct AnalysisProfile {
-    pub rule_packs: Vec<RulePackTiming>,
-    pub shared_durations_microseconds: BTreeMap<String, u128>,
-    pub rule_durations_microseconds: BTreeMap<String, u128>,
-}
-
-#[derive(Debug)]
-pub struct PreparedPreview {
-    pub root: String,
-    pub config: Config,
-    pub files: Vec<SourceFile>,
-    pub excluded_source_files: Vec<SourceFile>,
-    pub sources: BTreeMap<String, String>,
-    pub(crate) inferred_test_files: BTreeSet<String>,
-    pub coverage: BTreeMap<String, usize>,
-    pub language_versions: BTreeMap<String, String>,
-    pub generated_provenance: Vec<GeneratedProvenance>,
-    pub changed_line_ranges: BTreeMap<String, Vec<ChangedLineRange>>,
-    pub changed_paths: BTreeSet<String>,
-    pub(crate) changed_base_revision: Option<String>,
-    pub diagnostics: Vec<ProcessingDiagnostic>,
-    pub graph_cache_hit: bool,
-    pub findings_cache_hit: bool,
-    pub duration_milliseconds: u128,
-    pub stage_durations_milliseconds: BTreeMap<String, u128>,
-    pub rule_family_durations_milliseconds: BTreeMap<String, u128>,
-    pub analysis_profile: AnalysisProfile,
-    pub(crate) metadata_files: Vec<RepositoryMetadataFile>,
-}
 
 pub fn prepare(options: &PreviewOptions) -> Result<PreparedPreview, String> {
     prepare_with_scope(options, true)
@@ -95,7 +31,36 @@ pub(crate) fn prepare_full(options: &PreviewOptions) -> Result<PreparedPreview, 
     prepare_with_scope(options, false)
 }
 
-// code-buster-ignore complex-function: one ordered discovery pipeline owns configuration and coverage state.
+fn complete_reference_scope(config: &Config) -> bool {
+    config.ignore_patterns.is_empty()
+        && config.includes.is_empty()
+        && config.excludes.is_empty()
+        && config.changed_base.is_none()
+}
+
+fn auto_language_requested(config: &Config) -> bool {
+    (config.languages.is_empty() && config.language == "auto")
+        || config
+            .languages
+            .iter()
+            .any(|language| language.eq_ignore_ascii_case("auto"))
+}
+
+fn apply_repository_defaults(config: &mut Config, defaults: RepositoryDefaults) {
+    config.frameworks = defaults.frameworks;
+    if !config.include_all {
+        config.ignore_patterns.extend(defaults.ignores);
+    }
+    if !config.include_all && !config.include_tests {
+        config
+            .ignore_patterns
+            .extend(config.classification_test.iter().cloned());
+    }
+    config
+        .ignore_patterns
+        .extend(config.classification_generated.iter().cloned());
+}
+
 fn prepare_with_scope(
     options: &PreviewOptions,
     use_git_scope: bool,
@@ -112,10 +77,7 @@ fn prepare_with_scope(
         }
         None => (None, BTreeSet::new(), BTreeMap::new()),
     };
-    let complete_reference_scope = config.ignore_patterns.is_empty()
-        && config.includes.is_empty()
-        && config.excludes.is_empty()
-        && config.changed_base.is_none();
+    let complete_reference_scope = complete_reference_scope(&config);
     let RepositoryInspection {
         defaults,
         metadata_files,
@@ -126,23 +88,8 @@ fn prepare_with_scope(
         config.include_all || config.include_examples,
         config.include_all || config.include_vendored,
     );
-    config.frameworks = defaults.frameworks;
-    if !config.include_all {
-        config.ignore_patterns.extend(defaults.ignores);
-    }
-    if !config.include_all && !config.include_tests {
-        config
-            .ignore_patterns
-            .extend(config.classification_test.iter().cloned());
-    }
-    config
-        .ignore_patterns
-        .extend(config.classification_generated.iter().cloned());
-    let auto_requested = (config.languages.is_empty() && config.language == "auto")
-        || config
-            .languages
-            .iter()
-            .any(|language| language.eq_ignore_ascii_case("auto"));
+    apply_repository_defaults(&mut config, defaults);
+    let auto_requested = auto_language_requested(&config);
     let selected = languages::select(&config.language, &config.languages)?;
     let policy = RepositoryPolicy::infer(&root);
     let mut discovery = Discovery::new(config, selected, policy, changed, directories)?;

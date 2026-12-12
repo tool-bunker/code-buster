@@ -8,7 +8,8 @@ use serde_json::json;
 
 use crate::analysis_cache::AnalysisCache;
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::{PreparedPreview, prepare};
+use crate::discovery::prepare;
+use crate::model::analysis::PreparedPreview;
 use crate::options::{PreviewOptions, ReportFormat};
 
 pub enum GraphOutcome {

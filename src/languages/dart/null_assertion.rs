@@ -962,7 +962,37 @@ impl BoolExpr {
     }
 }
 
-// code-buster-ignore complex-function: recursive-descent boolean parsing keeps precedence and getter expansion together.
+fn known_condition(source: &str, target: &str) -> Option<BoolExpr> {
+    let compact = source
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    if compact == format!("{target}==null") || compact == format!("null=={target}") {
+        return Some(BoolExpr::Known(true));
+    }
+    if compact == format!("{target}!=null") || compact == format!("null!={target}") {
+        return Some(BoolExpr::Known(false));
+    }
+    if let Some(lookup) = MAP_LOOKUP.captures(target) {
+        let presence = format!(
+            "{}.containsKey({})",
+            lookup.name("map").unwrap().as_str(),
+            lookup.name("key").unwrap().as_str()
+        );
+        if compact == presence {
+            return Some(BoolExpr::Known(false));
+        }
+    }
+    if compact == "true" {
+        return Some(BoolExpr::Known(true));
+    }
+    if compact == "false" {
+        return Some(BoolExpr::Known(false));
+    }
+
+    None
+}
+
 fn parse_condition(
     source: &str,
     target: &str,
@@ -1008,31 +1038,8 @@ fn parse_condition(
         )));
     }
 
-    let compact = source
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect::<String>();
-    if compact == format!("{target}==null") || compact == format!("null=={target}") {
-        return BoolExpr::Known(true);
-    }
-    if compact == format!("{target}!=null") || compact == format!("null!={target}") {
-        return BoolExpr::Known(false);
-    }
-    if let Some(lookup) = MAP_LOOKUP.captures(target) {
-        let presence = format!(
-            "{}.containsKey({})",
-            lookup.name("map").unwrap().as_str(),
-            lookup.name("key").unwrap().as_str()
-        );
-        if compact == presence {
-            return BoolExpr::Known(false);
-        }
-    }
-    if compact == "true" {
-        return BoolExpr::Known(true);
-    }
-    if compact == "false" {
-        return BoolExpr::Known(false);
+    if let Some(known) = known_condition(source, target) {
+        return known;
     }
     if let Some(getter) = getters.get(source)
         && expanding.insert(source.to_owned())

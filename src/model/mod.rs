@@ -1,3 +1,4 @@
+pub(crate) mod analysis;
 pub(crate) mod config;
 pub(crate) mod findings;
 pub(crate) mod github_actions_config;

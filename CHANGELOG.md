@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.0.0-rc.3
+
+This third candidate improves Rust dependency analysis. To try the packaged
+CLI after publication, run `cargo install code-buster --locked --version '=1.0.0-rc.3'`
+or pin `tool-bunker/code-buster@v1.0.0-rc.3` in a test workflow.
+
+- Rust dependency graphs no longer link bare external imports to unrelated
+  nested modules with the same name. This avoids spurious architecture
+  violations and cycles. Explicit crate-relative imports and local module
+  declarations still contribute edges. Aliases and re-exports may remain
+  unresolved.
+- Code Buster now reviews its own GitHub Action and release tools alongside
+  the Rust implementation. Its architecture checks cover the app, reporting,
+  engine, graph and model layers. These settings apply to this repository
+  only.
+- Refactored the language analyzers and removed inline complexity
+  suppressions from Code Buster without changing the default thresholds.
+- Updated the locked `rustix` dependency to 1.1.6.
+
 ## 1.0.0-rc.2
 
 This second candidate addresses a crash and three false positives found in

@@ -1,6 +1,5 @@
-# Analyze the Rust implementation only. Built-in repository classification
-# already excludes integration tests and fixtures; .gitignore owns target/dist.
-languages = ["rust"]
+# Review all detected production languages, including the Action and release tools.
+# Tests and compatibility fixtures remain opt-in with --include-tests.
 
 # Keep the crate root as a thin composition boundary. Implementation belongs
 # in named subsystems so new contributors have one obvious place for a change.
@@ -19,12 +18,18 @@ required_directories = [
   "rules",
 ]
 
-# Start with the stable application/runtime/data boundary. Other subsystems are
-# intentionally excluded until their dependency direction is equally clear.
+# App orchestrates analysis and output. Graph construction consumes model
+# data directly. Rules and language implementations still share engine helpers.
 [architecture]
-layers = ["app", "engine", "model"]
+layers = ["app", "reporting", "engine", "graph", "model"]
 allowed_dependencies = [
+  "app -> reporting",
   "app -> engine",
   "app -> model",
+  "app -> graph",
+  "reporting -> engine",
+  "reporting -> model",
   "engine -> model",
+  "engine -> graph",
+  "graph -> model",
 ]

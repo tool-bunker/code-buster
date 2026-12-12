@@ -5,17 +5,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::model::analysis::RepositoryMetadataFile;
+
 #[derive(Clone, Debug)]
 pub struct RepositoryDefaults {
     pub profiles: Vec<String>,
     pub frameworks: BTreeSet<String>,
     pub ignores: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct RepositoryMetadataFile {
-    pub relative: String,
-    pub source: String,
 }
 
 #[derive(Clone, Debug)]

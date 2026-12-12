@@ -26,6 +26,18 @@ cargo run -- version
 - Integration tests: `tests/`
 - GitHub Action: root `action.yml`, implementation and Node tests under `action/`
 
+The repository's own `code-buster.toml` checks dependencies between the app,
+reporting, engine, graph and model layers. Keep shared scan data in
+`src/model/analysis.rs` so graph construction can consume it without calling
+discovery. The app owns command dispatch and output selection. Cache keys
+belong to the engine, and reporting owns file output.
+
+Run `target/release/cb review --no-cache --all-findings --advisory` after
+building the release binary. This includes the GitHub Action and release
+tools. Use `--include-tests` separately since compatibility fixtures contain
+deliberate findings. Review imports through aliases manually when changing
+layer boundaries, since the Rust graph cannot resolve every re-export.
+
 `build.rs` discovers every JSON file below `rules/catalog/` and every Rust file below `src/rule_packs/`. It validates and sorts both registries before generating build artifacts under `target/`; never edit those artifacts.
 
 Declare new options once on `ParsedArguments`; do not add a parallel argument

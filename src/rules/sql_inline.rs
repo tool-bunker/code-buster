@@ -218,7 +218,6 @@ fn sql_storage_name(name: &str) -> bool {
             .any(|diagnostic| name.contains(diagnostic))
 }
 
-// code-buster-ignore complex-function: forward data-flow stops at first use or reassignment and must retain scan order.
 fn is_management_object_query(lines: &[String], index: usize) -> bool {
     let line = &lines[index];
     if SEARCHER_CALL.is_match(line) || (index > 0 && SEARCHER_CALL.is_match(&lines[index - 1])) {
@@ -232,9 +231,13 @@ fn is_management_object_query(lines: &[String], index: usize) -> bool {
     if (lower.contains("wmi") || lower.contains("cim")) && lower.contains("query") {
         return true;
     }
+    used_by_searcher(&lines[index + 1..], variable)
+}
+
+fn used_by_searcher(lines: &[String], variable: &str) -> bool {
     let reference = Regex::new(&format!(r"\b{}\b", regex::escape(variable))).unwrap();
     let reassignment = Regex::new(&format!(r"\b{}\s*=", regex::escape(variable))).unwrap();
-    for candidate in lines.iter().skip(index + 1) {
+    for candidate in lines {
         if !candidate.trim_start().starts_with("//")
             && SEARCHER_CALL.is_match(candidate)
             && reference.is_match(candidate)

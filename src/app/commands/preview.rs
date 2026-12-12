@@ -1,7 +1,8 @@
 use serde::Serialize;
 
-use crate::discovery::{
-    GeneratedProvenance, PreparedPreview, ProcessingDiagnostic, SourceFile, prepare,
+use crate::discovery::prepare;
+use crate::model::analysis::{
+    GeneratedProvenance, PreparedPreview, ProcessingDiagnostic, SourceFile,
 };
 use crate::options::{PreviewOptions, ReportFormat};
 

@@ -42,6 +42,11 @@ export function reviewArguments(root, format, inputs) {
   return args;
 }
 
+function verifiedChangeBase(base) {
+  return typeof base === 'string'
+    && (base.length === 40 || base.length === 64) && !/[^0-9a-f]/.test(base);
+}
+
 export function validateReport(report) {
   if (report.schemaVersion !== 3 || report.command !== 'review' || report.manifest?.status !== 'complete') {
     throw new Error('CB did not produce a complete supported review report (schema 3 required).');
@@ -55,13 +60,8 @@ export function validateReport(report) {
   for (const [name, count] of Object.entries(counts)) {
     if (!Number.isSafeInteger(count) || count < 0) throw new Error(`CB report has invalid ${name} measurement.`);
   }
-  if (counts.files === 0) {
-    const base = report.manifest.changedBase;
-    const verifiedBase = typeof base === 'string'
-      && (base.length === 40 || base.length === 64) && !/[^0-9a-f]/.test(base);
-    if (counts.codeLines !== 0 || !verifiedBase) {
-      throw new Error('No supported source files were analyzed and no verified Git change scope was reported.');
-    }
+  if (counts.files === 0 && (counts.codeLines !== 0 || !verifiedChangeBase(report.manifest.changedBase))) {
+    throw new Error('No supported source files were analyzed and no verified Git change scope was reported.');
   }
   return counts;
 }
@@ -105,6 +105,13 @@ async function runReview(executable, args, cwd, env, destination, diagnosticPath
   }
 }
 
+function validateSarif(sarif, version) {
+  if (sarif.version !== '2.1.0' || !Array.isArray(sarif.runs) || sarif.runs.length !== 1
+    || sarif.runs[0]?.tool?.driver?.version !== version) {
+    throw new Error('CB did not produce a supported SARIF 2.1.0 report matching the executable version.');
+  }
+}
+
 export async function runAction(env = process.env) {
   const inputs = readInputs(env);
   const workspace = await realpath(env.GITHUB_WORKSPACE || process.cwd());
@@ -132,10 +139,7 @@ export async function runAction(env = process.env) {
     await runReview(executable, reviewArguments(root, 'sarif', inputs), workspace, env,
       sarifPath, join(reportDirectory, 'sarif.stderr.txt'));
     const sarif = JSON.parse(await readFile(sarifPath, 'utf8'));
-    if (sarif.version !== '2.1.0' || !Array.isArray(sarif.runs) || sarif.runs.length !== 1
-      || sarif.runs[0]?.tool?.driver?.version !== version) {
-      throw new Error('CB did not produce a supported SARIF 2.1.0 report matching the executable version.');
-    }
+    validateSarif(sarif, version);
     await setOutputs(env.GITHUB_OUTPUT, {
       'json-path': jsonPath, 'sarif-path': sarifPath,
       'actionable-count': counts.actionable, 'advisory-count': counts.advisory,

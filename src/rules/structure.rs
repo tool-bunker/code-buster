@@ -1,6 +1,6 @@
 use crate::config::Config;
-use crate::discovery::SourceFile;
 use crate::findings::Finding;
+use crate::model::analysis::SourceFile;
 
 pub fn analyze(files: &[SourceFile], config: &Config) -> Vec<Finding> {
     if !structure_analysis_enabled(config) {
@@ -133,7 +133,7 @@ fn emit_top_level_finding(
 mod tests {
     use super::analyze;
     use crate::config::Config;
-    use crate::discovery::SourceFile;
+    use crate::model::analysis::SourceFile;
     use std::fs;
     use tempfile::tempdir;
 

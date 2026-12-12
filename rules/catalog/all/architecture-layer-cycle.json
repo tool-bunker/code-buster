@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Architecture boundaries keep dependency direction and ownership explicit.",
   "suggestion": "Move, invert, or extract the dependency to satisfy declared policy.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Bare Rust imports require a local module declaration in the importing file. Aliases, re-exports and macro-generated modules may be unresolved.",
     "Evaluates repository-local source and manifest evidence; external consumers and dynamic reflection are not resolved."
   ]
 }

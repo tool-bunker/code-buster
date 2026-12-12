@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::discovery::PreparedPreview;
 use crate::findings::Finding;
+use crate::model::analysis::PreparedPreview;
 use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render, write_report};
 
@@ -17,6 +17,7 @@ pub(crate) mod fix;
 pub(crate) mod graph;
 pub(crate) mod hotspots;
 pub(crate) mod init;
+pub(crate) mod preview;
 pub(crate) mod quality;
 pub(crate) mod repository_view;
 pub(crate) mod rules;

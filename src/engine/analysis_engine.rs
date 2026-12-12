@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::{AnalysisProfile, PreparedPreview, RulePackTiming};
 use crate::finding_controls;
 use crate::findings::Finding;
 use crate::function_sources::{self, FunctionSource};
 use crate::languages::dart::index::DartSourceIndex;
+use crate::model::analysis::{AnalysisProfile, PreparedPreview, RulePackTiming};
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 use crate::yagni_call_index::YagniCallIndex;

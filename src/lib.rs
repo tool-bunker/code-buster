@@ -26,13 +26,12 @@ use app::commands::{
     complexity as complexity_command, config as config_command, dead as dead_command,
     doctor as doctor_command, duplication as duplication_command, explain as explain_command,
     fix as fix_command, graph as graph_command, hotspots as hotspots_command, init as init_command,
-    quality as quality_command, repository_view as repository_view_command, rules as rules_command,
-    structure as structure_command, summary as summary_command, update as update_command,
-    workflow as workflow_command,
+    preview, quality as quality_command, repository_view as repository_view_command,
+    rules as rules_command, structure as structure_command, summary as summary_command,
+    update as update_command, workflow as workflow_command,
 };
-use app::write_target;
 use engine::{
-    analysis_cache, analysis_engine, discovery, finding_controls, preview, repository_defaults,
+    analysis_cache, analysis_engine, discovery, finding_controls, repository_defaults,
     semantic_diff, source_analysis_context,
 };
 use graph::{
@@ -66,6 +65,7 @@ use languages::{
     wren::rules as wren_rules,
 };
 use model::{config, findings, options};
+use reporting::write_target;
 use reporting::{report, sarif_ingestion};
 use rules::{
     advanced_duplication, ai_security as ai_security_rules, cargo as cargo_rules,

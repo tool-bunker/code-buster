@@ -709,9 +709,7 @@ fn risk_category(line: &str) -> Option<&'static str> {
     }
 }
 
-// code-buster-ignore complex-function: language-specific public declaration patterns are a bounded dispatch table.
-fn public_declarations(source: &str, path: &str) -> BTreeSet<String> {
-    let masked = mask_generic_rule_strings(source, path).join("\n");
+fn public_patterns(path: &str) -> Vec<&'static Regex> {
     let mut patterns = Vec::<&Regex>::new();
     if JS_PATH.is_match(path) {
         patterns.push(&JS_PUBLIC_DECLARATION);
@@ -732,8 +730,13 @@ fn public_declarations(source: &str, path: &str) -> BTreeSet<String> {
     if JVM_PATH.is_match(path) {
         patterns.push(&JVM_PUBLIC_DECLARATION);
     }
+    patterns
+}
+
+fn public_declarations(source: &str, path: &str) -> BTreeSet<String> {
+    let masked = mask_generic_rule_strings(source, path).join("\n");
     let mut result = BTreeSet::new();
-    for pattern in patterns {
+    for pattern in public_patterns(path) {
         for matched in pattern.captures_iter(&masked) {
             let Some(name) = matched.name("name").map(|name| name.as_str()) else {
                 continue;

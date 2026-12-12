@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 
 use crate::cli::RepositoryViewOptions;
 use crate::config::{Config, absolute_root};
-use crate::discovery::{PreparedPreview, TargetClassification, classify_target, prepare};
+use crate::discovery::{TargetClassification, classify_target, prepare};
 use crate::findings::Finding;
 use crate::function_sources;
+use crate::model::analysis::PreparedPreview;
 use crate::options::ReportFormat;
 use crate::summary_command;
 

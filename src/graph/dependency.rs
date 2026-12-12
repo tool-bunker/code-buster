@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::discovery::PreparedPreview;
 use crate::languages::functions::mask_javascript_strings_and_comments_with_interpolations;
+use crate::model::analysis::PreparedPreview;
 use crate::rust_rules::function_lexical_facts;
 
 #[derive(Debug, Default)]
@@ -365,11 +365,6 @@ fn rust_graph(sources: Option<&BTreeMap<String, String>>) -> BTreeMap<String, BT
         .iter()
         .map(|(path, source)| (path.clone(), rust_production_code(source)))
         .collect::<BTreeMap<_, _>>();
-    let declared = production_sources
-        .values()
-        .flat_map(|source| rust_module_candidates(source))
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
     let mut by_stem: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in sources.keys() {
         let name = stem(path);
@@ -389,9 +384,10 @@ fn rust_graph(sources: Option<&BTreeMap<String, String>>) -> BTreeMap<String, BT
                     .into_iter()
                     .flatten()
             });
-            let imported_modules = rust_use_candidates(source).filter_map(|(module, explicit)| {
-                resolve_rust_use(path, module, explicit, &declared, &by_stem)
-            });
+            // Local bare imports are already covered by their mod declarations.
+            // A same-named nested module elsewhere cannot prove a local import.
+            let imported_modules = rust_use_candidates(source)
+                .filter_map(|module| resolve_rust_use(path, module, &by_stem));
             let dependencies = declared_modules.chain(imported_modules).collect();
             (path.clone(), dependencies)
         })
@@ -437,12 +433,10 @@ fn rust_module_candidates(code: &str) -> impl Iterator<Item = &str> {
         .filter_map(|capture| capture.get(1).map(|module| module.as_str()))
 }
 
-fn rust_use_candidates(code: &str) -> impl Iterator<Item = (&str, bool)> {
-    RUST_USE.captures_iter(code).filter_map(|capture| {
-        let prefix = capture.get(1)?.as_str();
-        let module = capture.get(2)?.as_str();
-        Some((module, !prefix.is_empty()))
-    })
+fn rust_use_candidates(code: &str) -> impl Iterator<Item = &str> {
+    RUST_USE
+        .captures_iter(code)
+        .filter_map(|capture| capture.get(1).map(|name| name.as_str()))
 }
 
 fn resolve_rust_module(
@@ -466,13 +460,8 @@ fn resolve_rust_module(
 fn resolve_rust_use(
     path: &str,
     module: &str,
-    explicit: bool,
-    declared: &BTreeSet<String>,
     by_stem: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
-    if !explicit && !declared.contains(module) {
-        return None;
-    }
     let crate_root = rust_crate_root(path);
     let mut owners = by_stem
         .get(module)?
@@ -1465,7 +1454,7 @@ static RUST_MODULE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RUST_USE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+((?:(?:crate|self|super)::)*)([A-Za-z_][A-Za-z0-9_]*)",
+        r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:(?:crate|self|super)::)+([A-Za-z_][A-Za-z0-9_]*)",
     )
     .unwrap()
 });
@@ -1566,6 +1555,33 @@ mod tests {
             python_graph(Some(&sources))["package/application.py"],
             ["package/routing.py".to_owned()].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn rust_graph_does_not_link_external_imports_to_nested_namesakes() {
+        let sources = BTreeMap::from([
+            (
+                "src/lib.rs".to_owned(),
+                "mod adapters;\nmod client;".to_owned(),
+            ),
+            (
+                "src/adapters/mod.rs".to_owned(),
+                "mod transport;\nuse transport::Client;".to_owned(),
+            ),
+            ("src/adapters/transport.rs".to_owned(), String::new()),
+            (
+                "src/client.rs".to_owned(),
+                "use transport::Client;".to_owned(),
+            ),
+            (
+                "src/internal.rs".to_owned(),
+                "use crate::adapters::Client;".to_owned(),
+            ),
+        ]);
+        let graph = rust_graph(Some(&sources));
+        assert!(graph["src/client.rs"].is_empty());
+        assert!(graph["src/adapters/mod.rs"].contains("src/adapters/transport.rs"));
+        assert!(graph["src/internal.rs"].contains("src/adapters/mod.rs"));
     }
 
     #[test]

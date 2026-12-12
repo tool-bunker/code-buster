@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 use tokei::{CodeStats, Config, LanguageType};
 
-use crate::discovery::{PreparedPreview, SourceFile};
+use crate::model::analysis::{PreparedPreview, SourceFile};
 use crate::source_analysis_context::mask_test_regions;
 
 #[derive(Serialize)]

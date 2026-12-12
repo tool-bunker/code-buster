@@ -426,7 +426,6 @@ fn valid_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-// code-buster-ignore complex-function: evidence sorting, qualification, and grouping form one deterministic reduction.
 fn aggregate(evidence: Vec<Evidence>, code: &'static str, kind: FindingKind) -> Vec<Finding> {
     let mut groups = BTreeMap::<Vec<String>, Vec<Evidence>>::new();
     for candidate in evidence {
@@ -569,7 +568,6 @@ fn update_depths(token: Token<'_>, depths: &mut [usize; 4]) {
     }
 }
 
-// code-buster-ignore complex-function: the tokenizer keeps comment, string, and symbol cursor state in one pass.
 fn tokenize(source: &str, language: Language) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     let bytes = source.as_bytes();

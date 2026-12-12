@@ -3,8 +3,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::discovery::ProcessingDiagnostic;
 use crate::findings::{Finding, Severity};
+use crate::model::analysis::ProcessingDiagnostic;
 
 pub(crate) struct SarifIngestion {
     pub findings: Vec<Finding>,

@@ -7,8 +7,9 @@ use serde_json::Value as JsonValue;
 use toml::Value as TomlValue;
 
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::{PreparedPreview, is_builtin_production_path};
+use crate::discovery::is_builtin_production_path;
 use crate::findings::{Finding, Severity};
+use crate::model::analysis::PreparedPreview;
 use crate::source_analysis_context::SourceAnalysisContext;
 
 pub fn analyze(

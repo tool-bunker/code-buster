@@ -468,7 +468,6 @@ fn fields(body: &str, path: &str) -> BTreeSet<String> {
     fields
 }
 
-// code-buster-ignore complex-function: cross-language parameter syntax is normalized by one bounded parser.
 fn parameters(source: &str, typescript: bool) -> Option<Vec<Parameter>> {
     let source = source.trim().trim_end_matches(',');
     if source.is_empty() {
@@ -477,8 +476,8 @@ fn parameters(source: &str, typescript: bool) -> Option<Vec<Parameter>> {
     let mut result = Vec::new();
     for raw in source.split(',') {
         let parameter = raw.split('=').next().unwrap_or("").trim();
-        if (typescript && (parameter.starts_with('[') || parameter.starts_with('{')))
-            || (!typescript && (parameter.contains('[') || parameter.contains(']')))
+        if (typescript && parameter.starts_with(['[', '{']))
+            || (!typescript && parameter.contains(['[', ']']))
         {
             return None;
         }

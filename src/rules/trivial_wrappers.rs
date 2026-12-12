@@ -324,8 +324,7 @@ fn direct_forwarding_call(tail: &str) -> Option<(&str, &str)> {
     Some((target, arguments))
 }
 
-// code-buster-ignore complex-function: cross-language wrapper bodies are normalized by one bounded parser.
-pub(crate) fn direct_returned_expression(tail: &str) -> Option<&str> {
+fn wrapper_body(tail: &str) -> Option<&str> {
     let mut body = tail.trim();
     if let Some(stripped) = body.strip_prefix("async ") {
         body = stripped.trim();
@@ -357,6 +356,11 @@ pub(crate) fn direct_returned_expression(tail: &str) -> Option<&str> {
         }
         body = body[brace + 1..].strip_suffix('}')?.trim();
     }
+    Some(body)
+}
+
+pub(crate) fn direct_returned_expression(tail: &str) -> Option<&str> {
+    let mut body = wrapper_body(tail)?;
     if let Some(stripped) = body.strip_prefix("return ") {
         body = stripped.trim();
     }

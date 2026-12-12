@@ -11,19 +11,18 @@ use std::time::Instant;
 use crate::analysis_cache::{AnalysisCache, FindingCacheInputs};
 use crate::analysis_engine;
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::{
-    AnalysisProfile, PreparedPreview, deleted_workflows, is_builtin_production_path, prepare,
-    prepare_full,
-};
+use crate::discovery::{deleted_workflows, is_builtin_production_path, prepare, prepare_full};
 use crate::engine::execution_plan::ExecutionPlan;
 use crate::finding_controls;
 use crate::findings::Finding;
 use crate::github_actions_rules::{is_github_workflow, local_targets, verification};
+use crate::model::analysis::RepositoryMetadataFile;
+use crate::model::analysis::{AnalysisProfile, PreparedPreview};
 use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render};
 use crate::reporting::progress::AnalysisProgress;
 use crate::repository_contract_rules;
-use crate::repository_defaults::{RepositoryMetadataFile, skill_directory};
+use crate::repository_defaults::skill_directory;
 use crate::repository_policy_rules;
 use crate::rule_catalog::taxonomy_group;
 use crate::sarif_ingestion;
@@ -51,7 +50,6 @@ pub(crate) fn analyze_review(options: &PreviewOptions) -> Result<AnalysisRun, St
     analyze_for(options, "summary", true)
 }
 
-// code-buster-ignore complex-function: one ordered pipeline owns shared timing, cache, and report state.
 fn analyze_for(
     options: &PreviewOptions,
     cache_command: &str,

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use crate::repository_defaults::RepositoryMetadataFile;
+use crate::model::analysis::RepositoryMetadataFile;
 use regex::Regex;
 
 #[derive(Clone, Copy, Debug)]
@@ -144,7 +144,12 @@ pub fn canonical_name(value: &str) -> Option<&'static str> {
     resolve_language(value).map(|language| language.id)
 }
 
-// code-buster-ignore complex-function: language alias expansion and deduplication form one bounded selection routine.
+fn select_once(selected: &mut Vec<Language>, definition: Language) {
+    if !selected.iter().any(|item| item.id == definition.id) {
+        selected.push(definition);
+    }
+}
+
 pub fn select(language: &str, languages: &[String]) -> Result<Vec<Language>, String> {
     let requested = if languages.is_empty() {
         vec![language.to_owned()]
@@ -165,23 +170,13 @@ pub fn select(language: &str, languages: &[String]) -> Result<Vec<Language>, Str
             || requested_name.eq_ignore_ascii_case("web")
         {
             for definition in FRONTEND_LANGUAGES.iter().copied() {
-                if !selected
-                    .iter()
-                    .any(|item: &Language| item.id == definition.id)
-                {
-                    selected.push(definition);
-                }
+                select_once(&mut selected, definition);
             }
             continue;
         }
         let definition = resolve_language(&requested_name)
             .ok_or_else(|| format!("Unknown Code Buster language: {requested_name}"))?;
-        if !selected
-            .iter()
-            .any(|item: &Language| item.id == definition.id)
-        {
-            selected.push(definition);
-        }
+        select_once(&mut selected, definition);
     }
     Ok(selected)
 }

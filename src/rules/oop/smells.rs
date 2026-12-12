@@ -626,7 +626,6 @@ fn forwarded_field<'a>(
     arguments_match.then_some(field)
 }
 
-// code-buster-ignore complex-function: strategy evidence requires one nested class traversal before grouping.
 fn strategy_dispatch(project: &Project) -> Vec<Finding> {
     let mut groups = BTreeMap::<String, Vec<&OopClass>>::new();
     for owner in &project.classes {
@@ -959,7 +958,19 @@ fn service_locators(project: &Project) -> Vec<Finding> {
     findings
 }
 
-// code-buster-ignore complex-function: observer registration and removal evidence share one class traversal.
+fn observer_callback_methods(owner:&OopClass,field:&str)->BTreeMap<String,BTreeSet<String>> {
+            let mut callbacks = BTreeMap::<String, BTreeSet<String>>::new();
+            for method in &owner.methods {
+                for (callback, _) in observer_callbacks(&method.body, field) {
+                    callbacks
+                        .entry(callback)
+                        .or_default()
+                        .insert(method.name.clone());
+                }
+            }
+callbacks
+}
+
 fn observer_notifications(project: &Project) -> Vec<Finding> {
     let mut findings = Vec::new();
     for owner in &project.classes {
@@ -985,15 +996,7 @@ fn observer_notifications(project: &Project) -> Vec<Finding> {
             {
                 continue;
             }
-            let mut callbacks = BTreeMap::<String, BTreeSet<String>>::new();
-            for method in &owner.methods {
-                for (callback, _) in observer_callbacks(&method.body, field) {
-                    callbacks
-                        .entry(callback)
-                        .or_default()
-                        .insert(method.name.clone());
-                }
-            }
+let callbacks=observer_callback_methods(owner,field);
             for (callback, methods) in callbacks
                 .into_iter()
                 .filter(|(_, methods)| methods.len() >= 3)

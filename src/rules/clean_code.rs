@@ -1326,8 +1326,23 @@ fn related_policy_paths(policy: &QualifiedPolicy<'_, '_>) -> Vec<String> {
     related
 }
 
-// code-buster-ignore complex-function: peer naming analysis requires one directory grouping and style-majority pass.
-fn inconsistent_peer_file_naming(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+fn peer_styles(peers: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut styles = Vec::<(String, Vec<String>)>::new();
+    for peer in peers {
+        let style = file_style(file_stem(peer));
+        if let Some((_, paths)) = styles.iter_mut().find(|(name, _)| *name == style) {
+            paths.push(peer.clone());
+        } else {
+            styles.push((style.to_owned(), vec![peer.clone()]));
+        }
+    }
+    styles.sort_by_key(|entry| std::cmp::Reverse(entry.1.len()));
+    styles
+}
+
+fn naming_peers(
+    context: &SourceAnalysisContext<'_>,
+) -> BTreeMap<(String, &'static str), Vec<String>> {
     let imported_python = imported_python_peers(context);
     let mut by_directory_and_role = BTreeMap::<(String, &'static str), Vec<String>>::new();
     for path in context.sources().keys().filter(|path| is_source(path)) {
@@ -1341,6 +1356,10 @@ fn inconsistent_peer_file_naming(context: &SourceAnalysisContext<'_>) -> Vec<Fin
             .or_default()
             .push(path.clone());
     }
+    by_directory_and_role
+}
+
+fn inconsistent_peer_file_naming(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let role_names = [
         "index",
         "main",
@@ -1352,20 +1371,11 @@ fn inconsistent_peer_file_naming(context: &SourceAnalysisContext<'_>) -> Vec<Fin
         "module-info",
     ];
     let mut findings = Vec::new();
-    for peers in by_directory_and_role.values() {
+    for peers in naming_peers(context).values() {
         if peers.len() < 6 {
             continue;
         }
-        let mut styles = Vec::<(String, Vec<String>)>::new();
-        for peer in peers {
-            let style = file_style(file_stem(peer));
-            if let Some((_, paths)) = styles.iter_mut().find(|(name, _)| *name == style) {
-                paths.push(peer.clone());
-            } else {
-                styles.push((style.to_owned(), vec![peer.clone()]));
-            }
-        }
-        styles.sort_by_key(|entry| std::cmp::Reverse(entry.1.len()));
+        let styles = peer_styles(peers);
         if styles[0].1.len() < 5 {
             continue;
         }

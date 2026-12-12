@@ -822,7 +822,6 @@ fn doxygen_conditions(lines: &[&str]) -> Vec<BTreeSet<String>> {
     result
 }
 
-// code-buster-ignore complex-function: Svelte branch tracking is one small stack machine with shared active state.
 fn svelte_conditions(lines: &[&str]) -> Vec<BTreeSet<String>> {
     let mut active = Vec::<(usize, usize)>::new();
     let mut result = Vec::with_capacity(lines.len());
@@ -839,13 +838,12 @@ fn svelte_conditions(lines: &[&str]) -> Vec<BTreeSet<String>> {
                 next_group += 1;
                 active.push(value);
                 conditions.insert(format!("@svelte:{}:{}", value.1, value.0));
-            } else if kind.starts_with(":else") {
-                if let Some(previous) = active.pop() {
-                    conditions.remove(&format!("@svelte:{}:{}", previous.1, previous.0));
-                    let value = (previous.0 + 1, previous.1);
-                    active.push(value);
-                    conditions.insert(format!("@svelte:{}:{}", value.1, value.0));
-                }
+            } else if kind.starts_with(":else")
+                && let Some(previous) = active.last_mut()
+            {
+                conditions.remove(&format!("@svelte:{}:{}", previous.1, previous.0));
+                previous.0 += 1;
+                conditions.insert(format!("@svelte:{}:{}", previous.1, previous.0));
             } else if kind == "/if" {
                 active.pop();
             }

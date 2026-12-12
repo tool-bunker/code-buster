@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::PreparedPreview;
 use crate::findings::Finding;
 use crate::function_sources::FunctionSource;
 use crate::languages::dart::index::DartSourceIndex;
+use crate::model::analysis::PreparedPreview;
 use crate::source_analysis_context::SourceAnalysisContext;
 use crate::yagni_call_index::YagniCallIndex;
 

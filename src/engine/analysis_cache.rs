@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::cache_key::cache_material;
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::PreparedPreview;
 use crate::findings::{CodeFlowStep, Finding, Severity};
+use crate::model::analysis::PreparedPreview;
 use crate::options::PreviewOptions;
-use crate::report::cache_material;
 
 const CACHE_SCHEMA_VERSION: u64 = 3;
 const STYLE_CONFIG_NAMES: [&str; 7] = [

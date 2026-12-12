@@ -115,8 +115,7 @@ impl State<'_> {
     }
 }
 
-// code-buster-ignore complex-function: a single line scan deliberately dispatches independent structure rules.
-fn analyze_structure(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
+fn track_namespace(state: &mut State<'_>, index: usize, line: &str) {
     if line.starts_with("namespace ") && !line.ends_with(';') {
         state.namespace_depth = 1;
         if state.prefers_file_scoped_namespaces {
@@ -139,6 +138,10 @@ fn analyze_structure(state: &mut State<'_>, index: usize, line: &str, legacy_lin
             );
         }
     }
+}
+
+fn analyze_structure(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
+    track_namespace(state, index, line);
     if catches_broad_exception(state, index, legacy_line) {
         state.add(
             "cs-catch-system-exception",
@@ -401,21 +404,7 @@ fn csharp_variable_declaration_before<'state>(
         })
 }
 
-// code-buster-ignore complex-function: a single line scan deliberately dispatches independent runtime rules.
-fn analyze_runtime(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
-    if let Some(field) = READONLY_HTTP_CLIENT.captures(legacy_line) {
-        state
-            .readonly_http_client_fields
-            .insert(field[1].to_owned());
-    }
-    if line.contains(" = new ") && line.contains("delegate") {
-        state.add(
-            "cs-explicit-delegate-new",
-            index,
-            "explicit delegate construction can use concise syntax",
-            false,
-        );
-    }
+fn analyze_async_usage(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
     if legacy_line.contains("async void ")
         && !ASYNC_VOID_HANDLER.is_match(legacy_line)
         && !ASYNC_VOID_OVERRIDE.is_match(legacy_line)
@@ -433,6 +422,23 @@ fn analyze_runtime(state: &mut State<'_>, index: usize, line: &str, legacy_line:
     if line.contains("Thread.Sleep(") {
         state.add("cs-thread-sleep", index, "Thread.Sleep used", false);
     }
+}
+
+fn analyze_runtime(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
+    if let Some(field) = READONLY_HTTP_CLIENT.captures(legacy_line) {
+        state
+            .readonly_http_client_fields
+            .insert(field[1].to_owned());
+    }
+    if line.contains(" = new ") && line.contains("delegate") {
+        state.add(
+            "cs-explicit-delegate-new",
+            index,
+            "explicit delegate construction can use concise syntax",
+            false,
+        );
+    }
+    analyze_async_usage(state, index, line, legacy_line);
     if legacy_line.contains("DateTime.Now") {
         state.add(
             "cs-datetime-now",
@@ -518,18 +524,7 @@ fn static_http_client_member(line: &str) -> bool {
         && HTTP_CLIENT_MEMBER.is_match(line)
 }
 
-// code-buster-ignore complex-function: a single line scan deliberately dispatches independent legacy API rules.
-fn analyze_legacy_apis(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
-    if legacy_line.contains("BinaryFormatter")
-        || legacy_line.contains("System.Runtime.Serialization.Formatters.Binary")
-    {
-        state.add(
-            "cs-binaryformatter",
-            index,
-            "BinaryFormatter API referenced",
-            false,
-        );
-    }
+fn analyze_legacy_interop(state: &mut State<'_>, index: usize, legacy_line: &str) {
     if legacy_line.contains("System.Runtime.Remoting")
         || legacy_line.contains("RemotingConfiguration")
         || legacy_line.contains("MarshalByRefObject")
@@ -553,6 +548,20 @@ fn analyze_legacy_apis(state: &mut State<'_>, index: usize, line: &str, legacy_l
             true,
         );
     }
+}
+
+fn analyze_legacy_apis(state: &mut State<'_>, index: usize, line: &str, legacy_line: &str) {
+    if legacy_line.contains("BinaryFormatter")
+        || legacy_line.contains("System.Runtime.Serialization.Formatters.Binary")
+    {
+        state.add(
+            "cs-binaryformatter",
+            index,
+            "BinaryFormatter API referenced",
+            false,
+        );
+    }
+    analyze_legacy_interop(state, index, legacy_line);
     if line.contains("AllowPartiallyTrustedCallers") {
         state.add(
             "cs-aptca-attribute",
@@ -696,8 +705,7 @@ fn classify_type_modifiers(modifiers: &str) -> TypeVisibility {
     }
 }
 
-// code-buster-ignore complex-function: archive taint tracking must retain assignment, guard, and extraction state together.
-fn track_archive_paths(state: &mut State<'_>, index: usize, code: &str) {
+fn track_archive_assignments(state: &mut State<'_>, index: usize, code: &str) {
     if let Some(assignment) = ARCHIVE_ASSIGNMENT.captures(code) {
         let variable = assignment[1].to_owned();
         let expression = &assignment[2];
@@ -720,6 +728,10 @@ fn track_archive_paths(state: &mut State<'_>, index: usize, code: &str) {
             state.validated_archive_path_variables.insert(variable);
         }
     }
+}
+
+fn track_archive_paths(state: &mut State<'_>, index: usize, code: &str) {
+    track_archive_assignments(state, index, code);
     let extraction = ARCHIVE_EXTRACTION.captures(code);
     let Some(extraction) = extraction else {
         return;
@@ -780,20 +792,7 @@ fn find_archive_extraction_wrappers(lines: &[&str]) -> BTreeSet<String> {
     wrappers
 }
 
-// code-buster-ignore complex-function: a single line scan deliberately dispatches independent security rules.
-fn analyze_security(state: &mut State<'_>, index: usize, line: &str) {
-    if line.contains("Process.Start")
-        && (line.contains("Request.")
-            || line.contains("Console.ReadLine")
-            || line.contains("args["))
-    {
-        state.add(
-            "cs-process-start-input",
-            index,
-            "external process is started with apparent user-controlled input",
-            false,
-        );
-    }
+fn analyze_credential_security(state: &mut State<'_>, index: usize, line: &str) {
     if contains_hardcoded_secret(state, index) {
         state.add(
             "cs-hardcoded-secret",
@@ -820,6 +819,22 @@ fn analyze_security(state: &mut State<'_>, index: usize, line: &str) {
             false,
         );
     }
+}
+
+fn analyze_security(state: &mut State<'_>, index: usize, line: &str) {
+    if line.contains("Process.Start")
+        && (line.contains("Request.")
+            || line.contains("Console.ReadLine")
+            || line.contains("args["))
+    {
+        state.add(
+            "cs-process-start-input",
+            index,
+            "external process is started with apparent user-controlled input",
+            false,
+        );
+    }
+    analyze_credential_security(state, index, line);
     if builds_sql_string(state, index) {
         state.add(
             "cs-sql-string-build",
@@ -830,7 +845,15 @@ fn analyze_security(state: &mut State<'_>, index: usize, line: &str) {
     }
 }
 
-// code-buster-ignore complex-function: the explicit guard chain is the auditable secret-classification policy.
+fn is_secret_literal(literal: &str, normalized_literal: &str) -> bool {
+    !literal.trim().is_empty()
+        && (normalized_literal.len() >= 8
+            || !normalized_literal.chars().all(|c| c.is_ascii_digit()))
+        && !is_placeholder_secret(normalized_literal)
+        && !URI_LITERAL.is_match(literal)
+        && !SYMBOLIC_SECRET_LITERAL.is_match(literal)
+}
+
 fn contains_hardcoded_secret(state: &State<'_>, index: usize) -> bool {
     let Some(assignment) = LITERAL_ASSIGNMENT.captures(state.raw(index)) else {
         return false;
@@ -839,12 +862,10 @@ fn contains_hardcoded_secret(state: &State<'_>, index: usize) -> bool {
     let literal = &assignment[2];
     let normalized_identifier = alphanumeric(identifier).to_ascii_lowercase();
     let normalized_literal = alphanumeric(literal).to_ascii_lowercase();
-    !literal.trim().is_empty()
-        && (normalized_literal.len() >= 8
-            || !normalized_literal.chars().all(|c| c.is_ascii_digit()))
+    let source = state.raw(index).to_ascii_lowercase();
+    is_secret_literal(literal, &normalized_literal)
         && SECRET_IDENTIFIER.is_match(identifier)
         && normalized_literal != normalized_identifier
-        && !is_placeholder_secret(&normalized_literal)
         && !is_lexical_token_literal(
             identifier,
             literal,
@@ -852,16 +873,8 @@ fn contains_hardcoded_secret(state: &State<'_>, index: usize) -> bool {
             &normalized_literal,
         )
         && !NON_CREDENTIAL_KEY.is_match(identifier)
-        && !URI_LITERAL.is_match(literal)
-        && !SYMBOLIC_SECRET_LITERAL.is_match(literal)
-        && !state
-            .raw(index)
-            .to_ascii_lowercase()
-            .contains("environment.getenvironmentvariable")
-        && !state
-            .raw(index)
-            .to_ascii_lowercase()
-            .contains("configuration[")
+        && !source.contains("environment.getenvironmentvariable")
+        && !source.contains("configuration[")
 }
 
 fn alphanumeric(value: &str) -> String {

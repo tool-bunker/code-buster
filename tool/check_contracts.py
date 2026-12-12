@@ -26,6 +26,20 @@ def validators():
             for name, schema in schemas.items()}
 
 
+def check_ndjson(report, lines):
+    summary, *records = map(json.loads, lines)
+    if summary.pop("recordType") != "summary" or any(summary.get(k) != report[k] for k in (
+        "schemaVersion", "command", "files", "actionableFindingCount", "detailedFindingCount",
+        "sourceMetrics", "advisorySummary",
+    )):
+        raise ValueError("NDJSON and JSON summaries disagree")
+    for record in records:
+        if record.pop("schemaVersion") != 3 or record.pop("recordType") != "finding":
+            raise ValueError("unexpected NDJSON record")
+    if records != report["findings"]:
+        raise ValueError("NDJSON and JSON findings disagree")
+
+
 def check(binary, reports):
     checks = validators()
     for path in reports:
@@ -54,18 +68,7 @@ def check(binary, reports):
         metrics = report["sourceMetrics"]
         if sum(metrics["fileCodeLines"].values()) != metrics["codeLines"]:
             raise ValueError("source metrics totals disagree")
-        lines = run(command, *args, "--format", "ndjson").splitlines()
-        summary, *records = map(json.loads, lines)
-        if summary.pop("recordType") != "summary" or any(summary.get(k) != report[k] for k in (
-            "schemaVersion", "command", "files", "actionableFindingCount", "detailedFindingCount",
-            "sourceMetrics", "advisorySummary",
-        )):
-            raise ValueError("NDJSON and JSON summaries disagree")
-        for record in records:
-            if record.pop("schemaVersion") != 3 or record.pop("recordType") != "finding":
-                raise ValueError("unexpected NDJSON record")
-        if records != report["findings"]:
-            raise ValueError("NDJSON and JSON findings disagree")
+        check_ndjson(report, run(command, *args, "--format", "ndjson").splitlines())
     print("Validated schema 3 reports, source metrics, NDJSON parity and schema 2 ledgers.")
 
 

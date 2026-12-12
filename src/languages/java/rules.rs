@@ -780,7 +780,6 @@ fn java_future_task_declared_before(code: &str, variable: &str, offset: usize) -
         .any(|capture| &capture[1] == variable)
 }
 
-// code-buster-ignore complex-function: one loop traversal shares source ranges and deduplication across performance rules.
 fn loop_performance_findings(sources: &BTreeMap<&str, &str>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (path, raw_source) in sources {
@@ -796,90 +795,119 @@ fn loop_performance_findings(sources: &BTreeMap<&str, &str>) -> Vec<Finding> {
                 continue;
             };
             let body = &code[open + 1..close];
-            for concatenation in JAVA_STRING_CONCAT.captures_iter(body) {
-                let whole = concatenation.get(0).unwrap();
-                let variable = &concatenation[1];
-                let offset = open + 1 + whole.start();
-                if !java_variable_type_before(&code, variable, offset)
-                    .is_some_and(|(declaration, kind)| declaration < open && java_string_type(kind))
-                    || concatenation.get(2).is_some_and(|rhs| {
-                        rhs.as_str() != variable
-                            && concatenation
-                                .get(3)
-                                .is_none_or(|suffix| suffix.as_str() != variable)
-                    })
-                {
-                    continue;
-                }
-                if reported.insert(("java-string-concat-in-loop", offset)) {
-                    findings.push(finding(
-                        "java-string-concat-in-loop",
-                        path,
-                        line_at(&code, offset),
-                        &format!("String `{variable}` is concatenated inside a loop"),
-                        "high",
-                        Vec::new(),
-                    ));
-                }
-            }
-            let repeated_source = &comments_masked[open + 1..close];
-            for compiled in JAVA_CONSTANT_PATTERN.captures_iter(repeated_source) {
-                let whole = compiled.get(0).unwrap();
-                let offset = open + 1 + whole.start();
-                if reported.insert(("java-pattern-compile-in-loop", offset)) {
-                    findings.push(finding(
-                        "java-pattern-compile-in-loop",
-                        path,
-                        line_at(&code, offset),
-                        "constant regular expression is compiled inside a loop",
-                        "high",
-                        Vec::new(),
-                    ));
-                }
-            }
-            for membership in JAVA_LINEAR_MEMBERSHIP.captures_iter(body) {
-                let whole = membership.get(0).unwrap();
-                let variable = &membership[1];
-                let offset = open + 1 + whole.start();
-                if !java_variable_type_before(&code, variable, offset).is_some_and(
-                    |(declaration, kind)| declaration < open && java_linear_collection_type(kind),
-                ) {
-                    continue;
-                }
-                if reported.insert(("java-linear-membership-in-loop", offset)) {
-                    findings.push(finding(
-                        "java-linear-membership-in-loop",
-                        path,
-                        line_at(&code, offset),
-                        &format!("List `{variable}` performs linear membership inside a loop"),
-                        "high",
-                        Vec::new(),
-                    ));
-                }
-            }
-            for access in JAVA_INDEXED_ACCESS.captures_iter(body) {
-                let whole = access.get(0).unwrap();
-                let variable = &access[1];
-                let offset = open + 1 + whole.start();
-                if !java_variable_type_before(&code, variable, offset).is_some_and(
-                    |(declaration, kind)| declaration < open && java_linked_list_type(kind),
-                ) {
-                    continue;
-                }
-                if reported.insert(("java-linked-list-indexed-loop", offset)) {
-                    findings.push(finding(
-                        "java-linked-list-indexed-loop",
-                        path,
-                        line_at(&code, offset),
-                        &format!("LinkedList `{variable}` is accessed by index inside a loop"),
-                        "high",
-                        Vec::new(),
-                    ));
-                }
-            }
+            let mut scan = JavaLoop {
+                path,
+                code: &code,
+                open,
+                reported: &mut reported,
+                findings: &mut findings,
+            };
+            scan.concatenations(body);
+            scan.patterns(&comments_masked[open + 1..close]);
+            scan.membership(body);
+            scan.indexed_access(body);
         }
     }
     findings
+}
+
+struct JavaLoop<'a> {
+    path: &'a str,
+    code: &'a str,
+    open: usize,
+    reported: &'a mut BTreeSet<(&'static str, usize)>,
+    findings: &'a mut Vec<Finding>,
+}
+
+impl JavaLoop<'_> {
+    fn report(&mut self, rule: &'static str, offset: usize, message: &str) {
+        if self.reported.insert((rule, offset)) {
+            self.findings.push(finding(
+                rule,
+                self.path,
+                line_at(self.code, offset),
+                message,
+                "high",
+                Vec::new(),
+            ));
+        }
+    }
+
+    fn concatenations(&mut self, body: &str) {
+        let open = self.open;
+        for concatenation in JAVA_STRING_CONCAT.captures_iter(body) {
+            let whole = concatenation.get(0).unwrap();
+            let variable = &concatenation[1];
+            let offset = open + 1 + whole.start();
+            if !java_variable_type_before(self.code, variable, offset)
+                .is_some_and(|(declaration, kind)| declaration < open && java_string_type(kind))
+                || concatenation.get(2).is_some_and(|rhs| {
+                    rhs.as_str() != variable
+                        && concatenation
+                            .get(3)
+                            .is_none_or(|suffix| suffix.as_str() != variable)
+                })
+            {
+                continue;
+            }
+            self.report(
+                "java-string-concat-in-loop",
+                offset,
+                &format!("String `{variable}` is concatenated inside a loop"),
+            );
+        }
+    }
+
+    fn patterns(&mut self, body: &str) {
+        let open = self.open;
+        for compiled in JAVA_CONSTANT_PATTERN.captures_iter(body) {
+            let whole = compiled.get(0).unwrap();
+            let offset = open + 1 + whole.start();
+            self.report(
+                "java-pattern-compile-in-loop",
+                offset,
+                "constant regular expression is compiled inside a loop",
+            );
+        }
+    }
+
+    fn membership(&mut self, body: &str) {
+        let open = self.open;
+        for membership in JAVA_LINEAR_MEMBERSHIP.captures_iter(body) {
+            let whole = membership.get(0).unwrap();
+            let variable = &membership[1];
+            let offset = open + 1 + whole.start();
+            if !java_variable_type_before(self.code, variable, offset).is_some_and(
+                |(declaration, kind)| declaration < open && java_linear_collection_type(kind),
+            ) {
+                continue;
+            }
+            self.report(
+                "java-linear-membership-in-loop",
+                offset,
+                &format!("List `{variable}` performs linear membership inside a loop"),
+            );
+        }
+    }
+
+    fn indexed_access(&mut self, body: &str) {
+        let open = self.open;
+        for access in JAVA_INDEXED_ACCESS.captures_iter(body) {
+            let whole = access.get(0).unwrap();
+            let variable = &access[1];
+            let offset = open + 1 + whole.start();
+            if !java_variable_type_before(self.code, variable, offset).is_some_and(
+                |(declaration, kind)| declaration < open && java_linked_list_type(kind),
+            ) {
+                continue;
+            }
+            self.report(
+                "java-linked-list-indexed-loop",
+                offset,
+                &format!("LinkedList `{variable}` is accessed by index inside a loop"),
+            );
+        }
+    }
 }
 
 fn java_variable_type_before<'source>(

@@ -280,32 +280,20 @@ fn section_prefix_line(source: &str, section: &str) -> usize {
         .map_or(1, |index| index + 1)
 }
 
-// code-buster-ignore complex-function: one CI scan must retain broad coverage and the first unscoped command.
-fn append_partial_workspace_ci(
-    context: &SourceAnalysisContext<'_>,
-    workspace: &Workspace<'_>,
-    findings: &mut Vec<Finding>,
-) {
-    if workspace.root.path != "Cargo.toml"
-        || workspace.root.value.get("package").is_none()
-        || workspace.members.len() < 2
-        || defaults_cover_all_members(workspace)
-    {
-        return;
-    }
-    let mut first_unscoped = None;
-    let mut broad_command = false;
-    for (path, source) in context
-        .auxiliary_files()
-        .iter()
-        .filter(|(path, _)| is_ci_path(path))
-    {
+#[derive(Default)]
+struct WorkspaceCoverage<'a> {
+    broad_command: bool,
+    first_unscoped: Option<(&'a str, usize)>,
+}
+
+impl<'a> WorkspaceCoverage<'a> {
+    fn scan(&mut self, path: &'a str, source: &str) {
         let direct = is_sourcehut_path(path);
         if !direct && DELEGATED_WORKSPACE_CI.is_match(source) {
-            broad_command = true;
+            self.broad_command = true;
         }
         if !direct && source.contains("working-directory:") {
-            continue;
+            return;
         }
         for_each_ci_command_line(path, source, |line_index, raw_line, changed_directory| {
             let line = if direct {
@@ -318,29 +306,63 @@ fn append_partial_workspace_ci(
                     .find(line)
                     .is_some_and(|command| command.start() == 0)
             {
-                broad_command = true;
+                self.broad_command = true;
             }
-            for command in WORKSPACE_CARGO_COMMAND.find_iter(line) {
-                if direct && command.start() != 0 {
-                    continue;
-                }
-                let text = command.as_str();
-                if has_workspace_scope(text) {
-                    broad_command = true;
-                } else if !has_package_scope(text)
-                    && !changed_directory
-                    && !line[..command.start()].contains("cd ")
-                    && first_unscoped.is_none()
-                {
-                    first_unscoped = Some((path.as_str(), line_index + 1));
-                }
-            }
+
+            self.record(path, line_index + 1, line, direct, changed_directory);
         });
     }
-    if broad_command {
+
+    fn record(
+        &mut self,
+        path: &'a str,
+        number: usize,
+        line: &str,
+        direct: bool,
+        changed_directory: bool,
+    ) {
+        for command in WORKSPACE_CARGO_COMMAND.find_iter(line) {
+            if direct && command.start() != 0 {
+                continue;
+            }
+            let text = command.as_str();
+            if has_workspace_scope(text) {
+                self.broad_command = true;
+            } else if !has_package_scope(text)
+                && !changed_directory
+                && !line[..command.start()].contains("cd ")
+                && self.first_unscoped.is_none()
+            {
+                self.first_unscoped = Some((path, number));
+            }
+        }
+    }
+}
+
+fn append_partial_workspace_ci(
+    context: &SourceAnalysisContext<'_>,
+    workspace: &Workspace<'_>,
+    findings: &mut Vec<Finding>,
+) {
+    if workspace.root.path != "Cargo.toml"
+        || workspace.root.value.get("package").is_none()
+        || workspace.members.len() < 2
+        || defaults_cover_all_members(workspace)
+    {
         return;
     }
-    if let Some((path, line)) = first_unscoped {
+    let mut coverage = WorkspaceCoverage::default();
+    for (path, source) in context
+        .auxiliary_files()
+        .iter()
+        .filter(|(path, _)| is_ci_path(path))
+    {
+        coverage.scan(path, source);
+    }
+    if coverage.broad_command {
+        return;
+    }
+    if let Some((path, line)) = coverage.first_unscoped {
         let mut result = finding(
             "rust-partial-workspace-ci",
             path,

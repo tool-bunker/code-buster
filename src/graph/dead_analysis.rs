@@ -8,8 +8,8 @@ use regex::Regex;
 use crate::architecture_graph;
 use crate::config::Config;
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::PreparedPreview;
 use crate::findings::{Finding, Severity};
+use crate::model::analysis::PreparedPreview;
 
 pub fn analyze(prepared: &PreparedPreview, graph: &DependencyGraph) -> Vec<Finding> {
     let mut findings = cycle_findings(graph);
@@ -481,7 +481,6 @@ fn cyclic_components(graph: &DependencyGraph) -> Vec<BTreeSet<String>> {
     tarjan.components
 }
 
-// code-buster-ignore complex-function: depth-first cycle reconstruction keeps stack and visit state local.
 fn representative_cycle(
     graph: &DependencyGraph,
     component: &BTreeSet<String>,
@@ -541,7 +540,6 @@ fn representative_cycle(
     None
 }
 
-// code-buster-ignore complex-function: graph-edge policy evaluation is one cohesive traversal.
 fn architecture_findings(graph: &DependencyGraph, config: &Config) -> Vec<Finding> {
     if config.architecture_layers.is_empty() {
         return Vec::new();
@@ -603,7 +601,6 @@ fn architecture_findings(graph: &DependencyGraph, config: &Config) -> Vec<Findin
     findings
 }
 
-// code-buster-ignore complex-function: layer-cycle detection keeps traversal and deduplication state local.
 fn architecture_cycle_findings(graph: &DependencyGraph, layers: &[String]) -> Vec<Finding> {
     fn visit(
         layer: &str,
