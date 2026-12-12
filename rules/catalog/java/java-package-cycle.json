@@ -28,5 +28,7 @@
   ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Evaluates repository-local source and manifest evidence; external consumers and dynamic reflection are not resolved."
+  ]
 }

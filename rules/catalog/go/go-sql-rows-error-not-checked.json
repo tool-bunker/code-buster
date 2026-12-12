@@ -32,5 +32,7 @@
       ">=1.13"
     ]
   ],
-  "limitations": []
+  "limitations": [
+    "Uses masked lexical and structural analysis within discovered files; cross-module aliases and runtime metaprogramming are not evaluated."
+  ]
 }

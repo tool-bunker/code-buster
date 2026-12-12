@@ -8,7 +8,7 @@
   "defaultSeverity": "info",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Use pattern matching, null-aware operators, or explicit guards instead of postfix `!` assertions.",
   "version": 4,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -27,5 +27,7 @@
   ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }
