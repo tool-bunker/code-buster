@@ -1,6 +1,6 @@
 {
   "id": "ts-string-timer-code-execution",
-  "language": "all",
+  "language": "typescript",
   "group": "security",
   "listingTitle": "Review string timer code execution",
   "title": "Review string timer code execution",
@@ -28,5 +28,7 @@
   ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

@@ -1,0 +1,34 @@
+{
+  "id": "cpp-command-execution",
+  "language": "cpp",
+  "group": "security",
+  "listingTitle": "Review dynamic shell execution via system or popen",
+  "title": "Review dynamic shell execution via system or popen",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "Passing a runtime command string to system() or popen() invokes a system shell, allowing shell metacharacter injection when external input reaches the command buffer.",
+  "suggestion": "Execute fixed binaries with explicit argument vectors (posix_spawn, execve, CreateProcess) instead of invoking a shell.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "cpp"
+  ],
+  "implementation": "src/languages/cpp/rules.rs",
+  "languages": [
+    "cpp",
+    "objective-c"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Flags non-literal system, popen, and _popen arguments; compile-time string literals are excluded."
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "rust-transmute",
+  "language": "rust",
+  "group": "reliability",
+  "listingTitle": "Prefer typed conversions over mem::transmute",
+  "title": "Prefer typed conversions over mem::transmute",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "reliability",
+  "why": "`mem::transmute` and `mem::transmute_copy` bypass type-system layout, alignment, validity, and lifetime invariants, easily causing undefined behavior across refactoring.",
+  "suggestion": "Use safe bit conversions (`to_bits`/`from_bits`, `from_ne_bytes`), pointer `.cast::<T>()`, or `bytemuck`/`zerocopy` traits instead of `transmute`.",
+  "version": 1,
+  "semanticMaturity": "token",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "reliability",
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "rust"
+  ],
+  "implementation": "src/languages/rust/rules.rs",
+  "languages": [
+    "rust"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Suppresses `transmute` calls explicitly annotated with `#[allow]` or `#[expect]` for Clippy transmute lints and calls inside `#[cfg(test)]` scopes."
+  ]
+}

@@ -11,15 +11,19 @@ use std::time::Instant;
 use crate::analysis_cache::{AnalysisCache, FindingCacheInputs};
 use crate::analysis_engine;
 use crate::dependency_graph::DependencyGraph;
-use crate::discovery::{AnalysisProfile, PreparedPreview, is_builtin_production_path, prepare};
+use crate::discovery::{
+    AnalysisProfile, PreparedPreview, deleted_workflows, is_builtin_production_path, prepare,
+    prepare_full,
+};
 use crate::engine::execution_plan::ExecutionPlan;
 use crate::finding_controls;
 use crate::findings::Finding;
+use crate::github_actions_rules::{is_github_workflow, local_targets, verification};
 use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render};
 use crate::reporting::progress::AnalysisProgress;
 use crate::repository_contract_rules;
-use crate::repository_defaults::RepositoryMetadataFile;
+use crate::repository_defaults::{RepositoryMetadataFile, skill_directory};
 use crate::repository_policy_rules;
 use crate::rule_catalog::taxonomy_group;
 use crate::sarif_ingestion;
@@ -40,19 +44,27 @@ pub(crate) struct AnalysisRun {
 }
 
 pub(crate) fn analyze(options: &PreviewOptions) -> Result<AnalysisRun, String> {
-    analyze_for(options, "summary")
+    analyze_for(options, "summary", false)
+}
+
+pub(crate) fn analyze_review(options: &PreviewOptions) -> Result<AnalysisRun, String> {
+    analyze_for(options, "summary", true)
 }
 
 // code-buster-ignore complex-function: one ordered pipeline owns shared timing, cache, and report state.
-fn analyze_for(options: &PreviewOptions, cache_command: &str) -> Result<AnalysisRun, String> {
+fn analyze_for(
+    options: &PreviewOptions,
+    cache_command: &str,
+    review: bool,
+) -> Result<AnalysisRun, String> {
     let progress = AnalysisProgress::new(options);
     let started = Instant::now();
     let mut stage_durations = BTreeMap::new();
     let mut prepared = prepare(options)?;
-    let full_prepared = if options.changed_base.is_some() {
-        let mut full_options = options.clone();
-        full_options.changed_base = None;
-        Some(prepare(&full_options)?)
+    let base = prepared.changed_base_revision.as_deref();
+    let full_prepared = if base.is_some() {
+        prepared.config.changed_lines |= review;
+        Some(prepare_full(options)?)
     } else {
         None
     };
@@ -65,12 +77,8 @@ fn analyze_for(options: &PreviewOptions, cache_command: &str) -> Result<Analysis
             .iter()
             .map(|file| file.language.as_str()),
     );
-    let changed_paths = prepared.changed_paths.clone();
-    let base_sources = load_base_sources(
-        Path::new(&analysis_prepared.root),
-        options.changed_base.as_deref(),
-        &changed_paths,
-    );
+    let changed_paths = &prepared.changed_paths;
+    let base_sources = load_base_sources(Path::new(&prepared.root), base, changed_paths);
     progress.set_phase("Loading project metadata…");
     let mut auxiliary = collect_auxiliary_files(&analysis_prepared.metadata_files);
     collect_flutter_asset_existence(
@@ -86,16 +94,17 @@ fn analyze_for(options: &PreviewOptions, cache_command: &str) -> Result<Analysis
         Path::new(&analysis_prepared.root),
         &auxiliary,
     ));
-    if let Some(base) = options.changed_base.as_deref()
-        && let Some(package) = git_file(Path::new(&analysis_prepared.root), base, "package.json")
+    if let Some(base) = base
+        && let Some(package) = git_file(Path::new(&prepared.root), base, "package.json")
     {
         auxiliary.insert("@base/package.json".to_owned(), package);
     }
+    collect_base_workflow_policy(options, &prepared, base, changed_paths, &mut auxiliary);
     stage_durations.insert("preparation".to_owned(), started.elapsed().as_millis());
 
     let mut cache =
         AnalysisCache::new(options, Path::new(&analysis_prepared.root)).with_finding_inputs(
-            FindingCacheInputs::new(&base_sources, &changed_paths, &auxiliary),
+            FindingCacheInputs::new(&base_sources, changed_paths, &auxiliary),
         );
     let graph = if plan.needs_graph() {
         progress.set_phase("Building dependency graph…");
@@ -125,8 +134,8 @@ fn analyze_for(options: &PreviewOptions, cache_command: &str) -> Result<Analysis
         let context = SourceAnalysisContext::with_auxiliary(
             &analysis_prepared.sources,
             &base_sources,
-            &changed_paths,
-            options.changed_base.is_some(),
+            changed_paths,
+            base.is_some(),
             &auxiliary,
         );
         let output = analysis_engine::analyze(
@@ -151,25 +160,7 @@ fn analyze_for(options: &PreviewOptions, cache_command: &str) -> Result<Analysis
         "sarifIngestion".to_owned(),
         sarif_started.elapsed().as_millis(),
     );
-    if options.changed_base.is_some() {
-        findings.retain(|finding| changed_paths.contains(&finding.path));
-    }
-    if prepared.config.changed_lines {
-        findings.retain(|finding| {
-            if prepared.changed_line_ranges.is_empty() {
-                return true;
-            }
-            let end = finding.end_line.max(finding.line);
-            prepared
-                .changed_line_ranges
-                .get(&finding.path)
-                .is_some_and(|ranges| {
-                    ranges
-                        .iter()
-                        .any(|range| finding.line <= range.end && end >= range.start)
-                })
-        });
-    }
+    retain_review_scope(&mut findings, &prepared, base)?;
     let controls_started = Instant::now();
     let controlled = finding_controls::apply(
         findings,
@@ -207,8 +198,9 @@ pub(crate) fn execute_report(
     options: &PreviewOptions,
     command: &'static str,
 ) -> Result<SummaryOutcome, String> {
-    let run = analyze_for(options, command)?;
-    if run.prepared.files.is_empty() && !options.allow_empty {
+    let run = analyze_for(options, command, command == "review")?;
+    let outcome = report_outcome(&run, options);
+    if matches!(outcome, SummaryOutcome::Empty) {
         eprintln!("no source files found (use --allow-empty to allow this)");
         return Ok(SummaryOutcome::Empty);
     }
@@ -239,10 +231,75 @@ pub(crate) fn execute_report(
         },
     )?;
     super::write_report(options, |writer| writeln!(writer, "{output}"))?;
-    if options.fail_on_issues && run.actionable_count > 0 {
-        Ok(SummaryOutcome::Findings)
+    Ok(outcome)
+}
+
+fn retain_review_scope(
+    findings: &mut Vec<Finding>,
+    prepared: &PreparedPreview,
+    base: Option<&str>,
+) -> Result<(), String> {
+    let deleted = if let Some(base) = base
+        && findings
+            .iter()
+            .any(|finding| finding.code == local_targets::RULE)
+    {
+        deleted_workflows(Path::new(&prepared.root), base)?
     } else {
-        Ok(SummaryOutcome::Success)
+        Vec::new()
+    };
+    let deleted = deleted
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty())
+        .collect::<BTreeSet<_>>();
+    findings.retain(|finding| {
+        if finding.code == local_targets::RULE
+            && finding
+                .related_files
+                .iter()
+                .any(|target| deleted.contains(target.as_str()))
+        {
+            return true;
+        }
+        if base.is_some() && !prepared.changed_paths.contains(&finding.path) {
+            return false;
+        }
+        in_changed_lines(finding, prepared)
+    });
+    Ok(())
+}
+
+fn in_changed_lines(finding: &Finding, prepared: &PreparedPreview) -> bool {
+    if !prepared.config.changed_lines || prepared.changed_base_revision.is_none() {
+        return true;
+    }
+    let end = finding.end_line.max(finding.line);
+    prepared
+        .changed_line_ranges
+        .get(&finding.path)
+        .is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|range| finding.line <= range.end && end >= range.start)
+        })
+}
+
+fn collect_base_workflow_policy(
+    options: &PreviewOptions,
+    prepared: &PreparedPreview,
+    base: Option<&str>,
+    changed_paths: &BTreeSet<String>,
+    auxiliary: &mut BTreeMap<String, String>,
+) {
+    if !options.only.is_empty() && options.only != verification::RULE {
+        return;
+    }
+    if let Some(base) = base
+        && changed_paths.iter().any(|path| is_github_workflow(path))
+        && let Some(source) = git_file(Path::new(&prepared.root), base, "code-buster.toml")
+    {
+        auxiliary.insert(verification::BASE_CONFIG.to_owned(), source);
     }
 }
 
@@ -261,19 +318,50 @@ fn load_base_sources(
 }
 
 fn git_file(root: &Path, revision: &str, path: &str) -> Option<String> {
-    if revision.is_empty() || revision.starts_with('-') {
-        return None;
-    }
+    // A path may be newly added or untracked, so a base blob is optional.
     let output = Command::new("git")
         .args(["-C"])
         .arg(root)
-        .args(["show", &format!("{revision}:{path}")])
+        .args(["show", &format!("{revision}:./{path}")])
         .output()
         .ok()?;
     output
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn report_outcome(run: &AnalysisRun, options: &PreviewOptions) -> SummaryOutcome {
+    if options.ci && !run.prepared.diagnostics.is_empty() {
+        return SummaryOutcome::Findings;
+    }
+    if run.prepared.files.is_empty()
+        && run.prepared.changed_base_revision.is_none()
+        && !options.allow_empty
+        && !has_metadata_inputs(run, options)
+    {
+        return SummaryOutcome::Empty;
+    }
+    if options.fail_on_issues && run.actionable_count > 0 {
+        SummaryOutcome::Findings
+    } else {
+        SummaryOutcome::Success
+    }
+}
+
+fn has_metadata_inputs(run: &AnalysisRun, options: &PreviewOptions) -> bool {
+    run.prepared
+        .metadata_files
+        .iter()
+        .any(|file| match options.only.as_str() {
+            "" => {
+                skill_directory(Path::new(&file.relative)).is_some()
+                    || is_github_workflow(&file.relative)
+            }
+            "invalid-agent-skill-metadata" => skill_directory(Path::new(&file.relative)).is_some(),
+            local_targets::RULE | verification::RULE => is_github_workflow(&file.relative),
+            _ => false,
+        })
 }
 
 fn collect_auxiliary_files(metadata_files: &[RepositoryMetadataFile]) -> BTreeMap<String, String> {
@@ -286,6 +374,9 @@ fn collect_auxiliary_files(metadata_files: &[RepositoryMetadataFile]) -> BTreeMa
 
 fn is_auxiliary_metadata_file(relative: &str) -> bool {
     let path = Path::new(relative);
+    if skill_directory(path).is_some() {
+        return true;
+    }
     let production_parent = path.parent().is_none_or(|parent| {
         parent.as_os_str().is_empty()
             || is_builtin_production_path(&parent.to_string_lossy().replace('\\', "/"))

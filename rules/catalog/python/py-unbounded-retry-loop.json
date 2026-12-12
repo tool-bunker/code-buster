@@ -12,11 +12,19 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["reliability"],
-  "requirements": ["sourceText"],
-  "packs": ["python", "fastapi"],
+  "taxonomy": [
+    "reliability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "python"
+  ],
   "implementation": "src/languages/python/rules.rs",
-  "languages": ["python"],
+  "languages": [
+    "python"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

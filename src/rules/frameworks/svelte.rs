@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::interval_cleanup::{self, Lifecycle};
 use super::mask_javascript;
 use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
@@ -63,19 +64,23 @@ fn global_listeners(source: &SvelteSource<'_>, findings: &mut Vec<Finding>) {
 }
 
 fn intervals(source: &SvelteSource<'_>, findings: &mut Vec<Finding>) {
-    let Some(interval) = SET_INTERVAL.find(&source.masked) else {
-        return;
-    };
-    if CLEAR_INTERVAL.is_match(&source.masked) {
-        return;
+    for script in INSTANCE_SCRIPT.captures_iter(&source.comment_masked) {
+        let opening = script.name("opening").unwrap();
+        if MODULE_SCRIPT.is_match(opening.as_str()) {
+            continue;
+        }
+        let script = script.name("body").unwrap();
+        let contents = &source.source[script.range()];
+        for offset in interval_cleanup::missing_cleanup(contents, Lifecycle::Svelte) {
+            findings.push(finding(
+                "svelte-interval-without-cleanup",
+                source,
+                script.start() + offset,
+                "setInterval has no matching clearInterval in this component",
+                "high",
+            ));
+        }
     }
-    findings.push(finding(
-        "svelte-interval-without-cleanup",
-        source,
-        interval.start(),
-        "setInterval has no matching clearInterval in this component",
-        "high",
-    ));
 }
 
 fn dynamic_html(source: &SvelteSource<'_>, findings: &mut Vec<Finding>) {
@@ -210,9 +215,9 @@ static ASYNC_ON_MOUNT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bonMount\s*\(\s*async\b").unwrap());
 static ADD_EVENT_LISTENER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(window|document)\.addEventListener\s*\(").unwrap());
-static SET_INTERVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bsetInterval\s*\(").unwrap());
-static CLEAR_INTERVAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bclearInterval\s*\(").unwrap());
+static INSTANCE_SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?ims)^[\t ]*(?P<opening><script\b[^>]*>)(?P<body>.*?)</script\s*>").unwrap()
+});
 static DYNAMIC_HTML: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{@html\s+([^}]+)\}").unwrap());
 static TRUSTED_HTML: LazyLock<Regex> = LazyLock::new(|| {

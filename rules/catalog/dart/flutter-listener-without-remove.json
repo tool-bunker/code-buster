@@ -2,13 +2,13 @@
   "id": "flutter-listener-without-remove",
   "language": "dart",
   "group": "correctness",
-  "listingTitle": "Review er listener without remove",
-  "title": "Review er listener without remove",
+  "listingTitle": "Remove listeners added by StatefulWidget state",
+  "title": "Remove listeners added by StatefulWidget state",
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Pair addListener calls with matching removeListener cleanup in dispose() and didUpdateWidget().",
   "version": 5,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
-    "dart-flutter-build"
+    "dart-lifecycle"
   ],
   "implementation": "src/languages/dart/lifecycle.rs",
   "languages": [
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

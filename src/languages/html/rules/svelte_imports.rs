@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::super::{mask_html_comments, mask_html_raw_text};
 use super::{
-    MarkupTagScanner, SCRIPT_BINDING, SCRIPT_CLOSE, attributes, contains_identifier,
-    expression_end, mask_javascript_strings_and_comments, native_void,
+    SCRIPT_BINDING, contains_identifier, expression_end, mask_javascript_strings_and_comments,
+    module_script, top_level_scripts,
 };
 use crate::repository_policy_rules::strip_jsonc_comments;
 
@@ -254,76 +254,9 @@ fn unique_json_keys(source: &str) -> Option<()> {
 
 fn library_directory(directory: &str, source: &str) -> Option<String> {
     let source = strip_jsonc_comments(source);
-    let source = source.as_str();
-    let active = mask_javascript_strings_and_comments(source);
-    let exports = DEFAULT_EXPORT.find_iter(&active).collect::<Vec<_>>();
-    if exports.len() != 1 {
-        return None;
-    }
-    let export = exports[0];
-    let prefix = &active[..export.start()];
-    let mut stack = Vec::new();
-    for byte in prefix.bytes() {
-        match byte {
-            b'{' | b'[' | b'(' => stack.push(byte),
-            b'}' | b']' | b')' => {
-                if stack.pop()?
-                    != match byte {
-                        b'}' => b'{',
-                        b']' => b'[',
-                        _ => b'(',
-                    }
-                {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-    }
-    if !stack.is_empty()
-        || export.as_str().starts_with("module")
-            && !prefix.trim().is_empty()
-            && !prefix.trim_end().ends_with([';', '}'])
-    {
-        return None;
-    }
-    let expression = source[export.end()..].trim();
-    let object = if expression.starts_with('{') {
-        let end = expression_end(expression, 0)?;
-        if !statement_end(&expression[end..]) {
-            return None;
-        }
-        &expression[..end]
-    } else {
-        let name = expression.trim_end_matches(';').trim();
-        if !identifier(name) {
-            return None;
-        }
-        let declarations = CONFIG_BINDING
-            .captures_iter(&active[..export.start()])
-            .filter(|capture| {
-                capture
-                    .get(1)
-                    .is_some_and(|binding| binding.as_str() == name)
-            })
-            .collect::<Vec<_>>();
-        if declarations.len() != 1 {
-            return None;
-        }
-        let declaration = declarations[0].get(0)?;
-        let remaining = &source[declaration.end()..export.start()];
-        let start = remaining.len() - remaining.trim_start().len();
-        if !remaining[start..].starts_with('{') {
-            return None;
-        }
-        let end = expression_end(remaining, start)?;
-        if !statement_end(&strip_jsonc_comments(&remaining[end..])) {
-            return None;
-        }
-        &remaining[start..end]
-    };
-    let config = properties(object)?;
-    let library = if let Some(kit) = config.get("kit") {
+    let config = object_properties(exported_config_body(&source)?)?;
+    let mut library = "src/lib";
+    if let Some(kit) = config.get("kit") {
         let kit = properties(kit)?;
         // An unevaluated Kit alias object may override $lib.
         if kit.contains_key("alias") {
@@ -331,17 +264,69 @@ fn library_directory(directory: &str, source: &str) -> Option<String> {
         }
         if let Some(files) = kit.get("files") {
             let files = properties(files)?;
-            match files.get("lib") {
-                Some(library) => literal(library)?,
-                None => "src/lib",
+            if let Some(value) = files.get("lib") {
+                library = literal(value)?;
             }
-        } else {
-            "src/lib"
         }
-    } else {
-        "src/lib"
-    };
+    }
     normalize(directory, library)
+}
+
+fn exported_config_body(source: &str) -> Option<&str> {
+    let active = mask_javascript_strings_and_comments(source);
+    let export = config_export(&active)?;
+    let expression = source[export.end()..].trim();
+    let direct = expression.starts_with('{');
+    let object = if direct {
+        expression
+    } else {
+        let binding_end = config_binding_end(&active[..export.start()], expression)?;
+        source[binding_end..export.start()].trim_start()
+    };
+    let end = expression_end(object, 0)?;
+    let suffix = &object[end..];
+    (statement_end(suffix) || !direct && statement_end(&strip_jsonc_comments(suffix)))
+        .then_some(&object[1..end - 1])
+}
+
+fn config_export(active: &str) -> Option<regex::Match<'_>> {
+    let mut exports = DEFAULT_EXPORT.find_iter(active);
+    let export = exports.next().filter(|_| exports.next().is_none())?;
+    let prefix = &active[..export.start()];
+    let mut stack = Vec::new();
+    prefix
+        .bytes()
+        .try_for_each(|byte| update_delimiters(&mut stack, byte))?;
+    (stack.is_empty()
+        && (!export.as_str().starts_with("module")
+            || prefix.trim().is_empty()
+            || prefix.trim_end().ends_with([';', '}'])))
+    .then_some(export)
+}
+
+fn config_binding_end(prefix: &str, expression: &str) -> Option<usize> {
+    let name = expression.trim_end_matches(';').trim();
+    if !identifier(name) {
+        return None;
+    }
+    let mut declarations = CONFIG_BINDING.captures_iter(prefix).filter(|capture| {
+        capture
+            .get(1)
+            .is_some_and(|binding| binding.as_str() == name)
+    });
+    let declaration = declarations.next()?.get(0)?;
+    declarations.next().is_none().then_some(declaration.end())
+}
+
+fn update_delimiters(stack: &mut Vec<u8>, delimiter: u8) -> Option<()> {
+    match delimiter {
+        b'{' => stack.push(b'}'),
+        b'[' => stack.push(b']'),
+        b'(' => stack.push(b')'),
+        b'}' | b']' | b')' if stack.pop() != Some(delimiter) => return None,
+        _ => {}
+    }
+    Some(())
 }
 
 // Only literal property keys are accepted at the configuration levels that can
@@ -352,53 +337,36 @@ fn properties(source: &str) -> Option<BTreeMap<&str, &str>> {
     if !source.starts_with('{') || expression_end(source, 0)? != source.len() {
         return None;
     }
-    let body = &source[1..source.len() - 1];
+    object_properties(&source[1..source.len() - 1])
+}
+
+fn object_properties(body: &str) -> Option<BTreeMap<&str, &str>> {
     let active = mask_javascript_strings_and_comments(body);
     let mut stack = Vec::new();
     let mut start = 0;
-    let mut ranges = Vec::new();
+    let mut properties = BTreeMap::new();
+    let mut record_property = |start: usize, end: usize| {
+        let property: &str = &body[start..end];
+        let colon = active[start..end].find(':')?;
+        let key = property[..colon].trim();
+        let key = if identifier(key) { key } else { literal(key)? };
+        let value = property[colon + 1..].trim();
+        (!value.is_empty() && properties.insert(key, value).is_none()).then_some(())
+    };
     for (index, byte) in active.bytes().enumerate() {
-        match byte {
-            b'{' | b'[' | b'(' => stack.push(byte),
-            b'}' | b']' | b')' => {
-                if stack.pop()?
-                    != match byte {
-                        b'}' => b'{',
-                        b']' => b'[',
-                        _ => b'(',
-                    }
-                {
-                    return None;
-                }
-            }
-            b',' if stack.is_empty() => {
-                ranges.push(start..index);
-                start = index + 1;
-            }
-            _ => {}
+        if byte == b',' && stack.is_empty() {
+            record_property(start, index)?;
+            start = index + 1;
+        } else {
+            update_delimiters(&mut stack, byte)?;
         }
     }
     if !stack.is_empty() {
         return None;
     }
-    ranges.push(start..body.len());
-    let mut properties = BTreeMap::new();
-    for (index, range) in ranges.iter().enumerate() {
-        let raw = &body[range.clone()];
-        let property = raw.trim();
-        // A single trailing comma is valid; a hole between properties is not.
-        if property.is_empty() && index == ranges.len() - 1 {
-            continue;
-        }
-        let leading = raw.len() - raw.trim_start().len();
-        let colon =
-            active[range.start + leading..range.start + leading + property.len()].find(':')?;
-        let key = property[..colon].trim();
-        let key = if identifier(key) { key } else { literal(key)? };
-        let value = property[colon + 1..].trim();
-        if value.is_empty() || properties.insert(key, value).is_some() {
-            return None;
-        }
+    // A single trailing comma is valid; a hole between properties is not.
+    if !body[start..].trim().is_empty() {
+        record_property(start, body.len())?;
     }
     Some(properties)
 }
@@ -526,70 +494,48 @@ fn within(directory: &str, boundary: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-pub(super) fn default_imports(source: &str) -> Vec<(&str, &str)> {
-    collect_default_imports(source, true)
+pub(super) struct ComponentImport<'a> {
+    pub(super) name: &'a str,
+    pub(super) specifier: &'a str,
+    pub(super) stable: bool,
 }
 
-pub(super) fn all_default_imports(source: &str) -> Vec<(&str, &str)> {
-    collect_default_imports(source, false)
-}
-
-fn collect_default_imports(source: &str, require_stable: bool) -> Vec<(&str, &str)> {
+pub(super) fn component_imports(source: &str) -> Vec<ComponentImport<'_>> {
     let mut imports = Vec::new();
     let mut counts = BTreeMap::<&str, usize>::new();
     let mut scripts = Vec::new();
     let markup = mask_html_raw_text(&mask_html_comments(source));
-    let mut ancestors = Vec::new();
-    for tag in MarkupTagScanner::svelte(&markup) {
-        if tag.closing {
-            if let Some(index) = ancestors.iter().rposition(|name| *name == tag.name) {
-                ancestors.truncate(index);
-            }
-            continue;
-        }
-        if tag.name == "script" && ancestors.is_empty() {
-            let Some(close) = SCRIPT_CLOSE.find(&source[tag.end..]) else {
+    for (tag, script) in top_level_scripts(source, &markup) {
+        let active = mask_javascript_strings_and_comments(script);
+        let instance = !module_script(&tag);
+        for import in DEFAULT_IMPORT.captures_iter(script) {
+            let (Some(keyword), Some(name), Some(specifier)) = (
+                import.get(1),
+                import.get(2),
+                import.get(3).or_else(|| import.get(4)),
+            ) else {
                 continue;
             };
-            let script = &source[tag.end..tag.end + close.start()];
-            let active = mask_javascript_strings_and_comments(script);
-            let instance = !attributes(tag.raw).any(|attr| {
-                attr.name == "module" || attr.name == "context" && attr.value == "module"
+            let name = name.as_str();
+            if &active[keyword.range()] != "import" || !name.starts_with(char::is_uppercase) {
+                continue;
+            }
+            *counts.entry(name).or_default() += 1;
+            imports.push(ComponentImport {
+                name,
+                specifier: specifier.as_str(),
+                stable: instance,
             });
-            for import in DEFAULT_IMPORT.captures_iter(script) {
-                let (Some(keyword), Some(name), Some(specifier)) = (
-                    import.get(1),
-                    import.get(2),
-                    import.get(3).or_else(|| import.get(4)),
-                ) else {
-                    continue;
-                };
-                let name = name.as_str();
-                if &active[keyword.range()] != "import" || !name.starts_with(char::is_uppercase) {
-                    continue;
-                }
-                if require_stable {
-                    *counts.entry(name).or_default() += 1;
-                }
-                if !require_stable || instance {
-                    imports.push((name, specifier.as_str()));
-                }
-            }
-            if require_stable {
-                scripts.push(active);
-            }
         }
-        if !tag.self_closing && !native_void(tag.name) {
-            ancestors.push(tag.name);
-        }
+        scripts.push(active);
     }
-    if require_stable {
-        imports.retain(|(name, _)| {
-            counts.get(name) == Some(&1)
-                && scripts
-                    .iter()
-                    .all(|active| !script_shadows_import(active, name))
-        });
+    // Check every script, including declarations and writes after the import.
+    for import in &mut imports {
+        import.stable = import.stable
+            && counts.get(import.name) == Some(&1)
+            && scripts
+                .iter()
+                .all(|active| !script_shadows_import(active, import.name));
     }
     imports
 }

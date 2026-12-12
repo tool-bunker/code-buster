@@ -30,25 +30,24 @@ pub(super) fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
 
 fn analyze_package(files: &[&GoFile<'_>], findings: &mut Vec<Finding>) {
     let mut bindings = BTreeMap::<&str, usize>::new();
-    let mut types = BTreeMap::<&str, Vec<(&GoFile<'_>, &TypeDeclaration)>>::new();
     for file in files {
         for (name, count) in &file.bindings {
             *bindings.entry(name).or_default() += count;
         }
-        for declaration in &file.types {
-            types
-                .entry(&declaration.name)
-                .or_default()
-                .push((file, declaration));
-        }
     }
-    let lock_types = types
+    let lock_types = files
         .iter()
-        .filter_map(|(name, declarations)| {
-            if bindings.get(name).copied() != Some(1) || declarations.len() != 1 {
+        .flat_map(|file| {
+            file.types
+                .iter()
+                .map(move |declaration| (*file, declaration))
+        })
+        .filter_map(|(file, declaration)| {
+            // Each type name also contributes to the package binding count.
+            let name = declaration.name.as_str();
+            if bindings.get(name).copied() != Some(1) {
                 return None;
             }
-            let (file, declaration) = declarations[0];
             let body = declaration.body.as_ref()?;
             let contains_lock = specifications(&file.structure[body.clone()])
                 .filter_map(|field| LOCK_FIELD.captures(field))
@@ -56,7 +55,7 @@ fn analyze_package(files: &[&GoFile<'_>], findings: &mut Vec<Finding>) {
                     let alias = &field["alias"];
                     file.imports.get(alias) == Some(&true) && !bindings.contains_key(alias)
                 });
-            contains_lock.then_some(*name)
+            contains_lock.then_some(name)
         })
         .collect::<BTreeSet<_>>();
     for file in files {
@@ -127,8 +126,14 @@ impl<'a> GoFile<'a> {
                         .trim()
                         .to_owned();
                 }
-                "import" => file.read_import(source, end),
-                "type" | "var" | "const" => file.read_bindings(kind, end),
+                "import" => Self::read_import(&file.structure, &mut file.imports, source, end),
+                "type" | "var" | "const" => Self::read_bindings(
+                    &file.structure,
+                    &mut file.bindings,
+                    &mut file.types,
+                    kind,
+                    end,
+                ),
                 "func" => {
                     let suffix = &file.structure[end..];
                     if let Some(method) = METHOD.captures(suffix) {
@@ -156,12 +161,17 @@ impl<'a> GoFile<'a> {
             .map_or("", |(directory, _)| directory)
     }
 
-    fn read_import(&mut self, source: &str, end: usize) {
-        let suffix = &self.structure[end..];
+    fn read_import(
+        structure: &str,
+        imports: &mut BTreeMap<String, bool>,
+        source: &str,
+        end: usize,
+    ) {
+        let suffix = &structure[end..];
         let start = end + suffix.len() - suffix.trim_start().len();
-        let grouped = self.structure.as_bytes().get(start) == Some(&b'(');
+        let grouped = structure.as_bytes().get(start) == Some(&b'(');
         let range = if grouped {
-            let Some(close) = matching_delimiter(&self.structure, start, b'(', b')') else {
+            let Some(close) = matching_delimiter(structure, start, b'(', b')') else {
                 return;
             };
             start + 1..close
@@ -171,33 +181,39 @@ impl<'a> GoFile<'a> {
             end..source.len()
         };
         for (alias, canonical) in
-            import_bindings(&source[range.clone()], &self.structure[range], !grouped)
+            import_bindings(&source[range.clone()], &structure[range], !grouped)
         {
-            self.imports
+            imports
                 .entry(alias)
                 .and_modify(|previous| *previous = false)
                 .or_insert(canonical);
         }
     }
 
-    fn read_bindings(&mut self, kind: &str, end: usize) {
-        let suffix = &self.structure[end..];
+    fn read_bindings(
+        structure: &str,
+        bindings: &mut BTreeMap<String, usize>,
+        types: &mut Vec<TypeDeclaration>,
+        kind: &str,
+        end: usize,
+    ) {
+        let suffix = &structure[end..];
         let start = end + suffix.len() - suffix.trim_start().len();
-        let range = if self.structure.as_bytes().get(start) == Some(&b'(') {
-            let Some(close) = matching_delimiter(&self.structure, start, b'(', b')') else {
+        let range = if structure.as_bytes().get(start) == Some(&b'(') {
+            let Some(close) = matching_delimiter(structure, start, b'(', b')') else {
                 return;
             };
             start + 1..close
         } else {
-            start..self.structure.len()
+            start..structure.len()
         };
-        let specs = specifications(&self.structure[range.clone()]);
+        let specs = specifications(&structure[range.clone()]);
         for spec in specs.take(if start == range.start { 1 } else { usize::MAX }) {
             let Some(names) = BINDING_NAMES.find(spec) else {
                 continue;
             };
             for name in names.as_str().split(',').map(str::trim) {
-                *self.bindings.entry(name.to_owned()).or_default() += 1;
+                *bindings.entry(name.to_owned()).or_default() += 1;
             }
             if kind != "type" {
                 continue;
@@ -206,43 +222,28 @@ impl<'a> GoFile<'a> {
             let body = STRUCT.captures(spec).and_then(|captures| {
                 let open = captures.name("open")?.start();
                 let close = matching_delimiter(spec, open, b'{', b'}')?;
-                let offset = spec.as_ptr() as usize - self.structure.as_ptr() as usize;
+                let offset = spec.as_ptr() as usize - structure.as_ptr() as usize;
                 Some(offset + open + 1..offset + close)
             });
-            self.types.push(TypeDeclaration { name, body });
+            types.push(TypeDeclaration { name, body });
         }
     }
 }
 
-fn top_level_declarations(structure: &str) -> Vec<(&'static str, usize, usize)> {
-    let mut result = Vec::new();
+fn top_level_declarations(structure: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     let mut scanned = 0;
     let mut depth = 0isize;
     let mut line = 1;
-    for declaration in DECLARATION.find_iter(structure) {
-        for byte in &structure.as_bytes()[scanned..declaration.start()] {
-            match byte {
-                b'{' | b'(' | b'[' => depth += 1,
-                b'}' | b')' | b']' => depth -= 1,
-                b'\n' => line += 1,
-                _ => {}
+    DECLARATION
+        .find_iter(structure)
+        .filter_map(move |declaration| {
+            for byte in &structure.as_bytes()[scanned..declaration.start()] {
+                depth += delimiter_depth(*byte);
+                line += usize::from(*byte == b'\n');
             }
-        }
-        if depth == 0 {
-            let kind = match declaration.as_str() {
-                "package" => "package",
-                "import" => "import",
-                "type" => "type",
-                "var" => "var",
-                "const" => "const",
-                "func" => "func",
-                _ => unreachable!("declaration regex only matches Go declaration keywords"),
-            };
-            result.push((kind, declaration.end(), line));
-        }
-        scanned = declaration.end();
-    }
-    result
+            scanned = declaration.end();
+            (depth == 0).then_some((declaration.as_str(), scanned, line))
+        })
 }
 
 // Split Go field/declaration specifications without splitting nested types or
@@ -254,11 +255,7 @@ fn specifications(structure: &str) -> impl Iterator<Item = &str> {
     let mut previous = b' ';
     std::iter::from_fn(move || {
         for (index, byte) in bytes.by_ref() {
-            match byte {
-                b'{' | b'(' | b'[' => depth += 1,
-                b'}' | b')' | b']' => depth -= 1,
-                _ => {}
-            }
+            depth += delimiter_depth(byte);
             let separator = byte == b';' || byte == b'\n' && !matches!(previous, b'.' | b',');
             if !byte.is_ascii_whitespace() {
                 previous = byte;
@@ -266,15 +263,22 @@ fn specifications(structure: &str) -> impl Iterator<Item = &str> {
             if depth == 0 && separator {
                 let specification = &structure[start..index];
                 start = index + 1;
-                if !specification.trim().is_empty() {
-                    return Some(specification);
-                }
+                return Some(specification);
             }
         }
         let tail = &structure[start..];
         start = structure.len();
-        (!tail.trim().is_empty()).then_some(tail)
+        (!tail.is_empty()).then_some(tail)
     })
+    .filter(|specification| !specification.trim().is_empty())
+}
+
+fn delimiter_depth(byte: u8) -> isize {
+    match byte {
+        b'{' | b'(' | b'[' => 1,
+        b'}' | b')' | b']' => -1,
+        _ => 0,
+    }
 }
 
 fn import_bindings(source: &str, structure: &str, single: bool) -> Vec<(String, bool)> {

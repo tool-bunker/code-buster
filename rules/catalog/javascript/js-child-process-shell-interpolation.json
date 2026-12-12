@@ -1,6 +1,6 @@
 {
   "id": "js-child-process-shell-interpolation",
-  "language": "typescript",
+  "language": "javascript",
   "group": "security",
   "listingTitle": "Keep dynamic data out of child-process shells",
   "title": "Keep dynamic data out of child-process shells",

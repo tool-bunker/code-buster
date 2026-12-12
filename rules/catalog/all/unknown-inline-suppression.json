@@ -1,0 +1,27 @@
+{
+  "id": "unknown-inline-suppression",
+  "language": "all",
+  "group": "correctness",
+  "listingTitle": "Check inline suppression rule IDs",
+  "title": "Check inline suppression rule IDs",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "A suppression with a misspelled or removed rule ID does not suppress the intended finding.",
+  "suggestion": "Correct the rule ID using cb rules, or remove the reference if the rule no longer exists.",
+  "version": 1,
+  "semanticMaturity": "lexical",
+  "securityKind": "none",
+  "taxonomy": ["correctness", "configuration"],
+  "requirements": ["sourceText"],
+  "packs": ["inline-suppressions"],
+  "implementation": "src/engine/finding_controls.rs",
+  "languages": ["javascript", "python", "rust", "typescript"],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks directive comments in analyzed Rust, JavaScript, TypeScript, and Python sources. Bare suppressions and colon-delimited reasons are not rule IDs.",
+    "Checks ID existence, not whether a known rule ran or emitted a suppressed finding.",
+    "Inline suppressions cannot hide this check; use normal rule configuration to turn it off."
+  ]
+}

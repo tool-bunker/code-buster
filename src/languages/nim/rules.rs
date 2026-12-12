@@ -443,12 +443,50 @@ fn has_member_call(line: &str, receiver: &str, members: &[&str]) -> bool {
 }
 
 fn has_assignment(line: &str, name: &str) -> bool {
-    line.match_indices(name).any(|(index, _)| {
-        let starts_at_boundary = index == 0
-            || !line.as_bytes()[index - 1].is_ascii_alphanumeric()
-                && line.as_bytes()[index - 1] != b'_';
-        starts_at_boundary && line[index + name.len()..].trim_start().starts_with('=')
+    let code = without_comment(line);
+    let bytes = code.as_bytes();
+    let is_identifier_byte = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let is_var = code.trim_start().starts_with("var ");
+    code.match_indices(name).any(|(index, _)| {
+        let end = index + name.len();
+        if index
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_some_and(is_identifier_byte)
+            || bytes.get(end).is_some_and(is_identifier_byte)
+        {
+            return false;
+        }
+        writes_assignment_suffix(code[end..].trim_start(), is_var)
+            || calls_assignment_mutator(code[..index].trim_end())
     })
+}
+
+fn writes_assignment_suffix(suffix: &str, is_var: bool) -> bool {
+    let bytes = suffix.as_bytes();
+    match bytes.first() {
+        Some(b'=') => !suffix.starts_with("=="),
+        Some(b'+' | b'-' | b'*' | b'&') => bytes.get(1) == Some(&b'='),
+        Some(b':') => is_var && suffix.contains('='),
+        Some(b'.') => [
+            ".add(", ".add ", ".del(", ".delete(", ".incl(", ".excl(", ".pop(", ".clear(",
+            ".setLen(", ".inc(", ".dec(",
+        ]
+        .iter()
+        .any(|method| suffix.starts_with(method)),
+        Some(b'[') => true,
+        _ => false,
+    }
+}
+
+fn calls_assignment_mutator(prefix: &str) -> bool {
+    ["inc(", "dec(", "swap("]
+        .iter()
+        .any(|call| prefix.ends_with(call))
+        || prefix
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|token| matches!(token, "inc" | "dec"))
 }
 
 fn closing_tag_start(source: &str, tag: &str) -> Option<usize> {
@@ -614,13 +652,14 @@ fn finding(
     line: usize,
     message: &str,
     confidence: &str,
-    _severity: Option<Severity>,
+    severity: Option<Severity>,
 ) -> Finding {
     let metadata = rule_catalog::metadata(code).expect("Nim rule metadata must exist");
+    let default_severity =
+        Severity::parse(metadata.default_severity).expect("catalog severity must be valid");
     Finding {
         code: code.to_owned(),
-        severity: Severity::parse(metadata.default_severity)
-            .expect("catalog severity must be valid"),
+        severity: severity.unwrap_or(default_severity),
         path: path.to_owned(),
         line,
         end_line: line,
@@ -741,7 +780,7 @@ regexes! {
     FLOAT_LITERAL = r"(?:\d\.\d|\bnan\b|\binf\b)";
     SOURCE_TEXT_WORD = r"(?i)source|content|text|raw|file";
     POINTER_SIZE = r"\b(?:len|size|count)?\w*\s*:\s*int";
-    LITERAL_LET = r"=\s*(?:\d|true|false)";
+    LITERAL_LET = r#"=\s*(?:-?\d[\d_]*(?:\.\d[\d_]*)?|true|false|"[^"]*")\s*$"#;
     STD_IMPORT = r"^(?:import|from)\s+(?:os|strutils|sequtils|tables|sets|json|times)(?:\b|,)";
     CAST_USAGE = r"\bcast\s*\[";
     STRING_CASE = r#"\bof\s+["']"#;

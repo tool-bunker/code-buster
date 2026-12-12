@@ -12,11 +12,19 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["reliability"],
-  "requirements": ["functions"],
-  "packs": ["rust", "cargo"],
+  "taxonomy": [
+    "reliability"
+  ],
+  "requirements": [
+    "functions"
+  ],
+  "packs": [
+    "rust"
+  ],
   "implementation": "src/languages/rust/rules.rs",
-  "languages": ["rust"],
+  "languages": [
+    "rust"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

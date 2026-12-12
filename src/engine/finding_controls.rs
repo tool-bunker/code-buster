@@ -1,11 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::config::Config;
+use crate::dependency_graph::python_source_with_comment_markers;
 use crate::findings::{Finding, Severity, read_baseline};
+use crate::function_sources::visit_javascript_comments;
+use crate::languages::rust::rules::rust_comment_ranges;
 use crate::options::PreviewOptions;
+use crate::rule_catalog;
+
+const UNKNOWN_SUPPRESSION: &str = "unknown-inline-suppression";
 
 pub struct ControlledFindings {
     pub active: Vec<Finding>,
@@ -108,13 +114,16 @@ impl<'source> SuppressionIndex<'source> {
     }
 
     fn suppresses(&mut self, finding: &Finding) -> bool {
+        if finding.code == UNKNOWN_SUPPRESSION {
+            return false;
+        }
         let Some((path, source)) = self.sources.get_key_value(&finding.path) else {
             return false;
         };
         let directives = self
             .directives
             .entry(path)
-            .or_insert_with(|| suppression_directives(source));
+            .or_insert_with(|| suppression_directives(path, source));
         directives_suppress(directives, finding)
     }
 }
@@ -125,50 +134,151 @@ struct SuppressionDirective {
     target: String,
 }
 
-fn suppression_directives(source: &str) -> Vec<SuppressionDirective> {
+pub(crate) fn unknown_suppressions(
+    sources: &BTreeMap<String, String>,
+    config: &Config,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (path, source) in sources {
+        if SuppressionSyntax::for_path(path).is_none() {
+            continue;
+        }
+        for directive in suppression_directives(path, source) {
+            let mut unknown = BTreeSet::new();
+            for id in target_ids(&directive.target) {
+                if rule_catalog::metadata(id).is_some()
+                    || config.pattern_rules.iter().any(|rule| rule.id == id)
+                    || !unknown.insert(id)
+                {
+                    continue;
+                }
+                findings.push(unknown_suppression(path, directive.line, id));
+            }
+        }
+    }
+    findings
+}
+
+fn unknown_suppression(path: &str, line: usize, id: &str) -> Finding {
+    let mut finding = Finding::structure(
+        UNKNOWN_SUPPRESSION,
+        path.to_owned(),
+        format!("Inline suppression names unknown rule `{id}`"),
+        "",
+        Vec::new(),
+    );
+    finding.line = line;
+    finding.end_line = line;
+    finding.confidence = "high".to_owned();
+    finding
+}
+
+#[derive(Clone, Copy)]
+enum SuppressionSyntax {
+    Rust,
+    Javascript,
+    Python,
+}
+
+impl SuppressionSyntax {
+    fn for_path(path: &str) -> Option<Self> {
+        match path.rsplit_once('.')?.1 {
+            "rs" => Some(Self::Rust),
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => Some(Self::Javascript),
+            "py" | "pyi" => Some(Self::Python),
+            _ => None,
+        }
+    }
+}
+
+fn suppression_directives(path: &str, source: &str) -> Vec<SuppressionDirective> {
     if !source.contains("code-buster-ignore") {
         return Vec::new();
     }
-    source
-        .split('\n')
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let directive = comment_text(line)?;
-            if let Some(target) = directive.strip_prefix("code-buster-ignore-file") {
-                return Some(SuppressionDirective {
-                    line: index + 1,
-                    file: true,
-                    target: target.to_owned(),
-                });
+    let mut directives = Vec::new();
+    match SuppressionSyntax::for_path(path) {
+        Some(SuppressionSyntax::Rust) => {
+            let mut visit = slash_suppression_visitor(source, &mut directives);
+            rust_comment_ranges(source).for_each(&mut visit);
+        }
+        Some(SuppressionSyntax::Javascript) => {
+            visit_javascript_comments(source, slash_suppression_visitor(source, &mut directives));
+        }
+        Some(SuppressionSyntax::Python) => {
+            let masked = python_source_with_comment_markers(source);
+            for (index, (line, mask)) in source.lines().zip(masked.lines()).enumerate() {
+                if let Some(start) = mask.find('#') {
+                    directives.extend(parse_suppression(&line[start + 1..], index + 1));
+                }
             }
-            directive
-                .strip_prefix("code-buster-ignore")
-                .map(|target| SuppressionDirective {
-                    line: index + 1,
-                    file: false,
-                    target: target.to_owned(),
-                })
-        })
-        .collect()
+        }
+        None => directives.extend(
+            source
+                .lines()
+                .enumerate()
+                .filter_map(|(index, line)| parse_suppression(&comment_text(line)?, index + 1)),
+        ),
+    }
+    directives
+}
+
+fn slash_suppression_visitor<'a>(
+    source: &'a str,
+    directives: &'a mut Vec<SuppressionDirective>,
+) -> impl FnMut(std::ops::Range<usize>) + 'a {
+    let mut lines = source.match_indices('\n').peekable();
+    let mut line = 1;
+    move |range| {
+        let Some(comment) = source[range.clone()].get(2..) else {
+            return;
+        };
+        let comment = comment.lines().next().unwrap_or_default();
+        if !comment.contains("code-buster-ignore") {
+            return;
+        }
+        while lines.next_if(|(end, _)| *end < range.start).is_some() {
+            line += 1;
+        }
+        directives.extend(parse_suppression(comment, line));
+    }
+}
+
+fn parse_suppression(comment: &str, line: usize) -> Option<SuppressionDirective> {
+    let comment = comment.trim_end();
+    let comment = comment.strip_suffix("*/").unwrap_or(comment);
+    let comment = comment.trim_start_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '/' | '*' | '#' | '-')
+    });
+    let rest = comment.strip_prefix("code-buster-ignore")?;
+    let (file, rest) = rest
+        .strip_prefix("-file")
+        .map_or((false, rest), |rest| (true, rest));
+    if !rest.is_empty() && !rest.starts_with(|c: char| c.is_whitespace() || c == ':') {
+        return None;
+    }
+    let target = rest
+        .split_once(':')
+        .map_or(rest, |(target, _)| target)
+        .trim();
+    Some(SuppressionDirective {
+        line,
+        file,
+        target: target.to_owned(),
+    })
 }
 
 fn directives_suppress(directives: &[SuppressionDirective], finding: &Finding) -> bool {
     directives.iter().any(|directive| {
         (directive.file || directive.line.abs_diff(finding.line) <= 1)
-            && targets_rule(&directive.target, &finding.code)
+            && (directive.target.is_empty()
+                || target_ids(&directive.target).any(|target| target == finding.code))
     })
 }
 
-fn targets_rule(rest: &str, code: &str) -> bool {
-    let trimmed = rest.trim();
-    trimmed.is_empty()
-        || trimmed.starts_with(':')
-        || trimmed.split_whitespace().any(|token| {
-            token
-                .chars()
-                .filter(|character| !matches!(character, ':' | ','))
-                .eq(code.chars())
-        })
+fn target_ids(target: &str) -> impl Iterator<Item = &str> {
+    target
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|id| !id.is_empty())
 }
 
 fn comment_text(line: &str) -> Option<String> {
@@ -214,6 +324,7 @@ pub(crate) fn mode_for_code<'a>(code: &str, config: &'a Config, group: &str) -> 
             | "java-empty-catch"
             | "shell-ignored-command-failure"
             | "shell-unquoted-expansion"
+            | "react-interval-without-cleanup"
             | "spring-transactional-self-invocation"
             | "spring-async-self-invocation"
     ) {
@@ -347,7 +458,7 @@ mod tests {
     }
 
     fn suppressed(source: &str, finding: &Finding) -> bool {
-        directives_suppress(&suppression_directives(source), finding)
+        directives_suppress(&suppression_directives(&finding.path, source), finding)
     }
 
     fn finding(code: &str, line: usize) -> Finding {

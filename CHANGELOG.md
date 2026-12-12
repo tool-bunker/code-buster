@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+### Added
+
+- Add dedicated React framework checks for asynchronous effects, hooks in control flow, and missing list keys.
+- Report browser intervals started in React effects without cleanup for the same handle. This rule is advisory by default.
+- Add C and C++ security checks (`c-format-string-nonliteral`, `cpp-command-execution`, and `cpp-hardcoded-secret`) and run `cpp-unsafe-c-string` across pure C and Objective-C files while preserving C++-only modernization dialect gating.
+- Add Go concurrency, performance, and security checks (`go-waitgroup-add-in-goroutine`, `go-regexp-compile-in-loop`, `go-hardcoded-secret`, and `go-math-rand-security`).
+- Add Node.js / JavaScript / TypeScript security checks (`js-insecure-tls`, `js-weak-crypto`, and `js-path-traversal`), Rust safety/security checks (`rust-insecure-tls`, `rust-env-mutation`, and `rust-transmute`), Java security checks (`java-command-execution`, `java-insecure-tls`, and `java-xxe`), and GitHub Actions workflow hardening checks (`github-actions-excessive-permissions` and `github-actions-unverified-script-download`).
+- Report unused type parameters in private Rust functions and unexported Nim procs and funcs when their declaration and body can be established.
+- Validate required Agent Skills `SKILL.md` frontmatter in recognized skill roots, including skill-only repositories.
+- Report unknown inline suppression IDs in Rust, JavaScript, TypeScript, and Python without mistaking colon-delimited reasons for rule IDs.
+- Report missing same-repository reusable workflows in GitHub Actions, including deletions that break unchanged callers during PR review.
+- Let `cb review --pr` detect newly soft-failed GitHub Actions jobs and steps declared under `github_actions.must_pass` in the base revision.
+- Add a contribution note to `cb --help` welcoming false-positive reports, feature ideas, and AI-assisted contributions.
+
+### Changed
+
+- Simplify internal review reporting, source discovery, and rule-analysis control flow after reviewing Code Buster's own advisories. Keep existing rule thresholds and finding policy.
+- Share JavaScript masking and Svelte expression-boundary scanning, including nested template literals and comment spans. Use one statement-emission path for shell pipeline analysis.
+- Separate ASP.NET field ownership from request-type evidence and scan TypeScript progress-message prose without interpreting it as evidence.
+- Share shell quote and escape handling between declaration argument scanning and command-substitution detection. Validate declaration separators in one forward pass.
+- Reuse shell quote and escape scanning for pipeline variable reads, and separate Python scope transitions from escaped binding collection.
+- Separate Svelte input identity and accessible-name evidence, keeping custom rendering opaque and preserving labels that follow their inputs.
+- Separate Rust file-write recognition, loop ownership, and payload checks while preserving grouped buffering advice.
+- Simplify command dispatch and analyzer evidence flow across the remaining self-review complexity findings without changing review thresholds.
+
+### Fixed
+
+- Do not treat braces glued to shell arguments, such as `{local`, as grouped declaration commands.
+- Fail explicitly when Git change scope cannot be determined. Report a verified empty change scope separately from a failed scan, and make `cb review --ci` fail on partial analysis after saving the report.
+- Replace report, baseline, and fix destinations without truncating symlink targets or other hard links to the old file.
+- Use the same rule modes and language selection in `cb rules` as in analysis, and list shared checks in every applicable language without listing TypeScript-only checks for JavaScript. Rule explanations describe the evidence without assigning a finding confidence in advance.
+- Run `unused-generic-parameter` through the shared findings pipeline instead of a baseline-only scan, preserving legacy Nim fingerprints for findings that still match.
+- Track indentation-based nesting depth and `#` comments in `complexity.rs` for Python, Nim, and Mojo.
+- Recognize Rust declarative tuple maps without changing their complexity metrics. Do not count higher-ranked lifetime binders as runtime loops.
+- Require the selected ASP.NET endpoint receiver's own initializer to establish inferred builder provenance; do not borrow a same-named binding from a sibling scope.
+- Keep Rust file-buffering advice tied to the referenced path root: respect a local `std` shadow without discarding evidence for unrelated generic parameters.
+- Check delimiters in supported regex constructor literals without treating quoted examples, source escapes, or dialect-sensitive syntax as proof of an invalid pattern.
+- Honor `.editorconfig` and language-default indentation in `cb fix`, preserve Go tabs, and leave Nim import targets unchanged. `nim-std-import` remains available for review.
+- Include `.mts` and `.cts` in inline SQL analysis. JavaScript and TypeScript checks require actual concatenation or interpolation in the same SQL expression, not quoted examples or unrelated work on the same line.
+- Mask Wren comments and recognize nearby-line `null` guards, honor Nim custom finding severity overrides, tighten `nim-return-instead-of-result`, `nim-could-be-const`, and `nim-prefer-let` precision, and repair rule catalog titles, suggestions, pack routing, limitations, and directory placements.
+- Match Svelte interval cleanup to its own lifecycle callback and handle, rather than accepting an unrelated `clearInterval` elsewhere in the component.
+- Recognize safe Java XML factory configuration only when it protects the factory being configured. Recommend parser-specific hardening settings.
+- Report each line containing an unsafe JSX HTML sink under `ts-inner-html`, without letting a sanitized neighbor or partial sanitizer expression exempt it.
+- Keep `dead-file` limited to supported language scopes. Rust and JavaScript/TypeScript dependency graphs remain available without suggesting file deletion based on unresolved module or entry-point references.
+
 ## 0.16.0
 
 ### Added

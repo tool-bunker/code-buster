@@ -2195,6 +2195,27 @@ enum RustScanTransition {
     Literal(usize),
 }
 
+pub(crate) fn rust_comment_ranges(
+    source: &str,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        while index < bytes.len() {
+            let start = index;
+            match rust_scan_transition(bytes, index) {
+                RustScanTransition::Advance => index += 1,
+                RustScanTransition::Literal(end) => index = end,
+                RustScanTransition::Comment(end) => {
+                    index = end;
+                    return Some(start..end);
+                }
+            }
+        }
+        None
+    })
+}
+
 fn scan_rust(source: &str) -> (String, String, Vec<CommentRange>) {
     let bytes = source.as_bytes();
     let mut masked = bytes.to_vec();
@@ -2437,6 +2458,34 @@ static SIMPLE_RULES: LazyLock<Vec<SimpleRule>> = LazyLock::new(|| {
             message: "todo! leaves an executable panic path",
             allowed_lints: &[],
         },
+        SimpleRule {
+            code: "rust-insecure-tls",
+            pattern: Regex::new(
+                r"\.\s*danger_accept_invalid_(?:certs|hostnames)[^\S\n]*\([^\S\n]*true\b",
+            )
+            .unwrap(),
+            message: "TLS certificate or hostname verification is explicitly disabled",
+            allowed_lints: &[],
+        },
+        SimpleRule {
+            code: "rust-env-mutation",
+            pattern: Regex::new(r"\b(?:std::)?env::(?:set_var|remove_var)[^\S\n]*\(").unwrap(),
+            message: "process environment mutated at runtime without thread synchronization",
+            allowed_lints: &[],
+        },
+        SimpleRule {
+            code: "rust-transmute",
+            pattern: Regex::new(
+                r"\b(?:(?:std|core)::)?mem::transmute(?:_copy)?(?:\s*::\s*<[^;\n]*>)?[^\S\n]*\(",
+            )
+            .unwrap(),
+            message: "mem::transmute reinterprets raw bits without compiler layout checks",
+            allowed_lints: &[
+                "clippy::transmute_ptr_to_ptr",
+                "clippy::useless_transmute",
+                "clippy::missing_transmute_annotations",
+            ],
+        },
     ]
 });
 
@@ -2670,6 +2719,9 @@ fn run() {
     todo!("finish this");
     Command::new("sh").arg("-c").arg(input);
     let (_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    client_builder.danger_accept_invalid_certs(true);
+    std::env::set_var("APP_MODE", "unsafe");
+    let raw_bits: u32 = unsafe { std::mem::transmute(1.0_f32) };
 }
 impl Into<Target> for Source {
     fn into(self) -> Target { Target }
@@ -2693,8 +2745,10 @@ async fn refresh() {
                 "rust-blocking-call-in-async",
                 "rust-command-shell",
                 "rust-dbg-macro",
+                "rust-env-mutation",
                 "rust-expect",
                 "rust-impl-into-instead-of-from",
+                "rust-insecure-tls",
                 "rust-manual-send-sync-impl",
                 "rust-mem-forget",
                 "rust-panic-across-ffi-boundary",
@@ -2702,6 +2756,7 @@ async fn refresh() {
                 "rust-raw-ownership-reconstruction",
                 "rust-static-mut",
                 "rust-todo-macro",
+                "rust-transmute",
                 "rust-unbounded-channel",
                 "rust-undocumented-unsafe-block",
                 "rust-unwrap",

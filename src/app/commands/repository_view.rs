@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use crate::cli::RepositoryViewOptions;
 use crate::config::{Config, absolute_root};
-use crate::discovery::{TargetClassification, classify_target, prepare};
+use crate::discovery::{PreparedPreview, TargetClassification, classify_target, prepare};
+use crate::findings::Finding;
 use crate::function_sources;
 use crate::options::ReportFormat;
 use crate::summary_command;
@@ -54,10 +55,13 @@ fn included_by_scope(classification: &str, config: &Config) -> bool {
 fn print_excluded_inspection(
     options: &RepositoryViewOptions,
     path: &str,
-    classification: &str,
-    classification_source: &str,
-    matched: Option<&str>,
-) -> Result<(), String> {
+    target: &TargetClassification,
+) -> Result<RepositoryViewOutcome, String> {
+    let TargetClassification {
+        classification,
+        source: classification_source,
+        matched,
+    } = target;
     if matches!(options.common.format, ReportFormat::Json) {
         let mut report = json!({
             "path": path,
@@ -84,7 +88,8 @@ fn print_excluded_inspection(
             writeln!(writer, "included=false")?;
             writeln!(writer, "reason=excluded by the default production scope")
         })
-    }
+    }?;
+    Ok(RepositoryViewOutcome::Success)
 }
 
 fn scope_override(classification: &str) -> &'static str {
@@ -108,14 +113,7 @@ pub fn execute_inspect(options: &RepositoryViewOptions) -> Result<RepositoryView
     let included = included_by_scope(classification.classification, &config);
     let target_path = root.join(normalized.replace('/', std::path::MAIN_SEPARATOR_STR));
     if target_path.is_file() && !included {
-        print_excluded_inspection(
-            options,
-            &normalized,
-            classification.classification,
-            classification.source,
-            classification.matched.as_deref(),
-        )?;
-        return Ok(RepositoryViewOutcome::Success);
+        return print_excluded_inspection(options, &normalized, &classification);
     }
 
     let run = summary_command::analyze(&options.common)?;
@@ -129,14 +127,7 @@ pub fn execute_inspect(options: &RepositoryViewOptions) -> Result<RepositoryView
         classification
     };
     if !included_by_scope(classification.classification, &config) {
-        print_excluded_inspection(
-            options,
-            &normalized,
-            classification.classification,
-            classification.source,
-            classification.matched.as_deref(),
-        )?;
-        return Ok(RepositoryViewOutcome::Success);
+        return print_excluded_inspection(options, &normalized, &classification);
     }
     let Some(source) = run.prepared.sources.get(&normalized) else {
         eprintln!("target is not a discovered source file: {target}");
@@ -154,103 +145,125 @@ pub fn execute_inspect(options: &RepositoryViewOptions) -> Result<RepositoryView
         )
     });
     if matches!(options.common.format, ReportFormat::Json) {
-        let Some(file) = run
-            .prepared
-            .files
-            .iter()
-            .find(|file| file.path == normalized)
-        else {
-            return Err(format!("missing discovered file metadata for {normalized}"));
-        };
-        let mut cache = AnalysisCache::new(&options.common, Path::new(&run.prepared.root));
-        let graph = cache.graph(&run.prepared);
-        let mut imported_by = graph
-            .nodes()
-            .filter(|node| {
-                graph
-                    .dependencies(node)
-                    .any(|dependency| dependency == normalized)
-            })
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        imported_by.sort_unstable();
-        let (imports, exports, functions) = if file.language == "dart" {
-            dart_inspection(&normalized, source)
-        } else {
-            (
-                graph.dependencies(&normalized).map(str::to_owned).collect(),
-                Vec::new(),
-                Vec::new(),
-            )
-        };
-        let flags = findings
-            .iter()
-            .filter(|finding| finding.code == "feature-flag")
-            .map(|finding| {
-                finding
-                    .message
-                    .rsplit_once(": ")
-                    .map_or(finding.message.as_str(), |(_, value)| value)
-            })
-            .collect::<Vec<_>>();
-        let finding_lines = findings
-            .iter()
-            .map(|finding| format!("{}:{} {}", finding.code, finding.line, finding.message))
-            .collect::<Vec<_>>();
-        let mut report = json!({
-            "path": normalized,
-            "classification": classification.classification,
-            "classification_source": classification.source,
-            "included": true,
-            "language": file.language,
-            "lines": source.split('\n').count(),
-            "imports": imports,
-            "imported_by": imported_by,
-            "exports": exports,
-            "flags": flags,
-            "functions": functions,
-            "findings": finding_lines,
-        });
-        if let Some(matched) = &classification.matched {
-            report["matched"] = json!(matched);
-        }
-        let output = serde_json::to_string(&report)
-            .map_err(|error| format!("failed to encode inspect report: {error}"))?;
-        super::write_report(&options.common, |writer| writeln!(writer, "{output}"))?;
+        write_inspection_json(
+            options,
+            &run.prepared,
+            &normalized,
+            source,
+            &classification,
+            &findings,
+        )?;
     } else {
-        super::write_report(&options.common, |writer| {
-            writeln!(writer, "classification={}", classification.classification)?;
-            writeln!(writer, "classification_source={}", classification.source)?;
-            if let Some(pattern) = classification.matched {
-                writeln!(writer, "matched={pattern}")?;
-            }
-            writeln!(writer, "included=true")?;
-            writeln!(
-                writer,
-                "Code Buster inspect: 1 files, {} actionable findings",
-                findings.len()
-            )?;
-            for finding in &findings {
-                let location = if finding.end_line > finding.line {
-                    format!("{}:{}-{}", finding.path, finding.line, finding.end_line)
-                } else {
-                    format!("{}:{}", finding.path, finding.line)
-                };
-                writeln!(
-                    writer,
-                    "{} {} {location} {}",
-                    finding.severity.as_str(),
-                    finding.code,
-                    finding.message
-                )?;
-            }
-            Ok(())
-        })?;
+        write_inspection_text(options, &classification, &findings)?;
     }
     Ok(inspect_outcome(
         options.common.fail_on_issues,
         findings.is_empty(),
     ))
+}
+
+fn write_inspection_json(
+    options: &RepositoryViewOptions,
+    prepared: &PreparedPreview,
+    path: &str,
+    source: &str,
+    classification: &TargetClassification,
+    findings: &[&Finding],
+) -> Result<(), String> {
+    let file = prepared
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| format!("missing discovered file metadata for {path}"))?;
+    let mut cache = AnalysisCache::new(&options.common, Path::new(&prepared.root));
+    let graph = cache.graph(prepared);
+    let mut imported_by = graph
+        .nodes()
+        .filter(|node| {
+            graph
+                .dependencies(node)
+                .any(|dependency| dependency == path)
+        })
+        .collect::<Vec<_>>();
+    imported_by.sort_unstable();
+    let (imports, exports, functions) = if file.language == "dart" {
+        dart_inspection(path, source)
+    } else {
+        (
+            graph.dependencies(path).map(str::to_owned).collect(),
+            Vec::new(),
+            Vec::new(),
+        )
+    };
+    let flags = findings
+        .iter()
+        .filter(|finding| finding.code == "feature-flag")
+        .map(|finding| {
+            finding
+                .message
+                .rsplit_once(": ")
+                .map_or(finding.message.as_str(), |(_, value)| value)
+        })
+        .collect::<Vec<_>>();
+    let finding_lines = findings
+        .iter()
+        .map(|finding| format!("{}:{} {}", finding.code, finding.line, finding.message))
+        .collect::<Vec<_>>();
+    let mut report = json!({
+        "path": path,
+        "classification": classification.classification,
+        "classification_source": classification.source,
+        "included": true,
+        "language": file.language,
+        "lines": source.split('\n').count(),
+        "imports": imports,
+        "imported_by": imported_by,
+        "exports": exports,
+        "flags": flags,
+        "functions": functions,
+        "findings": finding_lines,
+    });
+    if let Some(matched) = &classification.matched {
+        report["matched"] = json!(matched);
+    }
+    let output = serde_json::to_string(&report)
+        .map_err(|error| format!("failed to encode inspect report: {error}"))?;
+    super::write_report(&options.common, |writer| writeln!(writer, "{output}"))
+}
+
+fn write_inspection_text(
+    options: &RepositoryViewOptions,
+    classification: &TargetClassification,
+    findings: &[&Finding],
+) -> Result<(), String> {
+    super::write_report(&options.common, |writer| {
+        writeln!(writer, "classification={}", classification.classification)?;
+        writeln!(writer, "classification_source={}", classification.source)?;
+        if let Some(pattern) = &classification.matched {
+            writeln!(writer, "matched={pattern}")?;
+        }
+        writeln!(writer, "included=true")?;
+        writeln!(
+            writer,
+            "Code Buster inspect: 1 files, {} actionable findings",
+            findings.len()
+        )?;
+        for finding in findings {
+            write!(
+                writer,
+                "{} {} {}:{}",
+                finding.severity.as_str(),
+                finding.code,
+                finding.path,
+                finding.line
+            )?;
+            if finding.end_line > finding.line {
+                write!(writer, "-{}", finding.end_line)?;
+            }
+            writeln!(writer, " {}", finding.message)?;
+        }
+        Ok(())
+    })
 }
 
 fn inspect_outcome(fail_on_issues: bool, findings_empty: bool) -> RepositoryViewOutcome {

@@ -20,8 +20,7 @@
     "ast"
   ],
   "packs": [
-    "flutter",
-    "dart-flutter-build"
+    "flutter"
   ],
   "implementation": "src/rules/frameworks/flutter.rs",
   "languages": [

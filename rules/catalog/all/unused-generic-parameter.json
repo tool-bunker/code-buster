@@ -3,28 +3,34 @@
   "language": "all",
   "group": "maintainability",
   "listingTitle": "Remove speculative generic parameter",
-  "title": "Remove unused generic",
+  "title": "Remove unused generic parameter",
   "mvvm": false,
-  "defaultSeverity": "warn",
+  "defaultSeverity": "info",
   "legacyGroup": "yagni",
-  "why": "A generic parameter does not affect the API or implementation.",
-  "suggestion": "Remove it unless phantom typing is an intentional documented requirement.",
-  "version": 1,
-  "semanticMaturity": "text",
+  "why": "An unused function type parameter adds a generic dimension without affecting parameter types, return types, bounds, or body behavior.",
+  "suggestion": "Remove the unused type parameter unless an external trait, interface, or phantom-type contract requires it.",
+  "version": 3,
+  "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
-    "design"
+    "maintainability"
   ],
   "requirements": [
-    "sourceText"
+    "functions"
   ],
   "packs": [
     "yagni",
     "yagni-concentration"
   ],
-  "implementation": "src/app/commands/baseline.rs",
-  "languages": [],
+  "implementation": "src/rules/yagni.rs",
+  "languages": [
+    "nim",
+    "rust"
+  ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Checks private Rust functions and unexported Nim procs and funcs with recognizable type parameter lists and bodies. Does not report public declarations, external contracts, or lifetime or const parameters.",
+    "Nim supports plain and typedesc type parameters. The rule skips ambiguous return-type and Nim pragma boundaries. Macro-expanded references are not resolved."
+  ]
 }

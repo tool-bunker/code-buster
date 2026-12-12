@@ -27,7 +27,14 @@ Analysis never imports, compiles, evaluates, or executes project code. Language 
 
 ### Path traversal and symlinks
 
-Discovery does not follow directory symlinks. Analysis reads only paths returned by discovery. Fixes are restricted to discovered project-relative files and known transformations. Before expanding write-capable commands, Code Buster must canonicalize both root and destination immediately before writing and reject destinations outside the root unless the command explicitly documents an external output path.
+Discovery does not follow directory symlinks. `cb fix` and the default baseline
+revalidate their destinations against the canonical repository root. Explicit
+report and baseline output paths may point outside the root; their parent
+directories are resolved before writing. These writes reject final symlinks and
+other nonregular entries and replace the destination from a temporary file in
+the same directory, rather than truncating an inode that may be shared by
+hard links. These path checks are not a sandbox against concurrent filesystem
+changes by another process.
 
 ### Regex denial of service
 
@@ -39,7 +46,10 @@ Cache keys include source hashes, effective configuration, command kind, tool ca
 
 ### Baseline suppression abuse
 
-Baselines match stable finding fingerprints; they do not alter source discovery or rule execution. Reviews should treat baseline changes as security-sensitive policy changes. Planned triage metadata will add reason, owner, expiry, and rule version.
+Baselines match finding fingerprints without altering discovery or rule execution.
+Triage entries support a status, reason, owner, expiry, and recorded rule version.
+Review baseline changes as policy changes; canonical finding messages contribute
+to the existing fingerprint.
 
 ### Unsafe fixes
 
@@ -52,11 +62,12 @@ Code Buster has no LLM provider, telemetry exporter, or source upload path. It d
 ## Fail-safe behavior
 
 - Unknown commands, languages, formats, and invalid configuration fail explicitly.
-- Empty discovery fails unless `--allow-empty` is supplied.
+- Reports distinguish an empty full scan from a complete Git-scoped scan with no selected source files.
 - Generated and auxiliary code do not enter production quality by default.
 - Corrupt caches are ignored rather than trusted.
-- Analysis errors must not be represented as successful coverage; the aggregated coverage ledger is the foundation for a versioned run manifest.
-- Warning findings do not fail the quality gate unless repository policy raises their severity.
+- A failed Git scope emits a diagnostic and fails instead of producing an empty analysis report.
+- `cb review --ci` saves partial reports for inspection but returns nonzero. The GitHub Action also rejects partial reports.
+- The finding gate uses effective actionable mode, not severity. Advisories alone do not fail it.
 
 ## Automated verification
 
@@ -73,11 +84,10 @@ Code Buster has no LLM provider, telemetry exporter, or source upload path. It d
 
 ## Open hardening work
 
-1. Add canonical-path revalidation immediately before every baseline, report, and fix write.
+1. Review the remaining write-capable commands and options separately, and consider directory-handle-based confinement for hostile concurrent filesystem changes.
 2. Add bounded execution for project-provided regex rules.
-3. Emit a signed/versioned run manifest with complete, partial, failed, and skipped states.
-4. Add an explicit dependency-license policy alongside RustSec advisory checks.
-5. Archive signed provenance alongside release artifacts and checksums.
+3. Add explicit dependency-license policy alongside RustSec advisory checks.
+4. Archive signed provenance alongside release artifacts and checksums.
 
 ## Security reporting
 

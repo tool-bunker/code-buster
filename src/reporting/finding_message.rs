@@ -83,15 +83,15 @@ impl Display for Detail<'_> {
 
 pub(super) fn describe<'a>(finding: &'a Finding, config: &Config) -> HumanMessage<'a> {
     let message = finding.message.as_str();
-    let parsed = match finding.code.as_str() {
-        "complex-function" => complexity(message, config),
-        "large-file" => large_file(message),
-        "long-function" => long_function(message),
-        "duplicate-block" => duplication(message),
-        "dart-json-serialization-asymmetry" => json_fields(message),
-        "yagni-concentration" => yagni(message),
-        "py-broad-except" if message == "broad exception handler" => Some(broad_exception()),
-        "nim-broad-except" if message == "broad exception handler catches too much" => {
+    let parsed = match (finding.code.as_str(), message) {
+        ("complex-function", _) => complexity(message, config),
+        ("large-file", _) => large_file(message),
+        ("long-function", _) => long_function(message),
+        ("duplicate-block", _) => duplication(message),
+        ("dart-json-serialization-asymmetry", _) => json_fields(message),
+        ("yagni-concentration", _) => yagni(message),
+        ("py-broad-except", "broad exception handler")
+        | ("nim-broad-except", "broad exception handler catches too much") => {
             Some(broad_exception())
         }
         _ => None,

@@ -2,15 +2,15 @@
   "id": "ts-inner-html",
   "language": "typescript",
   "group": "security",
-  "listingTitle": "Ts inner html",
-  "title": "Review inner html",
+  "listingTitle": "Review raw HTML sinks",
+  "title": "Review raw HTML sinks",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "security",
-  "why": "This scripting construct can weaken correctness, security, or runtime performance.",
-  "suggestion": "Use the safer explicit pattern described by the rule.",
-  "version": 7,
-  "semanticMaturity": "text",
+  "why": "Writing to DOM innerHTML or JSX dangerouslySetInnerHTML bypasses ordinary text escaping and can expose the application to cross-site scripting.",
+  "suggestion": "Use textContent or render structured JSX; if dynamic HTML is necessary, sanitize the complete value with a trusted HTML sanitizer.",
+  "version": 8,
+  "semanticMaturity": "token",
   "securityKind": "hotspot",
   "taxonomy": [
     "security"
@@ -29,6 +29,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Static string expressions and template literals whose substitutions are immutable local string constants or default imports of static image assets are excluded."
+    "DOM sink checks exempt static string expressions, including some templates interpolating immutable local string constants or static image imports.",
+    "JSX sink checks do not resolve props objects or sanitizer configuration. They exempt inline static HTML or a complete direct sanitize call on a default import from dompurify preceding JSX, provided there is no other visible use that could shadow or alter the binding."
   ]
 }

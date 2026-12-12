@@ -12,11 +12,21 @@
   "version": 1,
   "semanticMaturity": "project",
   "securityKind": "none",
-  "taxonomy": ["correctness", "testing"],
-  "requirements": ["sourceText", "projectSources"],
-  "packs": ["python", "fastapi"],
+  "taxonomy": [
+    "correctness",
+    "testing"
+  ],
+  "requirements": [
+    "sourceText",
+    "projectSources"
+  ],
+  "packs": [
+    "python"
+  ],
   "implementation": "src/languages/python/rules.rs",
-  "languages": ["python"],
+  "languages": [
+    "python"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

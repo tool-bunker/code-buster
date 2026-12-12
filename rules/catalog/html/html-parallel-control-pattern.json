@@ -19,7 +19,6 @@
     "sourceText"
   ],
   "packs": [
-    "html",
     "ui"
   ],
   "implementation": "src/rules/ui_consistency.rs",

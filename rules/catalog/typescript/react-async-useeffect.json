@@ -1,0 +1,37 @@
+{
+  "id": "react-async-useeffect",
+  "language": "typescript",
+  "group": "correctness",
+  "listingTitle": "Keep React useEffect callbacks synchronous",
+  "title": "Keep React useEffect callbacks synchronous",
+  "mvvm": false,
+  "defaultSeverity": "error",
+  "legacyGroup": "core",
+  "why": "Passing an async function directly to useEffect returns a Promise instead of a synchronous cleanup function, hiding rejections and breaking teardown.",
+  "suggestion": "Define and invoke an inner async function inside a synchronous useEffect callback so cleanup remains synchronous.",
+  "version": 1,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "correctness",
+    "reliability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "react"
+  ],
+  "implementation": "src/rules/frameworks/react.rs",
+  "languages": [
+    "javascript",
+    "typescript"
+  ],
+  "frameworks": [
+    "react"
+  ],
+  "languageVersions": [],
+  "limitations": [
+    "Recognizes direct useEffect, useLayoutEffect, and useInsertionEffect async callbacks; helper wrappers are not resolved."
+  ]
+}

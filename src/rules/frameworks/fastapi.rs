@@ -580,64 +580,69 @@ fn python_arguments(mut source: &str) -> impl Iterator<Item = &str> {
 // Only fresh local mappings qualify. Every subsequent reference invalidates the
 // proof except a simple issuer assignment, which cannot change signature policy.
 fn jwt_has_local_kwargs(source: &PySource<'_>, offset: usize, call: &str) -> bool {
-    let mut expansions =
-        python_arguments(call_arguments(call)).filter_map(|argument| argument.strip_prefix("**"));
-    let Some(name) = expansions.next().map(str::trim) else {
+    let Some(name) = jwt_local_kwargs_name(call) else {
         return false;
     };
-    if expansions.next().is_some() || !PYTHON_IDENTIFIER.is_match(name) {
-        return false;
-    }
     let prefix = &source.code[..offset];
-    let Some(assignment) = LOCAL_JWT_KWARGS
+    let Some((indent, assignment_start, initializer_start)) = LOCAL_JWT_KWARGS
         .captures_iter(prefix)
-        .filter(|captures| captures.get(2).is_some_and(|value| value.as_str() == name))
+        .filter_map(|capture| {
+            (capture.get(2)?.as_str() == name).then_some((
+                capture.get(1)?.len(),
+                capture.get(0)?.start(),
+                capture.get(3)?.start(),
+            ))
+        })
         .last()
     else {
         return false;
     };
-    let (Some(statement), Some(indent), Some(initializer)) =
-        (assignment.get(0), assignment.get(1), assignment.get(3))
-    else {
-        return false;
-    };
-    if indent.as_str().is_empty()
-        || !source.is_code(initializer.start())
+    if indent == 0
         || IDENTIFIER_TOKEN
-            .find_iter(&source.lexical[..statement.start()])
+            .find_iter(&source.lexical[..assignment_start])
             .any(|token| token.as_str() == name)
-        || !jwt_call_accepts_local_kwargs(call, name)
     {
         return false;
     }
     let call_line = prefix.rsplit_once('\n').map_or(prefix, |(_, line)| line);
-    if leading_indent(call_line) != indent.as_str().len() {
+    if leading_indent(call_line) != indent {
         return false;
     }
-    let Some(expression) = python_mapping_expression(prefix, initializer.start()) else {
+    let Some(expression) = python_mapping_expression(prefix, initializer_start) else {
         return false;
     };
     if !jwt_kwargs_mapping_is_safe(expression)
         || (expression.starts_with("dict")
-            && DICT_SHADOW.is_match(&source.lexical[..initializer.start()]))
+            && DICT_SHADOW.is_match(&source.lexical[..initializer_start]))
     {
         return false;
     }
-    let end = initializer.start() + expression.len();
-    jwt_kwargs_remain_unmodified(source, end, offset, name, indent.as_str().len())
+    let end = initializer_start + expression.len();
+    jwt_kwargs_remain_unmodified(source, end, offset, name, indent)
 }
 
-fn jwt_call_accepts_local_kwargs(call: &str, name: &str) -> bool {
-    IDENTIFIER_TOKEN
+fn jwt_local_kwargs_name(call: &str) -> Option<&str> {
+    let mut name = None;
+    for argument in python_arguments(call_arguments(call)) {
+        if let Some(expansion) = argument.strip_prefix("**")
+            && name.replace(expansion.trim()).is_some()
+        {
+            return None;
+        }
+        if let Some((key, value)) = argument.split_once('=')
+            && !jwt_auxiliary_parameter_is_safe(key.trim(), value.trim())
+        {
+            return None;
+        }
+    }
+    let name = name.filter(|name| PYTHON_IDENTIFIER.is_match(name))?;
+    // Keep checking the raw call: extra references, even outside the keyword
+    // expansion, prevent proving that the mapping has not been used elsewhere.
+    let mut references = IDENTIFIER_TOKEN
         .find_iter(call)
-        .filter(|token| token.as_str() == name)
-        .count()
-        == 1
-        && python_arguments(call_arguments(call)).all(|argument| {
-            argument.split_once('=').is_none_or(|(key, value)| {
-                jwt_auxiliary_parameter_is_safe(key.trim(), value.trim())
-            })
-        })
+        .filter(|token| token.as_str() == name);
+    references.next()?;
+    references.next().is_none().then_some(name)
 }
 
 fn jwt_auxiliary_parameter_is_safe(name: &str, value: &str) -> bool {

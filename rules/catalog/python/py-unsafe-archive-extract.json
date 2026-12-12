@@ -12,11 +12,19 @@
   "version": 1,
   "semanticMaturity": "token",
   "securityKind": "hotspot",
-  "taxonomy": ["security"],
-  "requirements": ["sourceText"],
-  "packs": ["python", "fastapi"],
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "python"
+  ],
   "implementation": "src/languages/python/rules.rs",
-  "languages": ["python"],
+  "languages": [
+    "python"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

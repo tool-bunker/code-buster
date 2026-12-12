@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
-
 use serde::Serialize;
 
 use crate::config::{Config, absolute_root};
+use crate::finding_controls;
+use crate::languages::registry::{Language, select};
 use crate::options::{PreviewOptions, ReportFormat};
-use crate::rule_catalog::{RULE_DESCRIPTORS, RuleDescriptor};
+use crate::rule_catalog::{RULE_DESCRIPTORS, RULE_METADATA, RuleDescriptor, RuleMetadata};
 
 #[derive(Serialize)]
 struct RulesReport<'a> {
@@ -28,7 +28,8 @@ struct RenderedRule {
 pub fn execute(options: &PreviewOptions) -> Result<(), String> {
     let root = absolute_root(&options.root)?;
     let config = Config::load_from_root(root)?;
-    let rules = select_catalog_rules(&config, options.inactive_rules);
+    let languages = select(&config.language, &config.languages)?;
+    let rules = select_catalog_rules(&config, &languages, options.inactive_rules);
 
     match &options.format {
         ReportFormat::Json => print_json(options, &rules),
@@ -36,12 +37,16 @@ pub fn execute(options: &PreviewOptions) -> Result<(), String> {
     }
 }
 
-fn select_catalog_rules(config: &Config, inactive_only: bool) -> Vec<RenderedRule> {
-    let languages = configured_languages(config);
+fn select_catalog_rules(
+    config: &Config,
+    languages: &[Language],
+    inactive_only: bool,
+) -> Vec<RenderedRule> {
     RULE_DESCRIPTORS
         .iter()
-        .filter(|descriptor| catalog_includes(descriptor, config, &languages))
-        .filter_map(|descriptor| {
+        .zip(RULE_METADATA)
+        .filter(|(descriptor, metadata)| catalog_includes(descriptor, metadata, config, languages))
+        .filter_map(|(descriptor, _)| {
             let mode = mode_for(descriptor, config);
             if inactive_only && mode != "off" {
                 return None;
@@ -51,25 +56,25 @@ fn select_catalog_rules(config: &Config, inactive_only: bool) -> Vec<RenderedRul
         .collect()
 }
 
-fn configured_languages(config: &Config) -> BTreeSet<&str> {
-    if config.languages.is_empty() {
-        BTreeSet::from([config.language.as_str()])
-    } else {
-        config.languages.iter().map(String::as_str).collect()
-    }
-}
-
 fn catalog_includes(
     descriptor: &RuleDescriptor,
+    metadata: &RuleMetadata,
     config: &Config,
-    languages: &BTreeSet<&str>,
+    languages: &[Language],
 ) -> bool {
     if descriptor.mvvm && !config.dart_mvvm_enabled() {
         return false;
     }
-    languages.contains("auto")
-        || descriptor.language == "all"
-        || languages.contains(descriptor.language)
+    if metadata.languages.is_empty() {
+        descriptor.language == "all"
+            || languages
+                .iter()
+                .any(|language| language.id == descriptor.language)
+    } else {
+        languages
+            .iter()
+            .any(|language| metadata.languages.contains(&language.id))
+    }
 }
 
 fn render_rule(descriptor: &RuleDescriptor, config: &Config, mode: &'static str) -> RenderedRule {
@@ -131,42 +136,17 @@ fn mode_for(descriptor: &RuleDescriptor, config: &Config) -> &'static str {
     if config.disabled_rules.contains(descriptor.id) {
         return "off";
     }
-    if let Some(mode) = config.rule_modes.get(descriptor.id) {
-        return stable_mode(mode);
-    }
-    if config.severity_overrides.contains_key(descriptor.id) {
-        return "report";
-    }
-    if let Some(mode) = config.group_modes.get(descriptor.group) {
-        return stable_mode(mode);
-    }
-    if matches!(
+    stable_mode(finding_controls::mode_for_code(
         descriptor.id,
-        "flutter-gesture-semantic-gap" | "flutter-listener-without-remove"
-    ) {
-        return "count";
-    }
-    if descriptor.id.starts_with("dart-")
-        && matches!(descriptor.group, "correctness" | "reliability")
-        && descriptor.id != "dart-unreachable-statement"
-    {
-        return "count";
-    }
-    default_mode(descriptor.group)
+        config,
+        descriptor.group,
+    ))
 }
 
 fn stable_mode(mode: &str) -> &'static str {
     match mode {
         "off" => "off",
         "report" => "report",
-        _ => "count",
-    }
-}
-
-fn default_mode(group: &str) -> &'static str {
-    match group {
-        "core" | "correctness" | "security" | "reliability" | "accessibility" => "report",
-        "architecture" | "game-engine" | "domain" | "experimental" => "off",
         _ => "count",
     }
 }

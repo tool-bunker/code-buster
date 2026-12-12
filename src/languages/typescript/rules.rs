@@ -15,6 +15,7 @@ use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
 mod json_parsing;
+mod jsx_inner_html;
 mod loop_waits;
 
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -450,6 +451,7 @@ fn source_findings(
     let caller_handled_json =
         json_parsing::caller_handled_lines(&runtime_source, json_recovery_required);
     let mut findings = Vec::new();
+    jsx_inner_html::analyze(path, &uncommented_source, &sink_source, &mut findings);
     findings.extend(async_foreach_findings(path, &sink_source));
     findings.extend(child_process_shell_findings(path, &uncommented_source));
     findings.extend(accumulating_spread_findings(path, &sink_source));
@@ -531,10 +533,15 @@ fn is_test_harness_source(path: &str, source: &str, syntax: &str) -> bool {
         && is_test_harness_module(source, syntax)
 }
 
+struct TestHarnessBinding {
+    import: std::ops::Range<usize>,
+    registered: bool,
+}
+
 fn test_harness_import_bindings<'a>(
     source: &'a str,
     syntax: &str,
-) -> BTreeMap<&'a str, std::ops::Range<usize>> {
+) -> BTreeMap<&'a str, TestHarnessBinding> {
     let mut registrations = BTreeMap::new();
     for capture in TEST_HARNESS_IMPORT.captures_iter(source) {
         let whole = capture.get(0).expect("test import match exists");
@@ -551,7 +558,13 @@ fn test_harness_import_bindings<'a>(
             if matches!(imported, "describe" | "it" | "test")
                 && JAVASCRIPT_IDENTIFIER.is_match(local)
             {
-                registrations.insert(local, whole.range());
+                registrations.insert(
+                    local,
+                    TestHarnessBinding {
+                        import: whole.range(),
+                        registered: false,
+                    },
+                );
             }
         }
     }
@@ -566,7 +579,6 @@ fn is_test_harness_module(source: &str, syntax: &str) -> bool {
 
     let mut cursor = 0;
     let mut depth = 0_i32;
-    let mut module_registrations = BTreeSet::new();
     for identifier in JAVASCRIPT_IDENTIFIERS.find_iter(syntax) {
         for byte in syntax[cursor..identifier.start()].bytes() {
             match byte {
@@ -576,37 +588,45 @@ fn is_test_harness_module(source: &str, syntax: &str) -> bool {
             }
         }
         cursor = identifier.end();
-        let Some(binding) = registrations.get(identifier.as_str()) else {
+        let Some(binding) = registrations.get_mut(identifier.as_str()) else {
             continue;
         };
-        if binding.contains(&identifier.start()) {
+        if binding.import.contains(&identifier.start()) {
             continue;
         }
-        let open = skip_ascii_whitespace(syntax, identifier.end());
-        if syntax.as_bytes().get(open) != Some(&b'(')
-            || syntax[..identifier.start()].trim_end().ends_with('.')
-            || syntax[..identifier.start()].split_whitespace().next_back() == Some("function")
-        {
+        let Some(open) = direct_runner_call(syntax, identifier.start(), identifier.end()) else {
             // Assignment, shadowing, and indirect references cannot establish a
             // stable imported runner binding.
             registrations.remove(identifier.as_str());
+            if registrations.is_empty() {
+                return false;
+            }
             continue;
-        }
-        if depth == 0
-            && call_arguments(syntax, open).is_some_and(|arguments| {
-                arguments
-                    .last()
-                    .is_some_and(|callback| TEST_HARNESS_CALLBACK.is_match(callback))
-            })
-        {
+        };
+        if !binding.registered && depth == 0 {
             // A registered suite gives fixture helpers at module scope the same
             // fail-the-test policy as its callbacks; it does not prove JSON provenance.
-            module_registrations.insert(identifier.as_str());
+            binding.registered = has_test_callback(syntax, open);
         }
     }
-    module_registrations
-        .into_iter()
-        .any(|name| registrations.contains_key(name))
+    registrations.values().any(|binding| binding.registered)
+}
+
+fn direct_runner_call(syntax: &str, name_start: usize, name_end: usize) -> Option<usize> {
+    let open = skip_ascii_whitespace(syntax, name_end);
+    let prefix = syntax[..name_start].trim_end();
+    (syntax.as_bytes().get(open) == Some(&b'(')
+        && !prefix.ends_with('.')
+        && prefix.split_whitespace().next_back() != Some("function"))
+    .then_some(open)
+}
+
+fn has_test_callback(syntax: &str, open: usize) -> bool {
+    call_arguments(syntax, open).is_some_and(|arguments| {
+        arguments
+            .last()
+            .is_some_and(|callback| TEST_HARNESS_CALLBACK.is_match(callback))
+    })
 }
 
 fn async_foreach_findings(path: &str, source: &str) -> Vec<Finding> {
@@ -1437,6 +1457,35 @@ fn analyze_execution_sinks(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
     if uses_unsafe_inner_html(line) {
         line.add(findings, "ts-inner-html", "raw HTML injection sink used");
     }
+    analyze_node_security(line, findings);
+}
+
+fn analyze_node_security(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
+    if JS_INSECURE_TLS_OPTION.is_match(line.syntax_line)
+        || JS_INSECURE_TLS_ENV.is_match(line.uncommented_line)
+    {
+        line.add(
+            findings,
+            "js-insecure-tls",
+            "TLS certificate verification is explicitly disabled",
+        );
+    }
+    if JS_WEAK_CRYPTO.is_match(line.uncommented_line)
+        && !JS_NON_SECURITY_HASH_CONTEXT.is_match(line.uncommented_line)
+    {
+        line.add(
+            findings,
+            "js-weak-crypto",
+            "weak hash algorithm (MD5/SHA-1) used via crypto.createHash",
+        );
+    }
+    if JS_FS_REQUEST_TRAVERSAL.is_match(line.uncommented_line) {
+        line.add(
+            findings,
+            "js-path-traversal",
+            "HTTP request data flows directly into a filesystem path argument",
+        );
+    }
 }
 
 fn uses_direct_eval(line: &SourceLine<'_>) -> bool {
@@ -1459,8 +1508,8 @@ fn uses_string_timer(line: &SourceLine<'_>) -> bool {
 }
 
 fn uses_unsafe_inner_html(line: &SourceLine<'_>) -> bool {
-    (line.sink_line.contains("innerHTML") || line.sink_line.contains("dangerouslySetInnerHTML"))
-        && has_unsafe_inner_html_sink(line.uncommented_lines, line.sink_lines, line.index)
+    line.sink_line.contains("innerHTML")
+        && has_unsafe_dom_inner_html_sink(line.uncommented_lines, line.sink_lines, line.index)
 }
 
 fn analyze_async_usage(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
@@ -2300,9 +2349,34 @@ impl DelimiterPolicy {
 }
 
 #[derive(Default)]
-struct DelimiterState {
-    quote: Option<char>,
+struct QuotedText {
+    delimiter: Option<char>,
     escaped: bool,
+}
+
+impl QuotedText {
+    fn consume(&mut self, character: char) -> bool {
+        let Some(delimiter) = self.delimiter else {
+            if matches!(character, '"' | '\'' | '`') {
+                self.delimiter = Some(character);
+                return true;
+            }
+            return false;
+        };
+        if self.escaped {
+            self.escaped = false;
+        } else if character == '\\' {
+            self.escaped = true;
+        } else if character == delimiter {
+            self.delimiter = None;
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct DelimiterState {
+    quote: QuotedText,
     depth: i32,
 }
 
@@ -2315,36 +2389,20 @@ impl DelimiterState {
     }
 
     fn is_code(&self) -> bool {
-        self.quote.is_none()
+        self.quote.delimiter.is_none()
     }
 
     fn consume(&mut self, character: char, policy: DelimiterPolicy) -> bool {
-        if self.consume_quoted(character) {
+        if self.quote.consume(character) {
             return false;
         }
-        if matches!(character, '"' | '\'' | '`') {
-            self.quote = Some(character);
-        } else if policy.is_opening(character) {
+        if policy.is_opening(character) {
             self.depth += 1;
         } else if policy.is_closing(character) {
             self.depth -= 1;
             return self.depth == 0;
         }
         false
-    }
-
-    fn consume_quoted(&mut self, character: char) -> bool {
-        let Some(delimiter) = self.quote else {
-            return false;
-        };
-        if self.escaped {
-            self.escaped = false;
-        } else if character == '\\' {
-            self.escaped = true;
-        } else if character == delimiter {
-            self.quote = None;
-        }
-        true
     }
 }
 
@@ -2477,18 +2535,24 @@ fn has_only_static_function_arguments(source: &str) -> bool {
     false
 }
 
-fn has_unsafe_inner_html_sink(raw_lines: &[&str], code_lines: &[&str], index: usize) -> bool {
+fn has_unsafe_dom_inner_html_sink(raw_lines: &[&str], code_lines: &[&str], index: usize) -> bool {
     let code = code_lines[index];
-    if code.contains("dangerouslySetInnerHTML") || INNER_HTML_UPDATE.is_match(code) {
+    if INNER_HTML_UPDATE.is_match(code) {
         return true;
     }
-    let Some(assignment) = INNER_HTML_ASSIGNMENT.find(code) else {
-        return false;
-    };
-    let right_hand_side = inner_html_right_hand_side(raw_lines, index, assignment.end());
-    let static_bindings = static_inner_html_bindings_before(raw_lines, index);
-    !is_static_inner_html_expression(&right_hand_side)
-        && !is_static_template_from_bindings(&right_hand_side, &static_bindings)
+    let mut static_bindings = None;
+    INNER_HTML_ASSIGNMENT.find_iter(code).any(|assignment| {
+        if matches!(code.as_bytes().get(assignment.end()), Some(b'=' | b'>')) {
+            return false;
+        }
+        let value = inner_html_right_hand_side(raw_lines, index, assignment.end());
+        !is_static_inner_html_expression(&value, StaticHtmlContext::Dom)
+            && !is_static_template_from_bindings(
+                &value,
+                static_bindings
+                    .get_or_insert_with(|| static_inner_html_bindings_before(raw_lines, index)),
+            )
+    })
 }
 
 fn static_inner_html_bindings_before(lines: &[&str], index: usize) -> BTreeSet<String> {
@@ -2508,10 +2572,10 @@ fn static_inner_html_bindings_before(lines: &[&str], index: usize) -> BTreeSet<S
         .collect()
 }
 
+#[derive(Default)]
 struct InnerHtmlExpression {
     result: String,
-    quote: Option<char>,
-    escaped: bool,
+    quote: QuotedText,
     parentheses: i32,
     brackets: i32,
     braces: i32,
@@ -2519,18 +2583,6 @@ struct InnerHtmlExpression {
 }
 
 impl InnerHtmlExpression {
-    fn new() -> Self {
-        Self {
-            result: String::new(),
-            quote: None,
-            escaped: false,
-            parentheses: 0,
-            brackets: 0,
-            braces: 0,
-            ternaries: 0,
-        }
-    }
-
     fn consume_line(&mut self, line: &str, start: usize) -> bool {
         for character in line[start..].chars() {
             if self.consume_character(character) {
@@ -2541,35 +2593,27 @@ impl InnerHtmlExpression {
     }
 
     fn consume_character(&mut self, character: char) -> bool {
-        if let Some(delimiter) = self.quote {
-            self.consume_quoted(character, delimiter);
-            return false;
+        if !self.quote.consume(character) {
+            match character {
+                ';' if self.at_top_level() => return true,
+                '?' if self.at_top_level() => self.ternaries += 1,
+                ':' if self.ternaries > 0 && self.at_top_level() => self.ternaries -= 1,
+                _ => self.track_grouping(character),
+            }
         }
+        self.result.push(character);
+        false
+    }
+
+    fn track_grouping(&mut self, character: char) {
         match character {
-            '"' | '\'' | '`' => self.quote = Some(character),
             '(' => self.parentheses += 1,
             ')' => self.parentheses -= 1,
             '[' => self.brackets += 1,
             ']' => self.brackets -= 1,
             '{' => self.braces += 1,
             '}' => self.braces -= 1,
-            ';' if self.at_top_level() => return true,
-            '?' if self.at_top_level() => self.ternaries += 1,
-            ':' if self.at_top_level() && self.ternaries > 0 => self.ternaries -= 1,
             _ => {}
-        }
-        self.result.push(character);
-        false
-    }
-
-    fn consume_quoted(&mut self, character: char, delimiter: char) {
-        self.result.push(character);
-        if self.escaped {
-            self.escaped = false;
-        } else if character == '\\' {
-            self.escaped = true;
-        } else if character == delimiter {
-            self.quote = None;
         }
     }
 
@@ -2577,14 +2621,16 @@ impl InnerHtmlExpression {
         self.parentheses == 0 && self.brackets == 0 && self.braces == 0
     }
 
-    fn completed_expression(&self) -> Option<String> {
+    fn finish_at_line_end(&mut self) -> bool {
+        if self.quote.delimiter.is_some() || !self.at_top_level() || self.ternaries != 0 {
+            return false;
+        }
         let collected = self.result.trim_end();
-        (self.quote.is_none()
-            && self.at_top_level()
-            && self.ternaries == 0
-            && !collected.is_empty()
-            && !STATIC_EXPRESSION_CONTINUATION.is_match(collected))
-        .then(|| collected.to_owned())
+        if collected.is_empty() || STATIC_EXPRESSION_CONTINUATION.is_match(collected) {
+            return false;
+        }
+        self.result.truncate(collected.len());
+        true
     }
 }
 
@@ -2593,7 +2639,7 @@ fn inner_html_right_hand_side(
     assignment_line: usize,
     assignment_end: usize,
 ) -> String {
-    let mut expression = InnerHtmlExpression::new();
+    let mut expression = InnerHtmlExpression::default();
     for (line_index, line) in lines.iter().enumerate().skip(assignment_line) {
         let start = if line_index == assignment_line {
             assignment_end
@@ -2603,25 +2649,31 @@ fn inner_html_right_hand_side(
         if expression.consume_line(line, start) {
             return expression.result;
         }
-        if let Some(completed) = expression.completed_expression() {
-            return completed;
+        if expression.finish_at_line_end() {
+            return expression.result;
         }
         expression.result.push('\n');
     }
     expression.result
 }
 
-fn is_static_inner_html_expression(source: &str) -> bool {
+#[derive(Clone, Copy)]
+enum StaticHtmlContext {
+    Dom,
+    Jsx,
+}
+
+fn is_static_inner_html_expression(source: &str, context: StaticHtmlContext) -> bool {
     let expression = unwrapped_static_expression(source);
     if is_directly_static_inner_html_expression(expression) {
         return true;
     }
-    if is_static_trusted_html_expression(expression) {
+    if matches!(context, StaticHtmlContext::Dom) && is_static_trusted_html_expression(expression) {
         return true;
     }
     let operators = top_level_static_operators(expression);
-    static_ternary_expression(expression, &operators)
-        .unwrap_or_else(|| is_static_concatenation(expression, &operators))
+    static_ternary_expression(expression, &operators, context)
+        .unwrap_or_else(|| is_static_concatenation(expression, &operators, context))
 }
 
 fn unwrapped_static_expression(source: &str) -> &str {
@@ -2642,10 +2694,14 @@ fn is_directly_static_inner_html_expression(expression: &str) -> bool {
 fn is_static_trusted_html_expression(expression: &str) -> bool {
     TRUSTED_HTML
         .captures(expression)
-        .is_some_and(|capture| is_static_inner_html_expression(&capture[1]))
+        .is_some_and(|capture| is_static_inner_html_expression(&capture[1], StaticHtmlContext::Dom))
 }
 
-fn static_ternary_expression(expression: &str, operators: &[usize]) -> Option<bool> {
+fn static_ternary_expression(
+    expression: &str,
+    operators: &[usize],
+    context: StaticHtmlContext,
+) -> Option<bool> {
     let question_index = operators
         .iter()
         .position(|offset| expression.as_bytes()[*offset] == b'?')?;
@@ -2655,8 +2711,8 @@ fn static_ternary_expression(expression: &str, operators: &[usize]) -> Option<bo
     };
     Some(
         !expression[..question].trim().is_empty()
-            && is_static_inner_html_expression(&expression[question + 1..colon])
-            && is_static_inner_html_expression(&expression[colon + 1..]),
+            && is_static_inner_html_expression(&expression[question + 1..colon], context)
+            && is_static_inner_html_expression(&expression[colon + 1..], context),
     )
 }
 
@@ -2673,7 +2729,11 @@ fn matching_ternary_colon(expression: &str, operators: &[usize]) -> Option<usize
     None
 }
 
-fn is_static_concatenation(expression: &str, operators: &[usize]) -> bool {
+fn is_static_concatenation(
+    expression: &str,
+    operators: &[usize],
+    context: StaticHtmlContext,
+) -> bool {
     let mut start = 0;
     let mut found_plus = false;
     for plus in operators
@@ -2682,20 +2742,18 @@ fn is_static_concatenation(expression: &str, operators: &[usize]) -> bool {
         .filter(|offset| expression.as_bytes()[*offset] == b'+')
     {
         found_plus = true;
-        if !is_static_inner_html_expression(&expression[start..plus]) {
+        if !is_static_inner_html_expression(&expression[start..plus], context) {
             return false;
         }
         start = plus + 1;
     }
-    found_plus && is_static_inner_html_expression(&expression[start..])
+    found_plus && is_static_inner_html_expression(&expression[start..], context)
 }
 
 #[derive(Default)]
 struct StaticOperatorScanner {
     operators: Vec<usize>,
-    quote: Option<char>,
-    escaped: bool,
-    depth: i32,
+    delimiters: DelimiterState,
 }
 
 impl StaticOperatorScanner {
@@ -2709,29 +2767,15 @@ impl StaticOperatorScanner {
     }
 
     fn consume(&mut self, index: usize, character: char, bytes: &[u8]) {
-        if let Some(delimiter) = self.quote {
-            self.consume_quoted(character, delimiter);
-            return;
+        if self.delimiters.is_code()
+            && self.delimiters.depth == 0
+            && matches!(character, '+' | ':' | '?')
+            && is_static_operator(index, character, bytes)
+        {
+            self.operators.push(index);
         }
-        match character {
-            '"' | '\'' | '`' => self.quote = Some(character),
-            '(' | '[' | '{' => self.depth += 1,
-            ')' | ']' | '}' => self.depth -= 1,
-            '+' | ':' | '?' if self.depth == 0 && is_static_operator(index, character, bytes) => {
-                self.operators.push(index);
-            }
-            _ => {}
-        }
-    }
-
-    fn consume_quoted(&mut self, character: char, delimiter: char) {
-        if self.escaped {
-            self.escaped = false;
-        } else if character == '\\' {
-            self.escaped = true;
-        } else if character == delimiter {
-            self.quote = None;
-        }
+        self.delimiters
+            .consume(character, DelimiterPolicy::Grouping);
     }
 }
 
@@ -2879,12 +2923,12 @@ pub(crate) fn without_comments(source: &str) -> String {
     let mut state = CommentMaskState::Code;
     let mut index = 0;
     while let Some(character) = source[index..].chars().next() {
-        if matches!(state, CommentMaskState::Code) {
-            if let Some(end) = javascript_regex_literal_end(source, index) {
-                result.push_str(&source[index..end]);
-                index = end;
-                continue;
-            }
+        if matches!(state, CommentMaskState::Code)
+            && let Some(end) = javascript_or_jsx_regex_literal_end(source, index)
+        {
+            result.push_str(&source[index..end]);
+            index = end;
+            continue;
         }
         index += character.len_utf8();
         let next = source[index..].chars().next();
@@ -2895,6 +2939,18 @@ pub(crate) fn without_comments(source: &str) -> String {
         }
     }
     result
+}
+
+fn javascript_or_jsx_regex_literal_end(source: &str, index: usize) -> Option<usize> {
+    if source.as_bytes()[index] == b'/'
+        && index > 0
+        && source.as_bytes()[index - 1] == b'<'
+        && jsx_inner_html::is_closing_tag(&source[index + 1..])
+    {
+        // A JSX closing tag is not a regex extending across following code.
+        return None;
+    }
+    javascript_regex_literal_end(source, index)
 }
 
 #[derive(Clone, Copy)]
@@ -3093,12 +3149,12 @@ fn without_string_literal_text(source: &str) -> String {
     let mut state = LiteralMaskState::new();
     let mut index = 0;
     while let Some(character) = source[index..].chars().next() {
-        if state.mode == LiteralMaskMode::Code {
-            if let Some(end) = javascript_regex_literal_end(source, index) {
-                result.extend(std::iter::repeat_n(' ', end - index));
-                index = end;
-                continue;
-            }
+        if state.mode == LiteralMaskMode::Code
+            && let Some(end) = javascript_or_jsx_regex_literal_end(source, index)
+        {
+            result.extend(std::iter::repeat_n(' ', end - index));
+            index = end;
+            continue;
         }
         index += character.len_utf8();
         let next = source[index..].chars().next();
@@ -3237,8 +3293,7 @@ static JSON_PARSE_VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\bJSON\.parse\s*\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\)").unwrap()
 });
 static INNER_HTML_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\binnerHTML\s*(?:\?\?=|&&=|\|\|=|\*\*=|>>>=|<<=|>>=|[+\-*/%&|^]=|=(?:[^=>]|$))")
-        .unwrap()
+    Regex::new(r"\binnerHTML\s*(?:\?\?|&&|\|\||\*\*|>>>|<<|>>|[+\-*/%&|^])?=").unwrap()
 });
 static INNER_HTML_UPDATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:\+\+|--)\s*[\w$.\[\]]*\.innerHTML\b|\binnerHTML\s*(?:\+\+|--)").unwrap()
@@ -3265,6 +3320,24 @@ static STATIC_CONST_STRING_BINDING: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TRUSTED_HTML: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:create_trusted_html|createTrustedHTML|[A-Za-z_$][\w$.\[\]]*\.createHTML)\s*\(([\s\S]*)\)$").unwrap()
+});
+static JS_INSECURE_TLS_OPTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\brejectUnauthorized\s*:\s*false\b").unwrap());
+static JS_INSECURE_TLS_ENV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*(?:['"`]0['"`]|0\b)"#).unwrap()
+});
+static JS_WEAK_CRYPTO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:crypto\s*\.\s*)?createHash\s*\(\s*['"`](?:md5|sha1|sha-1)['"`]\s*\)"#)
+        .unwrap()
+});
+static JS_NON_SECURITY_HASH_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:etag|checksum|cache_?key|cacheKey|content_?hash|contentHash|fingerprint)\b",
+    )
+    .unwrap()
+});
+static JS_FS_REQUEST_TRAVERSAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bfs(?:\s*\.\s*promises)?\s*\.\s*(?:readFile|readFileSync|createReadStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync)\s*\([^;\r\n]*\breq(?:uest)?\s*\.\s*(?:query|params|body)\b").unwrap()
 });
 static LITERAL_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:^|[;{])\s*(?:(?:const|let|var)\s+)?(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\s*=\s*[\"']([^\"']*)[\"']"#).unwrap()
@@ -4300,6 +4373,9 @@ const nested = `ignored ${eval(input) + `inner ${danger}`} tail`;\n";
             "src/render.ts".to_owned(),
             "safe.innerHTML =\n\
 enabled ? '<b>yes</b>' : '<i>no</i>';\n\
+grouped.innerHTML = (\n\
+  ({ show: items[0] }).show ? ('<b>;yes</b>') : '<i>no</i>'\n\
+);\n\
 unsafe.innerHTML =\n\
 enabled ? render(user) : '<i>no</i>';\n"
                 .to_owned(),
@@ -4312,7 +4388,7 @@ enabled ? render(user) : '<i>no</i>';\n"
                 .filter(|finding| finding.code == "ts-inner-html")
                 .map(|finding| finding.line)
                 .collect::<Vec<_>>(),
-            [3]
+            [6]
         );
     }
 
@@ -4358,6 +4434,149 @@ unsafe.innerHTML = `<p>${userInput}</p>`;\n"
                 .map(|finding| finding.line)
                 .collect::<Vec<_>>(),
             [4]
+        );
+    }
+
+    #[test]
+    fn jsx_inner_html_bounds_multiline_calls_and_independent_sinks() {
+        let path = "src/render.tsx";
+        let source = r#"import { default as Clean } from 'dompurify';
+const fixed = <section dangerouslySetInnerHTML={{ '__html': '<b>' + 'Fixed</b>', }} />;
+const sanitized = (
+  <Card data-label="Preview" dangerouslySetInnerHTML
+    = {{ __html: (Clean . sanitize(
+      render({ value: input }), { USE_PROFILES: { html: true } }
+    )), }}
+  />
+);
+const dynamic = <section
+  dangerouslySetInnerHTML={
+    { __html: render({ content: input }) }
+  }
+/>;
+const mixed = <><b dangerouslySetInnerHTML={{__html: Clean.sanitize(input)}} /><i dangerouslySetInnerHTML={{__html: Clean.sanitize(input) + input}} /></>; element.innerHTML = input;
+const preview = <p>Preview</p>; element.innerHTML='<b>Fixed</b>'; element.innerHTML = input;
+"#;
+        let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        assert_eq!(
+            analyze(&context)
+                .iter()
+                .filter(|finding| finding.code == "ts-inner-html")
+                .map(|finding| (
+                    finding.path.as_str(),
+                    finding.line,
+                    finding.end_line,
+                    finding.confidence.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (path, 11, 13, "medium"),
+                (path, 15, 15, "medium"),
+                (path, 15, 15, "medium"),
+                (path, 16, 16, "medium"),
+            ]
+        );
+    }
+
+    #[test]
+    fn jsx_inner_html_requires_canonical_unshadowed_sanitizer_evidence() {
+        for (prefix, payload) in [
+            (
+                "// import DOMPurify from 'dompurify';",
+                "DOMPurify.sanitize(input)",
+            ),
+            (
+                "import DOMPurify from './purifier';",
+                "DOMPurify.sanitize(input)",
+            ),
+            (
+                "import type DOMPurify from 'dompurify';",
+                "DOMPurify.sanitize(input)",
+            ),
+            (
+                "const example = `import DOMPurify from 'dompurify';`;",
+                "DOMPurify.sanitize(input)",
+            ),
+            (
+                "const example = <>import DOMPurify from 'dompurify';</>;",
+                "DOMPurify.sanitize(input)",
+            ),
+            ("", "sanitizeHtml(input)"),
+            ("", "trustedHtml"),
+            ("", "policy.createHTML('<p>Preview</p>')"),
+            (
+                "import Clean from 'dompurify';\nClean.sanitize = replace;",
+                "Clean.sanitize(input)",
+            ),
+            (
+                "import Clean from 'dompurify';",
+                "Clean.sanitize(input).concat(input)",
+            ),
+            (
+                "import Clean from 'dompurify';",
+                "Clean.sanitize(input) || input",
+            ),
+            (
+                "import Clean from 'dompurify';",
+                "Clean.sanitize(input) + ` (extra)`",
+            ),
+        ] {
+            let source = format!(
+                "{prefix}\nconst view = <section dangerouslySetInnerHTML={{{{__html: {payload}}}}} />;"
+            );
+            let expected_line = prefix.lines().count().max(1) + 1;
+            let sources = BTreeMap::from([("src/preview.jsx".to_owned(), source)]);
+            let context = SourceAnalysisContext::unchanged(&sources);
+            assert_eq!(
+                analyze(&context)
+                    .iter()
+                    .filter(|finding| finding.code == "ts-inner-html")
+                    .map(|finding| finding.line)
+                    .collect::<Vec<_>>(),
+                [expected_line],
+                "{prefix}: {payload}",
+            );
+        }
+        let source = r#"import Clean from 'dompurify';
+function View({ sanitizer: Clean, input }: Props) {
+    return <section dangerouslySetInnerHTML={{ __html: Clean.sanitize(input) }} />;
+}
+"#;
+        let sources = BTreeMap::from([("src/view.tsx".to_owned(), source.to_owned())]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        assert_eq!(
+            analyze(&context)
+                .iter()
+                .filter(|finding| finding.code == "ts-inner-html")
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>(),
+            [3]
+        );
+    }
+
+    #[test]
+    fn jsx_inner_html_ignores_non_attributes_and_lexical_examples() {
+        let source = r#"// <div dangerouslySetInnerHTML={{ __html: input }} />
+const string = "<div dangerouslySetInnerHTML={{ __html: input }} />";
+const template = `<div dangerouslySetInnerHTML={{ __html: input }} />`;
+const pattern = /<div dangerouslySetInnerHTML=[{][{] __html: input [}][}] \/>/;
+const data = { dangerouslySetInnerHTML: { __html: input } };
+const label = <span>dangerouslySetInnerHTML is a prop</span>;
+const view = <Card data-dangerouslySetInnerHTML={input} title="<div dangerouslySetInnerHTML='example' />" />;
+const fixed = <Card dangerouslySetInnerHTML={{ __html: enabled ? `Preview` : "Hidden" }} />;
+const empty = <Card dangerouslySetInnerHTML={null} />;
+const raw = <Card dangerouslySetInnerHTML={data} />;
+"#;
+        let sources = BTreeMap::from([("src/view.jsx".to_owned(), source.to_owned())]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        assert_eq!(
+            analyze(&context)
+                .iter()
+                .filter(|finding| finding.code == "ts-inner-html")
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>(),
+            [10]
         );
     }
 
@@ -5167,6 +5386,56 @@ for (const value of values) {
             analyze(&context)
                 .into_iter()
                 .all(|finding| finding.code != "js-string-concat-in-loop")
+        );
+    }
+
+    #[test]
+    fn reports_node_tls_weak_crypto_and_path_traversal_while_allowing_sanitized_jsx_html() {
+        let sources = BTreeMap::from([(
+            "src/server.tsx".to_owned(),
+            r#"import crypto from "node:crypto";
+import fs from "node:fs";
+import https from "node:https";
+import path from "node:path";
+import DOMPurify from "dompurify";
+export function handle(req: any, rawHtml: string) {
+  const agent = new https.Agent({ rejectUnauthorized: false });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  const signature = crypto.createHash("md5").update(req.body).digest("hex");
+  const etag = crypto.createHash("md5").update("v1").digest("hex");
+  const content = fs.readFileSync(path.join("/srv/files", req.query.file), "utf8");
+  return (
+    <div>
+      <section dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(rawHtml) }} />
+      <section dangerouslySetInnerHTML={{ __html: rawHtml }} />
+    </div>
+  );
+}
+"#
+            .to_owned(),
+        )]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let mut selected = analyze(&context)
+            .into_iter()
+            .filter(|finding| {
+                matches!(
+                    finding.code.as_str(),
+                    "js-insecure-tls" | "js-weak-crypto" | "js-path-traversal" | "ts-inner-html"
+                )
+            })
+            .map(|finding| (finding.code, finding.line))
+            .collect::<Vec<_>>();
+        selected.sort_by_key(|(_, line)| *line);
+
+        assert_eq!(
+            selected,
+            vec![
+                ("js-insecure-tls".to_owned(), 7),
+                ("js-insecure-tls".to_owned(), 8),
+                ("js-weak-crypto".to_owned(), 9),
+                ("js-path-traversal".to_owned(), 11),
+                ("ts-inner-html".to_owned(), 15),
+            ]
         );
     }
 }

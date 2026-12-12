@@ -2,13 +2,13 @@
   "id": "flutter-unbounded-scrollable",
   "language": "dart",
   "group": "accessibility",
-  "listingTitle": "Review er unbounded scrollable",
-  "title": "Review er unbounded scrollable",
+  "listingTitle": "Constrain nested scrollables inside unbounded parents",
+  "title": "Constrain nested scrollables inside unbounded parents",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Give nested ListView/GridView widgets a bounded parent (such as Expanded) or explicit shrinkWrap with non-scrolling physics.",
   "version": 4,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,7 +19,6 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
     "dart-flutter-build"
   ],
   "implementation": "src/languages/dart/flutter_build.rs",
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

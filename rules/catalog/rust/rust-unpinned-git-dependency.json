@@ -19,7 +19,6 @@
     "declarations"
   ],
   "packs": [
-    "rust",
     "cargo"
   ],
   "implementation": "src/rules/cargo.rs",

@@ -1,0 +1,33 @@
+{
+  "id": "rust-insecure-tls",
+  "language": "rust",
+  "group": "security",
+  "listingTitle": "Keep TLS certificate and hostname verification enabled",
+  "title": "Keep TLS certificate and hostname verification enabled",
+  "mvvm": false,
+  "defaultSeverity": "error",
+  "legacyGroup": "security",
+  "why": "Calling `.danger_accept_invalid_certs(true)` or `.danger_accept_invalid_hostnames(true)` disables TLS peer verification and exposes client connections to active interception.",
+  "suggestion": "Keep TLS verification enabled and register private root certificates explicitly on the client builder.",
+  "version": 1,
+  "semanticMaturity": "token",
+  "securityKind": "vulnerability",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "rust"
+  ],
+  "implementation": "src/languages/rust/rules.rs",
+  "languages": [
+    "rust"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Matches literal `true` passed to `danger_accept_invalid_certs` or `danger_accept_invalid_hostnames` outside `#[cfg(test)]` scopes."
+  ]
+}

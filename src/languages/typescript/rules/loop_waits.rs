@@ -29,15 +29,17 @@ static ITEM_ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn sequential_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
+    if !syntax.contains("await") {
+        return BTreeSet::new();
+    }
     let mut lines = direct_promise_wait_lines(syntax);
     lines.extend(expression_arrow_await_lines(source, syntax));
-    if syntax.contains("await")
-        && (syntax.contains("Promise")
-            || syntax.contains("Array")
-            || syntax.contains("return")
-            || syntax.contains("break")
-            || syntax.contains("throw")
-            || syntax.contains("do") && syntax.contains("!=="))
+    if syntax.contains("Promise")
+        || syntax.contains("Array")
+        || syntax.contains("return")
+        || syntax.contains("break")
+        || syntax.contains("throw")
+        || syntax.contains("do") && syntax.contains("!==")
     {
         let functions = javascript_function_regions(syntax);
         lines.extend(wait_helpers::awaited_lines(source, syntax, &functions));
@@ -56,16 +58,123 @@ struct ArrowExpression {
     start: usize,
 }
 
+#[derive(Default)]
+struct ArrowScopes {
+    arrows: Vec<ArrowExpression>,
+    questions: Vec<(usize, usize)>,
+    depth: usize,
+    braces: usize,
+}
+
+impl ArrowScopes {
+    fn begin_arrow(&mut self, source: &str, syntax: &str, operator_end: usize) {
+        let start = syntax.len() - syntax[operator_end..].trim_start().len();
+        if syntax
+            .as_bytes()
+            .get(start)
+            .is_some_and(|byte| *byte != b'{')
+            && !has_unmasked_literal(&source[operator_end..start])
+        {
+            self.arrows.push(ArrowExpression {
+                depth: self.depth,
+                braces: self.braces,
+                start,
+            });
+        }
+    }
+
+    fn contains_await(&self, offset: usize) -> bool {
+        self.arrows
+            .last()
+            .is_some_and(|arrow| offset >= arrow.start && arrow.braces == self.braces)
+    }
+
+    fn end_line(&mut self, source: &str, syntax: &str, offset: usize) {
+        let depth = self.depth;
+        let question = self.questions.last().copied();
+        let can_end = |arrow: &ArrowExpression| {
+            arrow.depth == depth
+                && offset >= arrow.start
+                // An arrow's own conditional can continue on a line starting with `:`.
+                && question.is_none_or(|(level, question)| level != depth || question < arrow.start)
+        };
+        if self.arrows.last().is_some_and(can_end)
+            && !arrow_expression_continues(source, syntax, offset)
+        {
+            while self.arrows.last().is_some_and(can_end) {
+                self.arrows.pop();
+            }
+        }
+    }
+
+    fn end_expression(&mut self, byte: u8) {
+        while self
+            .arrows
+            .last()
+            .is_some_and(|arrow| arrow.depth >= self.depth)
+        {
+            self.arrows.pop();
+        }
+        while self
+            .questions
+            .last()
+            .is_some_and(|&(level, _)| level >= self.depth)
+        {
+            self.questions.pop();
+        }
+        if matches!(byte, b')' | b']' | b'}') {
+            self.depth = self.depth.saturating_sub(1);
+            self.braces = self.braces.saturating_sub(usize::from(byte == b'}'));
+        }
+    }
+
+    fn end_consequent(&mut self, syntax: &str, colon: usize) -> Option<usize> {
+        let &(level, question) = self.questions.last()?;
+        if level != self.depth {
+            return None;
+        }
+        if let Some(arrow) = annotated_arrow_operator(syntax, colon) {
+            return Some(arrow);
+        }
+        self.questions.pop();
+        // A question before the arrow body places the arrow in its consequent.
+        while self
+            .arrows
+            .last()
+            .is_some_and(|arrow| arrow.depth == self.depth && arrow.start > question)
+        {
+            self.arrows.pop();
+        }
+        None
+    }
+
+    fn advance(&mut self, source: &str, syntax: &str, offset: usize, byte: u8) -> Option<usize> {
+        match byte {
+            b'=' if syntax.as_bytes().get(offset + 1) == Some(&b'>') => {
+                self.begin_arrow(source, syntax, offset + 2);
+            }
+            b'(' | b'[' | b'{' => {
+                self.depth += 1;
+                self.braces += usize::from(byte == b'{');
+            }
+            b')' | b']' | b'}' | b',' | b';' => self.end_expression(byte),
+            b'?' if is_conditional_question(syntax, offset) => {
+                self.questions.push((self.depth, offset));
+            }
+            b':' => return self.end_consequent(syntax, offset),
+            _ => {}
+        }
+        None
+    }
+}
+
 fn expression_arrow_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
     let mut lines = BTreeSet::new();
-    if !syntax.contains("=>") || !syntax.contains("await") {
+    if !syntax.contains("=>") {
         return lines;
     }
     let bytes = syntax.as_bytes();
-    let mut arrows: Vec<ArrowExpression> = Vec::new();
-    let mut questions = Vec::<(usize, usize)>::new();
-    let mut depth = 0_usize;
-    let mut braces = 0_usize;
+    let mut scopes = ArrowScopes::default();
     let mut line = 0;
     let mut line_start = true;
     let mut cursor = 0;
@@ -73,22 +182,7 @@ fn expression_arrow_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
         let offset = cursor;
         cursor += 1;
         if byte == b'\n' {
-            if arrows
-                .last()
-                .is_some_and(|arrow| arrow.depth == depth && offset >= arrow.start)
-                && !arrow_expression_continues(source, syntax, offset)
-            {
-                while arrows.last().is_some_and(|arrow| {
-                    arrow.depth == depth
-                        && offset >= arrow.start
-                        // An arrow's own conditional can continue on a line starting with `:`.
-                        && questions.last().is_none_or(|&(level, question)| {
-                            level != depth || question < arrow.start
-                        })
-                }) {
-                    arrows.pop();
-                }
-            }
+            scopes.end_line(source, syntax, offset);
             line += 1;
             line_start = true;
             continue;
@@ -96,72 +190,17 @@ fn expression_arrow_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
         if byte.is_ascii_whitespace() {
             continue;
         }
-        if line_start
-            && byte == b'a'
-            && syntax[offset..].starts_with("await ")
-            && arrows
-                .last()
-                .is_some_and(|arrow| offset >= arrow.start && arrow.braces == braces)
-        {
+        if line_start && bytes[offset..].starts_with(b"await ") && scopes.contains_await(offset) {
             lines.insert(line);
         }
         line_start = false;
-        if byte == b'=' && bytes.get(offset + 1) == Some(&b'>') {
-            let tail = &syntax[offset + 2..];
-            let start = syntax.len() - tail.trim_start().len();
-            if bytes.get(start).is_some_and(|byte| *byte != b'{')
-                && !has_unmasked_literal(&source[offset + 2..start])
-            {
-                arrows.push(ArrowExpression {
-                    depth,
-                    braces,
-                    start,
-                });
-            }
-        }
-        match byte {
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                braces += usize::from(byte == b'{');
-            }
-            b')' | b']' | b'}' | b',' | b';' => {
-                while arrows.last().is_some_and(|arrow| arrow.depth >= depth) {
-                    arrows.pop();
-                }
-                while questions.last().is_some_and(|&(level, _)| level >= depth) {
-                    questions.pop();
-                }
-                if matches!(byte, b')' | b']' | b'}') {
-                    depth = depth.saturating_sub(1);
-                    braces = braces.saturating_sub(usize::from(byte == b'}'));
-                }
-            }
-            b'?' if is_conditional_question(syntax, offset) => questions.push((depth, offset)),
-            b':' => {
-                let Some(&(level, question)) = questions.last() else {
-                    continue;
-                };
-                if level != depth {
-                    continue;
-                }
-                if let Some(arrow) = annotated_arrow_operator(syntax, offset) {
-                    line += bytes[cursor..arrow]
-                        .iter()
-                        .filter(|&&byte| byte == b'\n')
-                        .count();
-                    cursor = arrow;
-                    continue;
-                }
-                questions.pop();
-                // A question before the arrow body places the arrow in its consequent.
-                while arrows
-                    .last()
-                    .is_some_and(|arrow| arrow.depth == depth && arrow.start > question)
-                {
-                    arrows.pop();
-                }
-            }
-            _ => {}
+        if let Some(arrow) = scopes.advance(source, syntax, offset, byte) {
+            // Return types are opaque to the scope machine but still occupy source lines.
+            line += bytes[cursor..arrow]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count();
+            cursor = arrow;
         }
     }
     lines
@@ -408,6 +447,7 @@ mod tests {
             "ready ? available ? async () =>\nawait prepare(item)\n: async () =>\nawait recover(item)\n:\nawait persist(item)",
             "ready ? async () => available ? async () =>\nawait prepare(item)\n:\nawait recover(item)\n:\nawait persist(item)",
             "ready ? async (value?: Item): Promise<Result<Item, number>> => available ?\nawait prepare(value)\n:\nawait recover(value)\n:\nawait persist(item)",
+            "ready ? async (value?: Item):\nPromise<\nResult<Item, number>\n> => available ?\nawait prepare(value)\n:\nawait recover(value)\n:\nawait persist(item)",
             "ready ? async (value: { path: string }) =>\nawait prepare({ path: value.path }) :\nawait persist(item)",
             "ready ? async () => item?.options?.mode ?? (\nawait prepare(item)\n) :\nawait persist(item)",
             "ready ? async () => decimal?.5 :\nawait prepare(item)\n:\nawait persist(item)",

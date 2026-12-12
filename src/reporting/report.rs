@@ -2,7 +2,6 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Write as _};
-use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
 use std::process::Command;
 
@@ -13,6 +12,7 @@ use crate::finding_controls;
 use crate::findings::{Finding, Severity, rule_suggestion, rule_why};
 use crate::options::{PreviewOptions, ReportFormat};
 use crate::rule_catalog;
+use crate::write_target::WriteTarget;
 
 pub struct FindingReport<'a> {
     pub command: &'static str,
@@ -47,12 +47,15 @@ pub(crate) fn write_report(
     render: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
 ) -> Result<(), String> {
     if let Some(path) = &options.output {
-        let write = || -> io::Result<()> {
-            let mut writer = BufWriter::new(File::create(path)?);
-            render(&mut writer)?;
-            writer.flush()
-        };
-        write().map_err(|error| format!("failed to write report {}: {error}", path.display()))
+        WriteTarget::new(path, None)
+            .and_then(|target| {
+                target.publish(|file| {
+                    let mut writer = BufWriter::new(file);
+                    render(&mut writer)?;
+                    writer.flush()
+                })
+            })
+            .map_err(|error| format!("failed to write report {}: {error}", path.display()))
     } else {
         let mut writer = io::stdout().lock();
         render(&mut writer)
@@ -870,6 +873,9 @@ pub(crate) fn manifest(report: &FindingReport<'_>) -> Value {
     object.insert("root".to_owned(), json!(report.prepared.root));
     if let Some(revision) = git_revision(&report.prepared.root) {
         object.insert("gitRevision".to_owned(), json!(revision));
+    }
+    if let Some(base) = &report.prepared.changed_base_revision {
+        object.insert("changedBase".to_owned(), json!(base));
     }
     object.insert("sourceHash".to_owned(), json!(source_hash(report.prepared)));
     object.insert(

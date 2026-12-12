@@ -2,13 +2,13 @@
   "id": "flutter-stream-created-in-build",
   "language": "dart",
   "group": "correctness",
-  "listingTitle": "Review er stream created in build",
-  "title": "Review er stream created in build",
+  "listingTitle": "Create Streams outside widget build",
+  "title": "Create Streams outside widget build",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Retain the Stream in State or a view model instead of creating a new Stream subscription source on every build().",
   "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,7 +19,6 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
     "dart-flutter-build"
   ],
   "implementation": "src/languages/dart/flutter_build.rs",
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

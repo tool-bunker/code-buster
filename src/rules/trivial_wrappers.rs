@@ -246,20 +246,27 @@ fn is_python_protocol_adapter(function: &FunctionSource, language: &str) -> bool
     language == "python" && function.name.starts_with("__") && function.name.ends_with("__")
 }
 pub(crate) fn source_language(path: &str) -> Option<&'static str> {
-    let lower = path.to_ascii_lowercase();
-    let extension = lower.rsplit_once('.')?.1;
-    match extension {
-        "dart" => Some("dart"),
-        "py" => Some("python"),
-        "java" => Some("java"),
-        "cs" => Some("csharp"),
-        "go" => Some("go"),
-        "rs" => Some("rust"),
-        "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
-        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
-        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" => Some("cpp"),
-        _ => None,
-    }
+    const SOURCE_EXTENSIONS: &[(&str, &[&str])] = &[
+        ("dart", &["dart"]),
+        ("python", &["py"]),
+        ("java", &["java"]),
+        ("csharp", &["cs"]),
+        ("go", &["go"]),
+        ("rust", &["rs"]),
+        ("typescript", &["ts", "tsx", "mts", "cts"]),
+        ("javascript", &["js", "jsx", "mjs", "cjs"]),
+        ("cpp", &["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"]),
+        ("nim", &["nim", "nims"]),
+    ];
+    let (_, extension) = path.rsplit_once('.')?;
+    SOURCE_EXTENSIONS
+        .iter()
+        .find_map(|&(language, extensions)| {
+            extensions
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+                .then_some(language)
+        })
 }
 
 fn is_private(function: &FunctionSource, language: &str) -> bool {

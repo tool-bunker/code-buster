@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "nim-style",
-  "why": "This construct weakens C++ type, lifetime, or interface safety.",
-  "suggestion": "Use the safer typed C++ alternative described by the rule.",
-  "version": 1,
+  "why": "Unbounded string and buffer operations can write past the destination or omit a required terminator.",
+  "suggestion": "Use a bounded operation with the actual destination capacity, check for truncation, and preserve required termination. In C++ or Objective-C, prefer an owning string type when it fits the interface.",
+  "version": 2,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -23,9 +23,12 @@
   ],
   "implementation": "src/languages/cpp/rules.rs",
   "languages": [
-    "cpp"
+    "cpp",
+    "objective-c"
   ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

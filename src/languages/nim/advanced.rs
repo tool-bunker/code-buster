@@ -935,7 +935,10 @@ fn analyze_declaration_simplifications(
             Severity::Info
         );
     }
-    if line.starts_with("return ") && !line.starts_with("return if ") {
+    if line.starts_with("return ")
+        && !line.starts_with("return if ")
+        && is_trailing_proc_return(context)
+    {
         add_simple_finding!(
             findings,
             context,
@@ -945,6 +948,31 @@ fn analyze_declaration_simplifications(
             Severity::Info
         );
     }
+}
+
+fn is_trailing_proc_return(context: &LineContext<'_>) -> bool {
+    if context.indent == 0 {
+        return false;
+    }
+    let next_code_indent = context.lines[context.index + 1..]
+        .iter()
+        .map(|raw| (raw, without_comment(raw).trim()))
+        .find(|(_, trimmed)| !trimmed.is_empty())
+        .map(|(raw, _)| leading_indent(raw));
+    if next_code_indent.is_some_and(|next_indent| next_indent > 0) {
+        return false;
+    }
+    let enclosing_proc_indent = context.lines[..context.index]
+        .iter()
+        .rev()
+        .find_map(|raw| {
+            let trimmed = without_comment(raw).trim();
+            (trimmed.starts_with("proc ")
+                || trimmed.starts_with("func ")
+                || trimmed.starts_with("method "))
+            .then(|| leading_indent(raw))
+        });
+    enclosing_proc_indent.is_some_and(|proc_indent| context.indent == proc_indent + 2)
 }
 
 fn analyze_type_usage(context: &LineContext<'_>, findings: &mut Vec<Finding>) {

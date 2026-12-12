@@ -278,4 +278,28 @@ proc updateWorld() =
         }
     }
 
+    #[test]
+    fn avoids_false_positives_on_early_returns_runtime_lets_and_mutated_vars() {
+        let findings = analyze(&BTreeMap::from([(
+            "tests/test_precision.nim".to_owned(),
+            r#"proc compute(flag: bool): int =
+  var items: seq[int] = @[]
+  items.add(1)
+  var counter = 0
+  inc counter
+  let computed = 1 + counter
+  if flag:
+    return 0
+  result = items.len + computed"#
+                .to_owned(),
+        )]));
+        let codes = findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<BTreeSet<_>>();
+        assert!(!codes.contains("nim-prefer-let"), "{codes:?}");
+        assert!(!codes.contains("nim-could-be-const"), "{codes:?}");
+        assert!(!codes.contains("nim-return-instead-of-result"), "{codes:?}");
+    }
+
 }

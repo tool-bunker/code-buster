@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A function exceeds configured complexity thresholds.",
   "suggestion": "Split or simplify the function, or document a local suppression when one cohesive parser or traversal must retain shared state.",
-  "version": 15,
+  "version": 16,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -38,7 +38,8 @@
     "Single-arm local macro_rules wrappers can exclude one token-tree capture forwarded exactly once directly to a proven unspanned quote macro. Bounded identifier/token-tree matchers and terminal identifier-list repetitions are supported; other arguments remain measured. Explicit sibling imports and aliases require conventional, unambiguous module declarations and an explicit provider re-export.",
     "Custom wrappers with runtime reuse of the quoted capture, branching setup, nested macro invocations, multiple arms, unsupported fragments, spanned forwarding or more than 32 token-tree nesting levels remain measured. Wildcards, path-mapped modules, transitive re-exports, qualified custom-wrapper calls and unresolved macro names are not expanded; full Rust name resolution is not performed.",
     "Rust match contributes one nested cognitive control and arms minus one cyclomatic alternatives; guards and executable arm bodies remain measured, without treating pattern, struct or arm braces as extra control nesting.",
-    "Rust functions consisting solely of one unguarded match that maps simple patterns to literals, conventionally uppercase constant paths or borrowed literal arrays do not receive refactoring advice; their cyclomatic and cognitive metrics are unchanged. Guards, calls, nested matches, executable blocks and surrounding statements remain advisory candidates. Unsupported literal and pattern syntax is retained conservatively.",
-    "Rust nesting follows recognized control, closure and async bodies rather than arbitrary braces. Callable boundaries and pending control headers are lexical; unsupported inline declarations, complex nested header expressions and unresolved macro syntax can remain approximate."
+    "Rust functions consisting solely of one unguarded match that maps simple patterns to literals, conventionally uppercase constant paths, borrowed literal arrays or flat tuples of those values can be excluded from refactoring advice. Unchanged simple scrutinee identifiers are also accepted as values. An arm may wrap one such expression in braces. Metrics are unchanged by this exclusion. Guards, calls, nested matches and surrounding statements remain advisory candidates. Unsupported literal and pattern syntax is retained conservatively.",
+    "Rust nesting follows recognized control, closure and async bodies rather than arbitrary braces. Callable boundaries and pending control headers are lexical; unsupported inline declarations, complex nested header expressions and unresolved macro syntax can remain approximate.",
+    "Higher-ranked Rust lifetime binders (`for<'a>`) are not counted as runtime loops."
   ]
 }

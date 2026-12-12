@@ -12,12 +12,24 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["performance"],
-  "requirements": ["sourceText"],
-  "packs": ["css", "ui", "svelte"],
+  "taxonomy": [
+    "performance"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "css",
+    "svelte"
+  ],
   "implementation": "src/languages/css/rules.rs",
-  "languages": ["css", "html"],
-  "frameworks": ["svelte"],
+  "languages": [
+    "css",
+    "html"
+  ],
+  "frameworks": [
+    "svelte"
+  ],
   "languageVersions": [],
   "limitations": [
     "The rule reports explicit hard layout properties in transition declarations and keyframes in plain CSS and CSS in Svelte style blocks; custom properties and runtime-generated CSS are not resolved.",

@@ -1,6 +1,6 @@
 {
   "id": "js-locale-format-in-loop",
-  "language": "typescript",
+  "language": "javascript",
   "group": "performance",
   "listingTitle": "Reuse locale formatters in JavaScript loops",
   "title": "Reuse locale formatters in JavaScript loops",
@@ -12,11 +12,20 @@
   "version": 3,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["performance"],
-  "requirements": ["sourceText"],
-  "packs": ["typescript"],
+  "taxonomy": [
+    "performance"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "typescript"
+  ],
   "implementation": "src/languages/typescript/rules.rs",
-  "languages": ["javascript", "typescript"],
+  "languages": [
+    "javascript",
+    "typescript"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

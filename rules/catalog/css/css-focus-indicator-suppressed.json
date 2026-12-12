@@ -12,12 +12,24 @@
   "version": 3,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["accessibility"],
-  "requirements": ["sourceText"],
-  "packs": ["css", "ui", "svelte"],
+  "taxonomy": [
+    "accessibility"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "css",
+    "svelte"
+  ],
   "implementation": "src/languages/css/rules.rs",
-  "languages": ["css", "html"],
-  "frameworks": ["svelte"],
+  "languages": [
+    "css",
+    "html"
+  ],
+  "frameworks": [
+    "svelte"
+  ],
   "languageVersions": [],
   "limitations": [
     "Focus selectors are normalized within one CSS or Svelte style block so a matching rule can provide an outline, shadow, border, or background; imported and runtime-generated styles are not resolved.",

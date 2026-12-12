@@ -1,0 +1,34 @@
+{
+  "id": "js-weak-crypto",
+  "language": "javascript",
+  "group": "security",
+  "listingTitle": "Avoid MD5 and SHA-1 in Node crypto.createHash",
+  "title": "Avoid MD5 and SHA-1 in Node crypto.createHash",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "MD5 and SHA-1 are vulnerable to practical collision attacks and are unsuitable for signatures, integrity verification, token digests, or password storage.",
+  "suggestion": "Use `crypto.createHash('sha256')` (or SHA-512) for digests and `crypto.scrypt` / Argon2 for password hashing.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "typescript"
+  ],
+  "implementation": "src/languages/typescript/rules.rs",
+  "languages": [
+    "javascript",
+    "typescript"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Matches literal MD5 and SHA-1 `createHash` calls while excluding obvious ETag, cache-key, and checksum identifiers on the same line."
+  ]
+}

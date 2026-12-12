@@ -8,16 +8,30 @@ use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
-    let sources = sources_compiled_as_cpp(context.sources());
-    if sources.is_empty() {
-        return Vec::new();
+    let cpp_sources = sources_compiled_as_cpp(context.sources());
+    let mut findings = Vec::new();
+    if !cpp_sources.is_empty() {
+        findings.extend(source_pattern_findings(&cpp_sources));
+        findings.extend(macro_constants(&cpp_sources));
+        findings.extend(endl_in_loops(&cpp_sources));
+        findings.extend(raw_owning_new(&cpp_sources));
+        findings.extend(virtual_without_destructor(&cpp_sources));
     }
-    let mut findings = source_pattern_findings(&sources);
-    findings.extend(macro_constants(&sources));
-    findings.extend(endl_in_loops(&sources));
-    findings.extend(raw_owning_new(&sources));
-    findings.extend(virtual_without_destructor(&sources));
+    let c_family_sources = sources_compiled_as_c_family(context.sources());
+    if !c_family_sources.is_empty() {
+        findings.extend(c_family_security_findings(&c_family_sources, &cpp_sources));
+    }
     findings
+}
+
+fn sources_compiled_as_c_family(sources: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+    sources
+        .iter()
+        .filter(|(path, _)| {
+            has_explicit_cpp_extension(path) || has_extension(path, &[".c", ".h", ".m"])
+        })
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect()
 }
 
 fn sources_compiled_as_cpp(sources: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
@@ -1163,6 +1177,112 @@ fn finding(code: &str, path: &str, line: usize, message: &str) -> Finding {
     }
 }
 
+fn c_family_security_findings(
+    sources: &BTreeMap<&str, &str>,
+    cpp_sources: &BTreeMap<&str, &str>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (path, source) in sources {
+        let code = mask_cpp_source_non_code(source);
+        let check_unsafe_c_strings = !cpp_sources.contains_key(path);
+        for (index, (code_line, raw_line)) in code.split('\n').zip(source.split('\n')).enumerate() {
+            inspect_c_family_security_line(
+                path,
+                index + 1,
+                code_line,
+                raw_line,
+                check_unsafe_c_strings,
+                &mut findings,
+            );
+        }
+    }
+    findings
+}
+
+fn inspect_c_family_security_line(
+    path: &str,
+    line_number: usize,
+    code_line: &str,
+    raw_line: &str,
+    check_unsafe_c_strings: bool,
+    findings: &mut Vec<Finding>,
+) {
+    if check_unsafe_c_strings && has_unsafe_c_string_call(code_line) {
+        findings.push(finding(
+            "cpp-unsafe-c-string",
+            path,
+            line_number,
+            "unsafe C string/buffer API used",
+        ));
+    }
+    if has_non_literal_format_string(code_line) {
+        findings.push(finding(
+            "c-format-string-nonliteral",
+            path,
+            line_number,
+            "non-literal format string passed to printf/syslog family function",
+        ));
+    }
+    if C_COMMAND_EXECUTION.is_match(code_line) && !C_LITERAL_COMMAND.is_match(raw_line) {
+        findings.push(finding(
+            "cpp-command-execution",
+            path,
+            line_number,
+            "dynamic shell command passed to system/popen",
+        ));
+    }
+    if !code_line.trim_start().starts_with("//")
+        && let Some(captures) = CPP_SECRET_ASSIGNMENT.captures(raw_line)
+        && is_cpp_secret_value(&captures[1], &captures[2])
+    {
+        findings.push(finding(
+            "cpp-hardcoded-secret",
+            path,
+            line_number,
+            "credential-like literal assigned in C/C++ source",
+        ));
+    }
+}
+
+fn has_non_literal_format_string(code_line: &str) -> bool {
+    if let Some(captures) = DIRECT_FORMAT_CALL.captures(code_line) {
+        let arg = captures[1].trim();
+        return !arg.is_empty() && C_NONLITERAL_FORMAT_ARG.is_match(arg);
+    }
+    if let Some(captures) = TARGETED_FORMAT_CALL.captures(code_line) {
+        let arg = captures[1].trim();
+        return !arg.is_empty() && C_NONLITERAL_FORMAT_ARG.is_match(arg);
+    }
+    if let Some(captures) = BOUNDED_FORMAT_CALL.captures(code_line) {
+        let arg = captures[1].trim();
+        return !arg.is_empty() && C_NONLITERAL_FORMAT_ARG.is_match(arg);
+    }
+    false
+}
+
+fn is_cpp_secret_value(identifier: &str, literal: &str) -> bool {
+    const NON_SECRET_ID_PARTS: &[&str] = &["label", "header", "env", "path", "name"];
+    const PLACEHOLDER_PARTS: &[&str] = &["example", "placeholder", "changeme", "test"];
+    let lower_id = identifier.to_ascii_lowercase();
+    let lower_val = literal.to_ascii_lowercase();
+    if literal.len() < 12 || literal.contains([' ', '/']) {
+        return false;
+    }
+    if NON_SECRET_ID_PARTS
+        .iter()
+        .any(|part| lower_id.contains(part))
+        || PLACEHOLDER_PARTS
+            .iter()
+            .any(|part| lower_val.contains(part))
+    {
+        return false;
+    }
+    let has_symbol_or_digit = literal
+        .bytes()
+        .any(|b| b.is_ascii_digit() || matches!(b, b'-' | b'_'));
+    has_symbol_or_digit && literal.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
 static CPP_LOOP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:(?:for|while)\s*\([^{}]*\)|do)\s*\{").unwrap());
 static CPP_ENDL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bstd\s*::\s*endl\b").unwrap());
@@ -1233,6 +1353,31 @@ static CLASS_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:class|struct)\s+(.+?)(?:\s*:\s*|\s*\{)").unwrap());
 static ACCESS_SPECIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:public|protected|private|virtual)\b").unwrap());
+static DIRECT_FORMAT_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^.\w>])(?:std\s*::\s*)?printf\s*\(\s*([^,);]+)\s*\)").unwrap()
+});
+static TARGETED_FORMAT_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^.\w>])(?:std\s*::\s*)?(?:fprintf|syslog)\s*\(\s*[^,]+,\s*([^,);]+)\s*\)")
+        .unwrap()
+});
+static BOUNDED_FORMAT_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^.\w>])(?:std\s*::\s*)?snprintf\s*\(\s*[^,]+,\s*[^,]+,\s*([^,);]+)\s*\)")
+        .unwrap()
+});
+static C_NONLITERAL_FORMAT_ARG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z_][A-Za-z0-9_]*(?:(?:\.|->)[A-Za-z_]\w*)*$").unwrap());
+static C_COMMAND_EXECUTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^.\w>])(?:std\s*::\s*)?(?:system|popen|_popen)\s*\(\s*[^)\s]").unwrap()
+});
+static C_LITERAL_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(?:system|popen|_popen)\s*\(\s*"[^"]*"\s*(?:,\s*"[^"]*"\s*)?\)"#).unwrap()
+});
+static CPP_SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([A-Za-z_]\w*(?:secret|api_?key|auth_?token|access_?token|private_?key|password|passwd)\w*)\s*(?:\[\s*\])?\s*=\s*"([^"\\\r\n]{12,})""#,
+    )
+    .unwrap()
+});
 
 #[cfg(test)]
 mod tests {
@@ -1685,6 +1830,37 @@ gets(buffer);\n"
                 .map(|finding| finding.line)
                 .collect::<Vec<_>>(),
             vec![4]
+        );
+    }
+
+    #[test]
+    fn reports_c_and_cpp_format_strings_command_execution_and_secrets_while_preserving_c_dialect_boundaries()
+     {
+        let sources = BTreeMap::from([(
+            "legacy.c".to_owned(),
+            "void run(char* dst, const char* input) {\n\
+                   strcpy(dst, input);\n\
+                   printf(input);\n\
+                   printf(\"%s\", input);\n\
+                   system(input);\n\
+                   system(\"ls -la\");\n\
+                   const char* api_secret = \"sk_live_9876543210abcdef\";\n\
+                 }\n"
+            .to_owned(),
+        )]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let findings = analyze(&context)
+            .into_iter()
+            .map(|finding| (finding.code, finding.line))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            findings,
+            vec![
+                ("cpp-unsafe-c-string".to_owned(), 2),
+                ("c-format-string-nonliteral".to_owned(), 3),
+                ("cpp-command-execution".to_owned(), 5),
+                ("cpp-hardcoded-secret".to_owned(), 7),
+            ]
         );
     }
 }

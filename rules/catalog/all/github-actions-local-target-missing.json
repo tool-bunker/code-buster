@@ -1,0 +1,27 @@
+{
+  "id": "github-actions-local-target-missing",
+  "language": "all",
+  "group": "correctness",
+  "listingTitle": "Resolve local reusable workflows",
+  "title": "Resolve local reusable workflows",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "GitHub resolves a local reusable workflow from the same commit as its caller. The calling job cannot run if that file is missing.",
+  "suggestion": "Restore the reusable workflow or update the job's uses reference to its current path.",
+  "version": 1,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": ["correctness", "configuration"],
+  "requirements": ["githubActionsWorkflow", "fileSystem"],
+  "packs": ["github-actions"],
+  "implementation": "src/rules/github_actions/local_targets.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks literal job-level ./ and $/ references to same-repository reusable workflows in .github/workflows. Step-level actions and external refs are excluded.",
+    "Checks file existence, not the called workflow's triggers, inputs, or validity.",
+    "Changed-scope review also reports callers of workflows removed since the review base, even when the caller line is unchanged."
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "react-missing-key-in-list",
+  "language": "typescript",
+  "group": "correctness",
+  "listingTitle": "Provide stable keys for mapped React elements",
+  "title": "Provide stable keys for mapped React elements",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "core",
+  "why": "Omitting a stable key prop on mapped JSX elements forces positional reconciliation, which can corrupt child state and degrade list updates.",
+  "suggestion": "Pass a unique, stable `key` prop derived from each item identity on the outermost JSX element returned by `.map(...)`.",
+  "version": 1,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "correctness",
+    "performance"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "react"
+  ],
+  "implementation": "src/rules/frameworks/react.rs",
+  "languages": [
+    "javascript",
+    "typescript"
+  ],
+  "frameworks": [
+    "react"
+  ],
+  "languageVersions": [],
+  "limitations": [
+    "Inspects direct JSX elements returned from `.map(...)` callbacks in `.jsx` and `.tsx` files and exempts spread props."
+  ]
+}

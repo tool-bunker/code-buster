@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
-    "dart-flutter-build"
+    "ui"
   ],
   "implementation": "src/rules/ui_consistency.rs",
   "languages": [

@@ -1,0 +1,26 @@
+{
+  "id": "invalid-agent-skill-metadata",
+  "language": "all",
+  "group": "correctness",
+  "listingTitle": "Validate Agent Skills metadata",
+  "title": "Validate Agent Skills metadata",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "Agent hosts use a skill's frontmatter to discover it and decide when to load it. Invalid required fields can make the skill unavailable.",
+  "suggestion": "Add valid YAML frontmatter with a name matching the skill directory and a nonempty description.",
+  "version": 1,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": ["correctness", "configuration"],
+  "requirements": ["fileSystem"],
+  "packs": ["repository-policy"],
+  "implementation": "src/rules/repository_policy/agent_skills.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks individual SKILL.md files in root skills/, .agents/skills/, .claude/skills/, .codex/skills/, .cursor/skills/, and .github/skills/ directories.",
+    "Checks required name and description fields, not host-specific extensions or Markdown instructions. Excessively nested YAML and alias expansion are rejected."
+  ]
+}

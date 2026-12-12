@@ -695,6 +695,65 @@ fn summary_reports_complete_javascript_and_typescript_rule_family() {
 }
 
 #[test]
+fn jsx_inner_html_has_one_owner_with_or_without_the_react_profile() {
+    let root = TempDirectory::new("cb-jsx-inner-html");
+    root.write(
+        "code-buster.toml",
+        b"languages = [\"typescript\"]\n[files]\nentry_points = [\"src/view.tsx\"]\n",
+    );
+    root.write(
+        "src/view.tsx",
+        br#"import Clean from 'dompurify';
+export const safe = <section dangerouslySetInnerHTML={{ __html: Clean.sanitize(input) }} />;
+export const raw = <section
+  dangerouslySetInnerHTML={{ __html: Clean.sanitize(input) + input }}
+/>;
+import { useEffect } from 'react';
+export function View() {
+  useEffect(async () => loadPreview(), []);
+  return raw;
+}
+"#,
+    );
+
+    let scan = |arguments: &[&str], expect_react_finding: bool| {
+        let output = run_summary(&root.path, arguments);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let all_findings = report["findings"].as_array().unwrap();
+        assert_eq!(
+            all_findings
+                .iter()
+                .any(|finding| finding["code"] == "react-async-useeffect"),
+            expect_react_finding,
+        );
+        let findings = all_findings
+            .iter()
+            .filter(|finding| finding["code"].as_str().unwrap().ends_with("inner-html"))
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0]["code"], "ts-inner-html");
+        assert_eq!(findings[0]["path"], "src/view.tsx");
+        assert_eq!(findings[0]["line"], 4);
+        assert_eq!(findings[0]["end_line"], 4);
+    };
+
+    scan(
+        &[
+            "--format",
+            "json",
+            "--only",
+            "ts-inner-html",
+            "--all-findings",
+        ],
+        false,
+    );
+    root.write("package.json", br#"{"dependencies":{"react":"^19.0.0"}}"#);
+    scan(&["--format", "json", "--all-findings"], true);
+}
+
+#[test]
 fn summary_reports_complete_lua_rule_family() {
     let root = TempDirectory::new("cbr-lua");
     root.write(
@@ -1387,6 +1446,193 @@ final validationEmail = RegExp('.*(a+)+|');
 }
 
 #[test]
+fn regex_constructor_validation_distinguishes_literals_from_source_text() {
+    let root = TempDirectory::new("cbr-regex-constructor-scope");
+    for (path, source) in [
+        (
+            "patterns.ts",
+            r#"const example = "new RegExp('(')";
+const multiline = `
+new RegExp('(')
+`;
+const member = custom.RegExp('(');
+const helper = makeRegExp('(');
+const otherLanguage = re.compile('(');
+const literalParen = new RegExp("\\(");
+const unicodeEscape = new RegExp("\u005c(");
+const invalid = /* é */ new RegExp("\\\\(");
+"#,
+        ),
+        (
+            "patterns.py",
+            r#"import re
+sample = """
+re.compile('[')
+/*
+"""
+valid_class = re.compile(r"[^])]")
+valid_comment = re.compile(r"(?x)word # (")
+# re.compile('[')
+invalid = re.compile(r"[abc")
+"#,
+        ),
+        (
+            "Patterns.java",
+            r#"import java.util.regex.Pattern;
+class Patterns {
+    String example = """
+        Pattern.compile("(")
+        """;
+    Pattern quoted = Pattern.compile("\\Q(\\E");
+    Pattern invalid = java.util.regex.Pattern.compile("(abc");
+}
+"#,
+        ),
+        (
+            "patterns.go",
+            r#"package patterns
+import "regexp"
+const example = `
+regexp.Compile("[")
+/*
+`
+var valid = regexp.MustCompile(`[[:alpha:](]`)
+var invalid = regexp.MustCompile(`(abc`)
+"#,
+        ),
+        (
+            "patterns.rs",
+            r##"use regex::Regex;
+const SAMPLE: &str = r#"
+Regex::new("[")
+"#;
+fn patterns() {
+    let valid = Regex::new("\\(");
+    let invalid = regex::Regex::new(r"(abc");
+}
+"##,
+        ),
+    ] {
+        root.write(path, source.as_bytes());
+    }
+
+    let output = run_summary(
+        &root.path,
+        &[
+            "--format",
+            "json",
+            "--only",
+            "regex-invalid",
+            "--no-cache",
+            "--advisory",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut locations = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["path"].as_str().unwrap(),
+                finding["line"].as_u64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    locations.sort_unstable();
+    assert_eq!(
+        locations,
+        [
+            ("Patterns.java", 7),
+            ("patterns.go", 8),
+            ("patterns.py", 9),
+            ("patterns.rs", 7),
+            ("patterns.ts", 10),
+        ]
+    );
+}
+
+#[test]
+fn inline_sql_checks_runtime_construction_in_typescript_module_variants() {
+    let root = TempDirectory::new("cbr-inline-sql-module-variants");
+    for (path, source) in [
+        (
+            "queries.mts",
+            r#"// db.query("SELECT name FROM users WHERE id = " + userId);
+const example = 'db.query("SELECT name FROM users WHERE id = " + userId)';
+const literalSql = "SELECT name FROM users WHERE id = ${userId}";
+const escapedSql = `SELECT name FROM users WHERE id = \${userId}`;
+const staticSql = 'SELECT name FROM users WHERE id = ?'; const label = "row " + userId;
+document.querySelector("SELECT name FROM users WHERE id = " + userId);
+db.query("SELECT name FROM users WHERE id = ?", [userId]);
+db.query(sql`SELECT name FROM users WHERE id = ${userId}`);
+db.query(`SELECT name FROM users WHERE id = ${userId}`);
+const sqlQuery = "SELECT name FROM users WHERE id = " + userId;
+"#,
+        ),
+        (
+            "queries.cts",
+            r#"/* multiline example:
+db.exec(`DELETE FROM sessions WHERE key = ${sessionKey}`);
+*/
+const buildExample = `
+  const query = "DELETE FROM sessions WHERE key = " + sessionKey;
+`;
+db.exec(
+  "DELETE FROM sessions WHERE key = " + sessionKey,
+);
+const query = prefix + "DELETE FROM sessions WHERE expired = true";
+"#,
+        ),
+        (
+            "queries.rs",
+            r#"fn lookup() {
+    let query = "SELECT name FROM users WHERE id = '${database_variable}'";
+    let query = r"SELECT name FROM users WHERE id = '${database_variable}'";
+}
+"#,
+        ),
+    ] {
+        root.write(path, source.as_bytes());
+    }
+
+    let output = run_summary(
+        &root.path,
+        &[
+            "--format",
+            "json",
+            "--only",
+            "sql-inline-string-concat",
+            "--no-cache",
+            "--advisory",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let locations = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["path"].as_str().unwrap(),
+                finding["line"].as_u64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        locations,
+        [
+            ("queries.cts", 8),
+            ("queries.cts", 10),
+            ("queries.mts", 9),
+            ("queries.mts", 10),
+        ]
+    );
+}
+
+#[test]
 fn summary_reports_complete_mojo_rule_family() {
     let root = TempDirectory::new("cbr-mojo-rules");
     root.write("code-buster.toml", b"languages = [\"mojo\"]\n");
@@ -1489,6 +1735,106 @@ fn summary_reports_complete_svelte_rule_family() {
             "svelte-module-browser-global",
         ])
     );
+}
+
+#[test]
+fn interval_cleanup_is_bound_to_the_framework_effect_and_timer_handle() {
+    let root = TempDirectory::new("cb-interval-cleanup");
+    root.write(
+        "package.json",
+        br#"{"dependencies":{"react":"^19.0.0","svelte":"^5.0.0"}}"#,
+    );
+    root.write(
+        "src/Effects.tsx",
+        br#"import React, { useEffect as effect } from 'react';
+effect(() => {
+    const timer = window.setInterval(tick, 1000);
+    return () => clearInterval(previous);
+}, []);
+React.useEffect(() => {
+    const timer = window.setInterval(
+        tick,
+        1000,
+    );
+    return () => { window.clearInterval(timer); };
+}, []);
+effect(() => {
+    const timer = window.setInterval(tick, 1000);
+    return () => cleanupWithHelper(timer);
+}, []);
+React.useEffect(() => {
+    window.setInterval(tick, 1000);
+}, []);
+effect(() => {
+    const example = "window.setInterval(tick, 1000)";
+    return () => record(example);
+}, []);
+"#,
+    );
+    root.write(
+        "src/Shadowed.tsx",
+        br#"import { useEffect as effect } from 'react';
+function local(effect: EffectRunner) {
+    effect(() => { window.setInterval(tick, 1000); });
+}
+"#,
+    );
+    root.write(
+        "src/CustomTimers.tsx",
+        br#"import * as R from 'react';
+function local(window: FakeTimers) {
+    R.useEffect(() => { window.setInterval(tick, 1000); });
+}
+"#,
+    );
+    root.write(
+        "src/Counters.svelte",
+        br#"<script>
+import { onMount as mount } from 'svelte';
+mount(() => {
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(other);
+});
+$effect(() => {
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+});
+</script>
+<div>Counter</div>
+"#,
+    );
+
+    let scan = |rule: &str, advisory: bool| {
+        let mut args = vec!["--only", rule, "--format", "json", "--no-cache"];
+        if advisory {
+            args.push("--advisory");
+        }
+        let output = run_summary(&root.path, &args);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let react = scan("react-interval-without-cleanup", true);
+    assert_eq!(react["actionableFindingCount"], 0);
+    let react_lines = react["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            assert_eq!(finding["path"], "src/Effects.tsx");
+            assert_eq!(finding["mode"], "count");
+            finding["line"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(react_lines, [3, 18]);
+    assert_eq!(
+        scan("react-interval-without-cleanup", false)["detailedFindingCount"],
+        0
+    );
+    let svelte = scan("svelte-interval-without-cleanup", false);
+    let findings = svelte["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["path"], "src/Counters.svelte");
+    assert_eq!(findings[0]["line"], 4);
 }
 
 #[test]

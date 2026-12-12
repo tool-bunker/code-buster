@@ -12,12 +12,23 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["correctness", "accessibility"],
-  "requirements": ["sourceText"],
-  "packs": ["html", "ui", "svelte"],
+  "taxonomy": [
+    "correctness",
+    "accessibility"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "html"
+  ],
   "implementation": "src/languages/html/rules.rs",
-  "languages": ["html"],
-  "frameworks": ["svelte"],
+  "languages": [
+    "html"
+  ],
+  "frameworks": [
+    "svelte"
+  ],
   "languageVersions": [],
   "limitations": [
     "The rule checks native video start tags in HTML, HTM, and Svelte files; videos created by scripts and uppercase Svelte components are not treated as native elements.",

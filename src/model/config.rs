@@ -401,6 +401,7 @@ impl Config {
 
     fn from_document(root: PathBuf, values: &Table) -> Result<Self, String> {
         let sections = ConfigSections::read(values)?;
+        super::github_actions_config::must_pass(values)?;
         let quality_profile =
             string(sections.quality, "profile")?.unwrap_or_else(|| "standard".to_owned());
         let strict = quality_profile == "strict";
@@ -832,6 +833,7 @@ const CONFIG_SCHEMA: &[(&str, &[&str])] = &[
         ],
     ),
     ("review", &["changed_base", "fail_on_findings"]),
+    ("github_actions", &["must_pass"]),
     ("quality", &["profile", "gates"]),
 ];
 

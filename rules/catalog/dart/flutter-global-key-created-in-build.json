@@ -2,13 +2,13 @@
   "id": "flutter-global-key-created-in-build",
   "language": "dart",
   "group": "correctness",
-  "listingTitle": "Review er global key created in build",
-  "title": "Review er global key created in build",
+  "listingTitle": "Retain GlobalKey instances outside widget build",
+  "title": "Retain GlobalKey instances outside widget build",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Store GlobalKey in State or a persistent controller instead of allocating a new GlobalKey on every build().",
   "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,7 +19,6 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
     "dart-flutter-build"
   ],
   "implementation": "src/languages/dart/flutter_build.rs",
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

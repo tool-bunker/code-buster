@@ -2,13 +2,13 @@
   "id": "flutter-expanded-outside-flex",
   "language": "dart",
   "group": "correctness",
-  "listingTitle": "Review er expanded outside flex",
-  "title": "Review er expanded outside flex",
+  "listingTitle": "Keep Expanded inside Row, Column, or Flex",
+  "title": "Keep Expanded inside Row, Column, or Flex",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Place Expanded or Flexible widgets directly inside a Row, Column, or Flex parent.",
   "version": 4,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,7 +19,6 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
     "dart-flutter-build"
   ],
   "implementation": "src/languages/dart/flutter_build.rs",
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

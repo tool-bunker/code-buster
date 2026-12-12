@@ -1,0 +1,35 @@
+{
+  "id": "c-format-string-nonliteral",
+  "language": "cpp",
+  "group": "security",
+  "listingTitle": "Use literal format strings in printf and syslog calls",
+  "title": "Use literal format strings in printf and syslog calls",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "Passing a non-literal format string to printf, fprintf, snprintf, or syslog allows attacker-controlled format specifiers (%s, %x, %n) to read or corrupt process memory.",
+  "suggestion": "Pass a compile-time string literal such as \"%s\" as the format argument and pass dynamic text as a value argument.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "vulnerability",
+  "taxonomy": [
+    "security",
+    "correctness"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "cpp"
+  ],
+  "implementation": "src/languages/cpp/rules.rs",
+  "languages": [
+    "cpp",
+    "objective-c"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks direct printf, fprintf, snprintf, and syslog calls with variable or member format arguments; localized gettext wrappers and custom variadic logging helpers are not resolved."
+  ]
+}

@@ -204,10 +204,8 @@ fn finding_is_enabled(finding: &Finding, prepared: &PreparedPreview, flutter: bo
 
 fn order_findings(findings: &mut Vec<Finding>) -> Result<(), String> {
     findings.sort_by_key(|finding| finding_family_rank(&finding.code));
-    let style_start = findings
-        .iter()
-        .position(|finding| finding_family_rank(&finding.code) == STYLE_FINDING_RANK)
-        .unwrap_or(findings.len());
+    let style_start =
+        findings.partition_point(|finding| finding_family_rank(&finding.code) < STYLE_FINDING_RANK);
     order_legacy_style_input(&mut findings[style_start..]);
     sort_style_findings_like_dart(findings, style_start)?;
     findings.dedup_by(|left, right| duplicate_finding(left, right));
@@ -335,28 +333,35 @@ fn duplicate_finding(left: &Finding, right: &Finding) -> bool {
 const STYLE_FINDING_RANK: usize = 15;
 
 fn finding_family_rank(code: &str) -> usize {
-    match code {
-        "complex-function" | "long-function" => 0,
-        "single-use-trivial-wrapper" => 1,
-        "single-product-factory" => 2,
-        "constant-argument-parameter" => 3,
-        "unused-customization-hook" => 4,
-        "unused-optional-parameter" => 5,
-        "unused-configuration-option" => 6,
-        "large-file" | "goto-statement" => 7,
-        "cycle"
-        | "architecture-forbidden-dependency"
-        | "architecture-layer-cycle"
-        | "mvvm-forbidden-dependency"
-        | "dead-file" => 8,
-        "duplicate-block" => 9,
-        "near-duplicate-function" => 10,
-        "parallel-contract-implementation" => 11,
-        "repeated-condition" => 12,
-        "feature-flag" => 13,
-        _ if code.starts_with("structure-") => 14,
-        _ => STYLE_FINDING_RANK,
+    // Keep exact IDs sorted for binary lookup; structure is a prefix family.
+    const RANKS: &[(&str, usize)] = &[
+        ("architecture-forbidden-dependency", 8),
+        ("architecture-layer-cycle", 8),
+        ("complex-function", 0),
+        ("constant-argument-parameter", 3),
+        ("cycle", 8),
+        ("dead-file", 8),
+        ("duplicate-block", 9),
+        ("feature-flag", 13),
+        ("goto-statement", 7),
+        ("large-file", 7),
+        ("long-function", 0),
+        ("mvvm-forbidden-dependency", 8),
+        ("near-duplicate-function", 10),
+        ("parallel-contract-implementation", 11),
+        ("repeated-condition", 12),
+        ("single-product-factory", 2),
+        ("single-use-trivial-wrapper", 1),
+        ("unused-configuration-option", 6),
+        ("unused-customization-hook", 4),
+        ("unused-optional-parameter", 5),
+    ];
+    if code.starts_with("structure-") {
+        return 14;
     }
+    RANKS
+        .binary_search_by_key(&code, |&(id, _)| id)
+        .map_or(STYLE_FINDING_RANK, |index| RANKS[index].1)
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -420,6 +425,7 @@ fn legacy_language_rule_rank(finding: &Finding) -> usize {
         ("mojo-", 5),
         ("ts-", 6),
         ("js-", 6),
+        ("react-", 6),
         ("svelte-", 6),
         ("go-", 7),
         ("py-", 8),
@@ -428,6 +434,7 @@ fn legacy_language_rule_rank(finding: &Finding) -> usize {
         ("rust-", 10),
         ("cargo-", 10),
         ("cpp-", 11),
+        ("c-", 11),
         ("cs-", 12),
         ("java-", 13),
         ("dart-", 14),

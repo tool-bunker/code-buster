@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "python",
-    "fastapi"
+    "python"
   ],
   "implementation": "src/languages/python/rules.rs",
   "languages": [

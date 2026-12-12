@@ -222,7 +222,6 @@ impl MutableStateScope {
         let declaration_end = name.end();
         let name = name.as_str();
         let is_script = matches!(syntax, MutableStateSyntax::Script);
-        let opening_braces = count_byte(line, b'{');
         let mut generic_depth = 0;
         let body_depth = if is_script {
             awaited_script_class_body_depth(
@@ -232,6 +231,7 @@ impl MutableStateScope {
                 &mut generic_depth,
             )
         } else {
+            let opening_braces = count_byte(line, b'{');
             (opening_braces > 0).then_some(self.depth + opening_braces)
         };
         self.type_scopes.push(MutableTypeScope {
@@ -247,23 +247,38 @@ impl MutableStateScope {
                 && declaration
                     .name("kind")
                     .is_some_and(|kind| kind.as_str() == "enum"),
-            externally_visible: match syntax {
-                MutableStateSyntax::CSharp | MutableStateSyntax::Java => {
-                    self.type_scopes
-                        .last()
-                        .is_none_or(|scope| scope.externally_visible)
-                        && contains_identifier(line, "public")
-                }
-                MutableStateSyntax::Script => {
-                    !script_visibility.module
-                        || contains_identifier(line, "export")
-                        || script_visibility.exported_types.contains(name)
-                }
-                MutableStateSyntax::Dart | MutableStateSyntax::ExplicitOnly => true,
-            },
+            externally_visible: self.class_is_externally_visible(
+                line,
+                name,
+                syntax,
+                script_visibility,
+            ),
             mutable_state_reported: false,
         });
         true
+    }
+
+    fn class_is_externally_visible(
+        &self,
+        line: &str,
+        name: &str,
+        syntax: MutableStateSyntax,
+        script_visibility: &ScriptVisibility,
+    ) -> bool {
+        match syntax {
+            MutableStateSyntax::CSharp | MutableStateSyntax::Java => {
+                self.type_scopes
+                    .last()
+                    .is_none_or(|scope| scope.externally_visible)
+                    && contains_identifier(line, "public")
+            }
+            MutableStateSyntax::Script => {
+                !script_visibility.module
+                    || contains_identifier(line, "export")
+                    || script_visibility.exported_types.contains(name)
+            }
+            MutableStateSyntax::Dart | MutableStateSyntax::ExplicitOnly => true,
+        }
     }
 
     fn is_direct_member(&self) -> bool {
@@ -364,16 +379,29 @@ fn awaited_script_class_body_depth(
         match character {
             b'(' => parenthesis_depth += 1,
             b')' => parenthesis_depth -= 1,
-            b'<' if *generic_depth > 0 || parenthesis_depth <= 0 => *generic_depth += 1,
-            b'>' if previous != b'=' => *generic_depth = generic_depth.saturating_sub(1),
             b'{' if parenthesis_depth <= 0 && *generic_depth == 0 => return Some(depth + 1),
             b'{' => depth += 1,
             b'}' => depth -= 1,
-            _ => {}
+            _ => {
+                advance_script_generic_depth(generic_depth, character, previous, parenthesis_depth)
+            }
         }
         previous = character;
     }
     None
+}
+
+fn advance_script_generic_depth(
+    depth: &mut usize,
+    character: u8,
+    previous: u8,
+    parenthesis_depth: isize,
+) {
+    match character {
+        b'<' if *depth > 0 || parenthesis_depth <= 0 => *depth += 1,
+        b'>' if previous != b'=' => *depth = depth.saturating_sub(1),
+        _ => {}
+    }
 }
 
 fn class_declaration(line: &str) -> Option<regex::Captures<'_>> {

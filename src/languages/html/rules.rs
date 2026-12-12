@@ -1305,10 +1305,14 @@ import { Field, FieldLabel } from '@ui-sdk/svelte/field';
 <label for={target}>Name <Input id={target} /></label>
 <Field><FieldLabel for="other">Name</FieldLabel><Input id="actual" /></Field>
 <label for="external">Name</label><Input id="external" />
-<Input />"#;
+<Input />
+<Input id="late-sdk" />
+<input id={lateNative} />
+<label for="late-sdk">Later SDK name</label>
+<label for={lateNative}>Later native name</label><input id="orphan" />"#;
         assert_eq!(
             label_finding_lines("NativeSdkLabels.svelte", source),
-            vec![5, 6, 7, 13]
+            vec![5, 6, 7, 13, 17]
         );
     }
 

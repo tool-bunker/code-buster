@@ -45,19 +45,13 @@ pub fn execute(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome,
         writeln!(writer, "What it means:")?;
         writeln!(writer, "  {}", rule.why)?;
         writeln!(writer)?;
-        writeln!(writer, "Confidence:")?;
         if rule.id == "feature-flag" {
             writeln!(
                 writer,
-                "  Medium. Some project-specific flag containers may be false positives."
+                "Review note: Some project-specific flag containers may be false positives."
             )?;
-        } else {
-            writeln!(
-                writer,
-                "  High. Heuristic finding; review surrounding code and project conventions."
-            )?;
+            writeln!(writer)?;
         }
-        writeln!(writer)?;
         writeln!(writer, "Suggested fixes:")?;
         writeln!(writer, "  {}", rule.suggestion)
     })?;

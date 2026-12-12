@@ -47,43 +47,52 @@ pub(super) fn awaited_lines<'a>(
             syntax[..member.start()].trim_end().ends_with('.')
                 || syntax[member.end()..].trim_start().starts_with('(')
         });
+    let mut previous = 0;
+    let mut line = 0;
     unmodified_join
         .then_some(candidates)
         .into_iter()
         .flatten()
         .filter_map(move |candidate| {
-            let header = candidate.get(0)?;
-            let close = super::super::matching_delimiter(syntax, header.end() - 1, b'{', b'}')?;
-            let body = &syntax[header.end()..close];
-            // Avoid certifying another await on this line or a nested/continued expression.
-            let join = BATCH_JOIN.captures(body)?;
-            let awaited = header.end() + join.name("await")?.start();
-            let (cursor, list, stride) = (
-                &candidate["cursor"],
-                &candidate["list"],
-                &candidate["stride"],
-            );
-            if cursor != &candidate["test"]
-                || cursor != &candidate["update"]
-                || cursor != &join["start"]
-                || cursor != &join["end"]
-                || list != &join["list"]
-                || stride != &join["stride"]
-                || cursor == list
-                || !item_callback(&body[join.get(0)?.end()..], [cursor, list, stride])
-                || !fixed_stride(syntax, header.start(), close, stride)
-                || super::has_unmasked_literal(&source[header.start()..close])
-            {
+            let awaited = batch_await_offset(source, syntax, &candidate)?;
+            let before = &syntax[..awaited];
+            if !before.rsplit('\n').next()?.trim().is_empty() {
                 return None;
             }
-            let before = &syntax[..awaited];
-            before
-                .rsplit('\n')
-                .next()?
-                .trim()
-                .is_empty()
-                .then(|| before.bytes().filter(|byte| *byte == b'\n').count())
+            // The join is the first token of its body, so accepted offsets are ordered.
+            line += syntax[previous..awaited]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count();
+            previous = awaited;
+            Some(line)
         })
+}
+
+fn batch_await_offset(
+    source: &str,
+    syntax: &str,
+    candidate: &regex::Captures<'_>,
+) -> Option<usize> {
+    let header = candidate.get(0)?;
+    let (_, [cursor, test, list, update, stride]) = candidate.extract();
+    if cursor != test || cursor != update || cursor == list {
+        return None;
+    }
+
+    let close = super::super::matching_delimiter(syntax, header.end() - 1, b'{', b'}')?;
+    let body = &syntax[header.end()..close];
+    // Avoid certifying another await on this line or a nested/continued expression.
+    let join = BATCH_JOIN.captures(body)?;
+    let (_, [_, sliced, start, end, width]) = join.extract();
+    (cursor == start
+        && cursor == end
+        && list == sliced
+        && stride == width
+        && item_callback(&body[join.get(0)?.end()..], [cursor, list, stride])
+        && fixed_stride(syntax, header.start(), close, stride)
+        && !super::has_unmasked_literal(&source[header.start()..close]))
+    .then_some(header.end() + join.name("await")?.start())
 }
 
 fn item_callback(source: &str, loop_names: [&str; 3]) -> bool {
@@ -119,6 +128,7 @@ fn fixed_stride(source: &str, start: usize, end: usize, stride: &str) -> bool {
         || super::super::JAVASCRIPT_IDENTIFIERS
             .find_iter(source)
             .filter(|token| token.as_str() == stride)
+            .take(4)
             .count()
             != 3
     {
@@ -240,5 +250,18 @@ mod tests {
         let findings = loop_findings(&source);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 3);
+    }
+
+    #[test]
+    fn tracks_await_lines_across_successive_bounds() {
+        let with_work = BATCH.replace(
+            "if (background) {",
+            "for (const item of rasters) {\nawait encode(item);\n}\nif (background) {",
+        );
+        let source = format!("{BATCH}\r\n{with_work}");
+        let findings = loop_findings(&source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, BATCH.lines().count() + 3);
+        assert!(findings[0].related_files.is_empty());
     }
 }

@@ -333,6 +333,7 @@ fn svelte_alias_kit_conflicting_malformed_and_dynamic_configs_stay_reportable() 
         "export default {kit: {files: {lib: `src/lib`}}};",
         "export default {kit: {files: {lib: 'src/lib', lib: 'other'}}};",
         "export default {kit: {}, kit: other};",
+        "export default {kit: {},, trailing: true};",
         "export default {kit: {alias: {'$lib': 'other'}}};",
         "const config = {kit:{}}; config.kit.files = unknown; export default config;",
         "let config = {kit:{}}; export default config;",

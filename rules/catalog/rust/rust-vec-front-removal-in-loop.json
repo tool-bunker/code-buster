@@ -12,11 +12,19 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["performance"],
-  "requirements": ["sourceText"],
-  "packs": ["rust", "cargo"],
+  "taxonomy": [
+    "performance"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "rust"
+  ],
   "implementation": "src/languages/rust/rules.rs",
-  "languages": ["rust"],
+  "languages": [
+    "rust"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

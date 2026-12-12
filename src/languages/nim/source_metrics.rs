@@ -21,6 +21,25 @@ pub(crate) fn code_lines(source: &str) -> usize {
     lines + usize::from(line_has_code)
 }
 
+pub(crate) fn mask_comments_and_literals(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut masked = bytes.to_vec();
+    let mut start = 0;
+    while start < bytes.len() {
+        let end = token_end(bytes, start);
+        if matches!(bytes[start], b'#' | b'"' | b'\'') {
+            for byte in &mut masked[start..end] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
+        }
+        start = end;
+    }
+    // Invariant: whole tokens are replaced with ASCII without splitting UTF-8.
+    String::from_utf8(masked).expect("Nim source mask remains UTF-8")
+}
+
 fn token_end(bytes: &[u8], start: usize) -> usize {
     match bytes[start] {
         b'#' => comment_end(bytes, start),

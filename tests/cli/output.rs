@@ -225,8 +225,8 @@ fn report_output_write_errors_fail_without_stdout() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn report_output_flush_errors_fail_without_stdout() {
-    let root = TempDirectory::new("cb-report-output-flush-error");
+fn report_output_rejects_special_files_without_stdout() {
+    let root = TempDirectory::new("cb-report-output-special-file");
     root.write("lib/main.dart", b"void main() {}\n");
     let output = run_summary(
         &root.path,
@@ -236,4 +236,181 @@ fn report_output_flush_errors_fail_without_stdout() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("failed to write report /dev/full:"), "{stderr}");
+    assert!(
+        stderr.contains("destination must be a regular file"),
+        "{stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn report_output_tempfile_creation_failure_leaves_stdout_empty() {
+    let root = TempDirectory::new("cb-report-output-creation-error");
+    root.write("lib/main.dart", b"void main() {}\n");
+    let output = run_summary(
+        &root.path,
+        &[
+            "--format",
+            "json",
+            "--no-cache",
+            "--output",
+            "/proc/cb-report-output-test.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("failed to write report /proc/cb-report-output-test.json:"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn report_output_rejects_final_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDirectory::new("cb-report-output-symlink");
+    let reports = TempDirectory::new("cb-report-output-symlink-destination");
+    root.write("lib/main.dart", b"void main() {}\n");
+    reports.write("original", b"unchanged");
+    let path = reports.path.join("report.json");
+    for name in ["original", "missing"] {
+        let target = reports.path.join(name);
+        symlink(&target, &path).unwrap();
+        let output = run_summary(
+            &root.path,
+            &[
+                "--format",
+                "json",
+                "--no-cache",
+                "--output",
+                path.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("failed to write report {}:", path.display())),
+            "{stderr}"
+        );
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        fs::remove_file(&path).unwrap();
+    }
+    assert_eq!(
+        fs::read(reports.path.join("original")).unwrap(),
+        b"unchanged"
+    );
+    assert!(!reports.path.join("missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn baseline_writes_reject_symlinks_before_reading_old_metadata() {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDirectory::new("cb-baseline-output-symlink");
+    let external = TempDirectory::new("cb-baseline-output-symlink-destination");
+    root.write("lib/main.dart", b"void main() {}\n");
+    external.write("original", b"\xff");
+    let target = external.path.join("original");
+    let default = root.path.join(".code-buster-baseline");
+    let explicit = external.path.join("explicit.json");
+    for path in [&default, &explicit] {
+        symlink(&target, path).unwrap();
+        for action in [None, Some("update"), Some("prune")] {
+            let mut args = vec!["--no-cache"];
+            args.extend(action);
+            if path == &explicit {
+                args.extend(["--output", path.to_str().unwrap()]);
+            }
+            let output = run_root_command("baseline", &root.path, &args);
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("failed to write baseline {}:", path.display())),
+                "{stderr}"
+            );
+            assert_eq!(fs::read_link(path).unwrap(), target);
+        }
+    }
+    assert_eq!(fs::read(target).unwrap(), b"\xff");
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_replace_hardlinks_without_mutating_their_peers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = TempDirectory::new("cb-write-hardlinks");
+    let original = b"\tvoid main() {}  \n";
+    workspace.write("original", original);
+    let peer = workspace.path.join("original");
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o640)).unwrap();
+    let root = workspace.path.join("project");
+    fs::create_dir(&root).unwrap();
+    let source = root.join("main.dart");
+    let report = workspace.path.join("report.json");
+    let baseline = workspace.path.join("baseline.json");
+    for path in [&source, &report, &baseline] {
+        fs::hard_link(&peer, path).unwrap();
+    }
+
+    for (command, args) in [
+        (
+            "summary",
+            &["--format", "json", "--output", "report.json"][..],
+        ),
+        ("baseline", &["--output", "baseline.json"][..]),
+        ("fix", &[][..]),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cb"))
+            .current_dir(&workspace.path)
+            .args([command, "--root", "project", "--no-cache"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}: {output:?}");
+        assert_eq!(fs::read(&peer).unwrap(), original);
+    }
+
+    assert_eq!(fs::read(&source).unwrap(), b"  void main() {}\n");
+    let report_json: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    assert_eq!(report_json["command"], "summary");
+    let ledger: serde_json::Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    assert_eq!(ledger["kind"], "code-buster-triage-ledger");
+    for path in [&source, &report, &baseline, &peer] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fix_writes_the_selected_literal_backslash_name() {
+    let root = TempDirectory::new("cb-fix-backslash-source");
+    let literal = "src\\main.dart";
+    let lookalike = "src/main.dart";
+    root.write(literal, b"\tvoid main() {}  \n");
+    root.write(lookalike, b"void main() {}\n");
+
+    let output = run_root_command("fix", &root.path, &["--no-cache"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("fixed {literal}\n1 file(s) changed\n")
+    );
+    assert_eq!(
+        fs::read(root.path.join(literal)).unwrap(),
+        b"  void main() {}\n"
+    );
+    assert_eq!(
+        fs::read(root.path.join(lookalike)).unwrap(),
+        b"void main() {}\n"
+    );
 }

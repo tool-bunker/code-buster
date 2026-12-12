@@ -9,7 +9,7 @@
   "legacyGroup": "reliability",
   "why": "An interval that survives component destruction continues work against stale component state.",
   "suggestion": "Retain the interval handle and clear it from returned onMount/$effect cleanup.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -32,7 +32,7 @@
   ],
   "languageVersions": [],
   "limitations": [
-    "Only explicit syntax inside discovered .svelte components is analyzed.",
-    "Custom lifecycle wrappers, aliased browser globals, and behavior in generated components are not resolved."
+    "Checks direct calls in block callbacks of imported onMount and instance-script $effect. Cleanup must use the same local handle.",
+    "Unresolved bindings, conditional ownership, reassignment, helpers, and handles passed or captured elsewhere are not inferred."
   ]
 }

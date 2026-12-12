@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "css",
-    "ui"
+    "css"
   ],
   "implementation": "src/languages/css/rules.rs",
   "languages": [

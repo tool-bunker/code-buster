@@ -90,6 +90,68 @@ fn rules_list_the_complete_catalog_and_effective_policy() {
 }
 
 #[test]
+fn rules_filter_shared_and_language_specific_checks_by_applicability() {
+    for (language, present, absent) in [
+        (
+            "js",
+            &[
+                "js-async-foreach",
+                "react-async-useeffect",
+                "sql-inline-string-concat",
+            ][..],
+            &["ts-any", "ts-non-null-assertion"][..],
+        ),
+        (
+            "typescript",
+            &["js-async-foreach", "ts-any", "ts-non-null-assertion"][..],
+            &["cpp-unsafe-c-string"][..],
+        ),
+        (
+            "objective-c",
+            &[
+                "c-format-string-nonliteral",
+                "cpp-command-execution",
+                "cpp-unsafe-c-string",
+            ][..],
+            &["sql-inline-string-concat"][..],
+        ),
+        (
+            "rust",
+            &["rust-regex-created-in-loop"][..],
+            &["sql-inline-string-concat"][..],
+        ),
+        (
+            "sql",
+            &["sql-select-star"][..],
+            &["sql-inline-string-concat"][..],
+        ),
+    ] {
+        let project = TempDirectory::new("cb-rules-language");
+        project.write(
+            "code-buster.toml",
+            format!("languages = [\"{language}\"]\n").as_bytes(),
+        );
+        let output = run_rules(&project.path, &["--format", "json"]);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("rules JSON must parse");
+        let rules = report["rules"].as_array().expect("rules must be an array");
+        for id in present {
+            assert!(
+                rules.iter().any(|rule| rule["id"] == *id),
+                "{language}: missing {id}"
+            );
+        }
+        for id in absent {
+            assert!(
+                !rules.iter().any(|rule| rule["id"] == *id),
+                "{language}: unexpected {id}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rules_with_an_id_reports_full_rule_metadata_and_stable_errors() {
     let dart = run_explain(&["dart-print"]);
     assert_eq!(dart.status.code(), Some(0));
@@ -103,15 +165,13 @@ fn rules_with_an_id_reports_full_rule_metadata_and_stable_errors() {
          Taxonomy: style\n\
          Requirements: sourceText\n\
          Languages: dart\n\
+         Limitations: Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions.\n\
          \n\
          What it means:\n\
          \x20 This Dart construct can weaken static safety, reliability, or security.\n\
          \n\
-         Confidence:\n\
-         \x20 High. Heuristic finding; review surrounding code and project conventions.\n\
-         \n\
          Suggested fixes:\n\
-         \x20 Use the safer typed asynchronous Dart pattern described by the rule.\n"
+         \x20 Replace `print()` in production code with a structured logger or remove temporary debug output.\n"
     );
 
     let versioned = run_explain(&["go-response-body-not-closed"]);
@@ -119,6 +179,7 @@ fn rules_with_an_id_reports_full_rule_metadata_and_stable_errors() {
     assert!(versioned.stderr.is_empty());
     let output = String::from_utf8(versioned.stdout).expect("stdout must be UTF-8");
     assert!(output.contains("Semantic maturity: token\n"));
+    assert!(!output.contains("Confidence:"));
     assert!(output.contains("Requirements: functions\n"));
     assert!(output.contains("Language versions: go >=1.13\n"));
 
@@ -476,36 +537,233 @@ fn review_uses_the_shared_report_and_ci_failure_contract() {
     );
 }
 
+fn commit_review_fixture(root: &Path) {
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Code Buster Test",
+            "-c",
+            "user.email=code-buster@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "baseline",
+        ],
+    );
+}
+
+#[test]
+fn review_git_scope_rejects_bad_bases_and_failed_diff_even_with_allow_empty() {
+    let root = TempDirectory::new("cb-review-invalid-scope");
+    let report_path = root.path.join("must-not-exist.json");
+    let assert_scope_error = |args: &[&str], diagnostic: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cb"))
+            .args(["review", "--root"])
+            .arg(&root.path)
+            .args([
+                "--allow-empty",
+                "--no-cache",
+                "--format",
+                "json",
+                "--output",
+            ])
+            .arg(&report_path)
+            .args(args)
+            .output()
+            .expect("review must execute");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(diagnostic), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(!report_path.exists());
+    };
+
+    assert_scope_error(&["--changed-base"], "--changed-base");
+    assert_scope_error(&["--changed-base=--stat"], "comparison base");
+    assert_scope_error(
+        &["--changed", "--changed-base=missing"],
+        "cannot be combined",
+    );
+    assert_scope_error(&["--changed"], "resolving comparison base");
+    git(&root.path, &["init", "-q"]);
+    assert_scope_error(&["--changed"], "resolving comparison base");
+    commit_review_fixture(&root.path);
+    assert_scope_error(&["--changed-base=missing-branch"], "missing-branch");
+
+    root.write(".git/index", b"invalid index");
+    assert_scope_error(&["--changed"], "listing changed files");
+}
+
+#[test]
+fn review_git_scope_writes_complete_empty_report_for_clean_and_outside_changes() {
+    let root = TempDirectory::new("cb-review-empty-scope");
+    root.write("module/main.dart", b"void main() => print('stable');\n");
+    root.write("outside.dart", b"void outside() => print('before');\n");
+    git(&root.path, &["init", "-q"]);
+    git(&root.path, &["add", "--", "module", "outside.dart"]);
+    commit_review_fixture(&root.path);
+
+    let assert_empty = |scope: &Path, extra: &[&str]| {
+        let mut args = vec!["--changed", "--ci", "--no-cache", "--format", "json"];
+        args.extend_from_slice(extra);
+        let output = run_root_command("review", scope, &args);
+        assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+        assert!(output.stderr.is_empty());
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("empty comparison must emit JSON");
+        assert_eq!(report["command"], "review");
+        assert_eq!(report["files"], 0);
+        assert_eq!(report["manifest"]["status"], "complete");
+        assert_eq!(report["manifest"]["selectedFileCount"], 0);
+        assert_eq!(
+            report["manifest"]["changedBase"].as_str().unwrap(),
+            report["manifest"]["gitRevision"].as_str().unwrap(),
+        );
+        assert_eq!(report["findings"], serde_json::json!([]));
+    };
+    assert_empty(&root.path, &[]);
+
+    root.write("outside.dart", b"void outside() => print('changed');\n");
+    assert_empty(&root.path, &["--include", "module/**"]);
+    assert_empty(&root.path.join("module"), &[]);
+
+    let unscoped = run_root_command(
+        "review",
+        &root.path,
+        &["--include", "absent/**", "--no-cache", "--format", "json"],
+    );
+    assert_eq!(unscoped.status.code(), Some(1));
+    assert!(unscoped.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unscoped.stderr).contains("no source files found"));
+}
+
+#[test]
+fn review_git_scope_uses_configured_base_with_unchanged_source_context() {
+    let root = TempDirectory::new("cb-review-configured-scope");
+    let project = root.path.join("module");
+    root.write(
+        "module/code-buster.toml",
+        b"[review]\nchanged_base = \"HEAD~0\"\n",
+    );
+    root.write("module/lib/upload.dart", b"const keep = true;\n");
+    root.write(
+        "module/lib/slug.dart",
+        b"String slugify(String value) => value.trim().toLowerCase().replaceAll(' ', '-');\n",
+    );
+    git(&root.path, &["init", "-q"]);
+    git(&root.path, &["add", "--", "module"]);
+    commit_review_fixture(&root.path);
+    root.write(
+        "module/lib/upload.dart",
+        b"const keep = true;\nString upload(String input) => input.trim().toLowerCase().replaceAll(' ', '-');\n",
+    );
+    let rule = "changed-duplicate-implementation";
+    let output = run_root_command(
+        "review",
+        &project,
+        &[
+            "--only",
+            rule,
+            "--all-findings",
+            "--no-cache",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("configured comparison must emit JSON");
+    assert_eq!(report["files"], 1);
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["code"], rule);
+    assert_eq!(findings[0]["path"], "lib/upload.dart");
+    assert_eq!(findings[0]["line"], 2);
+    assert!(findings[0]["message"].as_str().unwrap().contains("slugify"));
+}
+
+#[test]
+fn review_ci_emits_partial_report_before_refusing_empty_analysis() {
+    let root = TempDirectory::new("cb-review-partial-scope");
+    let missing = root.path.join("absent.sarif");
+    let output = run_root_command(
+        "review",
+        &root.path,
+        &[
+            "--ci",
+            "--no-cache",
+            "--format",
+            "json",
+            "--ingest-sarif",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{:?}", output.stderr);
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("partial CI review must still emit JSON");
+    assert_eq!(report["files"], 0);
+    assert_eq!(report["actionableFindingCount"], 0);
+    assert_eq!(report["manifest"]["status"], "partial");
+    assert_eq!(
+        report["processingDiagnostics"][0]["code"],
+        "sarif-ingestion-failed"
+    );
+
+    let output = run_root_command(
+        "review",
+        &root.path,
+        &[
+            "--fail-on-issues",
+            "--allow-empty",
+            "--no-cache",
+            "--format",
+            "json",
+            "--ingest-sarif",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("partial review must emit JSON");
+    assert_eq!(report["manifest"]["status"], "partial");
+}
+
 #[test]
 fn review_with_a_changed_base_defaults_to_changed_line_findings() {
     let root = TempDirectory::new("cbr-pr-lines");
     root.write(
-        "lib/main.dart",
+        "lib/review café.dart",
         b"void main() {\n  print('old');\n  print('stable');\n}\n",
     );
     git(&root.path, &["init", "-q"]);
-    git(&root.path, &["config", "user.name", "Code Buster Test"]);
-    git(
-        &root.path,
-        &["config", "user.email", "code-buster@example.invalid"],
-    );
-    git(&root.path, &["add", "lib/main.dart"]);
-    git(&root.path, &["commit", "-qm", "baseline"]);
+    git(&root.path, &["config", "diff.renames", "true"]);
+    git(&root.path, &["config", "core.quotePath", "true"]);
+    git(&root.path, &["add", "--", "lib/review café.dart"]);
+    commit_review_fixture(&root.path);
     root.write(
-        "lib/main.dart",
+        "lib/review café.dart",
         b"void main() {\n  print('new');\n  print('stable');\n}\n",
     );
 
-    let review = run(&[
-        "review",
-        "--root",
-        root.path.to_str().unwrap(),
-        "--changed-base",
-        "HEAD",
-        "--all-findings",
-        "--format",
-        "json",
-    ]);
+    let review = Command::new(env!("CARGO_BIN_EXE_cb"))
+        .args(["review", "--root"])
+        .arg(&root.path)
+        .args([
+            "--changed-base",
+            "HEAD",
+            "--all-findings",
+            "--no-cache",
+            "--format",
+            "json",
+        ])
+        .env("GIT_EXTERNAL_DIFF", root.path.join("missing-diff-helper"))
+        .env("GIT_DIFF_OPTS", "--unified=3")
+        .output()
+        .expect("changed-line review must execute");
 
     assert_eq!(review.status.code(), Some(0));
     assert!(review.stderr.is_empty());
@@ -520,6 +778,50 @@ fn review_with_a_changed_base_defaults_to_changed_line_findings() {
         .map(|finding| finding["line"].as_u64().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(review_print_lines, vec![2]);
+
+    root.write(
+        "lib/review café.dart",
+        b"void main() {\n  print('stable');\n}\n",
+    );
+    let args = [
+        "--changed",
+        "--only",
+        "dart-print",
+        "--all-findings",
+        "--no-cache",
+        "--format",
+        "json",
+    ];
+    let review = run_root_command("review", &root.path, &args);
+    assert_eq!(review.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&review.stdout).expect("deletion-only review must emit JSON");
+    assert_eq!(report["files"], 1);
+    assert_eq!(report["findings"], serde_json::json!([]));
+
+    root.write(
+        "lib/review café.dart",
+        b"void main() {\n  print('old');\n  print('stable');\n}\n",
+    );
+    git(
+        &root.path,
+        &["mv", "--", "lib/review café.dart", "lib/renamed.dart"],
+    );
+    let untracked = if cfg!(windows) {
+        "lib/untracked café.dart"
+    } else {
+        "lib/untracked café\\name\n.dart"
+    };
+    root.write(untracked, b"void newFile() {\n  print('untracked');\n}\n");
+    let review = run_root_command("review", &root.path, &args);
+    assert_eq!(review.status.code(), Some(0), "{:?}", review.stderr);
+    let report: serde_json::Value =
+        serde_json::from_slice(&review.stdout).expect("mixed changes must emit JSON");
+    assert_eq!(report["files"], 2);
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["path"], untracked);
+    assert_eq!(findings[0]["line"], 2);
 }
 
 #[test]
@@ -566,6 +868,267 @@ fn review_pr_resolves_the_branch_point_and_reviews_committed_changes() {
         .map(|finding| finding["line"].as_u64().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(print_lines, vec![2]);
+
+    let missing_target = Command::new(env!("CARGO_BIN_EXE_cb"))
+        .args(["review", "--root"])
+        .arg(&root.path)
+        .args(["--pr", "--allow-empty", "--format", "json", "--no-cache"])
+        .env("GITHUB_BASE_REF", "missing-target")
+        .output()
+        .expect("PR review must execute");
+    assert_eq!(missing_target.status.code(), Some(2));
+    assert!(missing_target.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing_target.stderr).contains("missing-target"));
+}
+
+#[test]
+fn local_workflow_targets_follow_job_uses_and_invalidate_cache_on_restore() {
+    let root = TempDirectory::new("cb-local-workflow-target");
+    let caller = ".github/workflows/ci.yml";
+    let existing = ".github/workflows/present.yaml";
+    root.write(existing, b"on: workflow_call\njobs: {}\n");
+    root.write(
+        caller,
+        br#"on: push
+jobs:
+  missing:
+    uses: "./.github/workflows/verify.yml"
+  modern: {uses: $/.github/workflows/another.yaml}
+  available:
+    uses: $/.github/workflows/present.yaml
+  external:
+    uses: owner/repo/.github/workflows/verify.yml@main
+  steps_example:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uses: ./.github/workflows/in-script.yml
+      - uses: ./.github/workflows/not-a-job.yml
+  # commented: {uses: ./.github/workflows/example.yml}
+"#,
+    );
+    let args = [
+        "review",
+        "--root",
+        root.path.to_str().unwrap(),
+        "--only",
+        "github-actions-local-target-missing",
+        "--format",
+        "json",
+    ];
+    let output = run(&args);
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("workflow-only review must emit JSON");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(report["actionableFindingCount"], 2);
+    assert_eq!(findings.len(), 2);
+    for (finding, (line, target)) in findings.iter().zip([
+        (4, ".github/workflows/verify.yml"),
+        (5, ".github/workflows/another.yaml"),
+    ]) {
+        assert_eq!(finding["path"], caller);
+        assert_eq!(finding["line"], line);
+        assert!(finding["message"].as_str().unwrap().contains(target));
+    }
+
+    root.write(
+        ".github/workflows/verify.yml",
+        b"on: workflow_call\njobs: {}\n",
+    );
+    let output = run(&args);
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("review after restore must emit JSON");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["line"], 5);
+}
+
+#[test]
+fn review_pr_reports_a_deleted_workflow_at_its_unchanged_caller() {
+    let root = TempDirectory::new("cb-deleted-workflow-target");
+    let caller = ".github/workflows/ci.yml";
+    let target = ".github/workflows/verify.yml";
+    root.write(
+        caller,
+        b"on: push\njobs:\n  verification:\n    uses: ./.github/workflows/verify.yml\n  old:\n    uses: $/.github/workflows/preexisting.yml\n",
+    );
+    root.write(target, b"on: workflow_call\njobs: {}\n");
+    git(&root.path, &["init", "-q"]);
+    git(&root.path, &["branch", "-M", "main"]);
+    git(&root.path, &["config", "user.name", "Code Buster Test"]);
+    git(
+        &root.path,
+        &["config", "user.email", "code-buster@example.invalid"],
+    );
+    git(&root.path, &["add", ".github"]);
+    git(&root.path, &["commit", "-qm", "baseline"]);
+    git(&root.path, &["checkout", "-qb", "feature"]);
+    git(&root.path, &["rm", "-q", "--", target]);
+    git(&root.path, &["commit", "-qm", "delete reusable workflow"]);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cb"))
+        .args(["review", "--root"])
+        .arg(&root.path)
+        .args([
+            "--pr",
+            "--ci",
+            "--only",
+            "github-actions-local-target-missing",
+            "--format",
+            "json",
+        ])
+        .env_remove("GITHUB_BASE_REF")
+        .output()
+        .expect("PR review must execute");
+    assert_eq!(output.status.code(), Some(2));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("deletion-only review must emit JSON");
+    assert_eq!(report["actionableFindingCount"], 1);
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["path"], caller);
+    assert_eq!(findings[0]["line"], 4);
+    assert!(findings[0]["message"].as_str().unwrap().contains(target));
+}
+
+#[test]
+fn review_pr_detects_new_soft_fails_using_the_base_gate_policy() {
+    let root = TempDirectory::new("cb-base-verification-policy");
+    let workflow = ".github/workflows/ci.yml";
+    let rule = "github-actions-verification-soft-failed";
+    root.write(
+        "code-buster.toml",
+        br#"[[github_actions.must_pass]]
+workflow = ".github/workflows/ci.yml"
+job = "test"
+
+[[github_actions.must_pass]]
+workflow = ".github/workflows/ci.yml"
+job = "build"
+step = "verify-artifacts"
+
+[[github_actions.must_pass]]
+workflow = ".github/workflows/ci.yml"
+job = "already_soft"
+
+[[github_actions.must_pass]]
+workflow = ".github/workflows/ci.yml"
+job = "matrix"
+"#,
+    );
+    let original = r#"on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps: [{run: test-command}]
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - id: verify-artifacts
+        continue-on-error:
+          false
+        run: verify-command
+  already_soft:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps: [{run: old}]
+  matrix:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {experimental: [false, true]}
+    steps: [{run: test-command}]
+  optional:
+    runs-on: ubuntu-latest
+    steps: [{run: optional-command}]
+"#;
+    root.write(workflow, original.as_bytes());
+    git(&root.path, &["init", "-q"]);
+    git(&root.path, &["branch", "-M", "main"]);
+    git(&root.path, &["config", "user.name", "Code Buster Test"]);
+    git(
+        &root.path,
+        &["config", "user.email", "code-buster@example.invalid"],
+    );
+    git(&root.path, &["add", ".github", "code-buster.toml"]);
+    git(&root.path, &["commit", "-qm", "declare must-pass gates"]);
+    git(&root.path, &["checkout", "-qb", "feature"]);
+    root.write("code-buster.toml", b"# remove the declarations in this PR\n");
+    let changed = original
+        .replace("  test:\n", "  test:\n    continue-on-error: true\n")
+        .replace("          false\n", "          true\n")
+        .replace("run: old", "run: new")
+        .replace(
+            "  matrix:\n",
+            "  matrix:\n    continue-on-error: ${{ matrix.experimental }}\n",
+        )
+        .replace("  optional:\n", "  optional:\n    continue-on-error: true\n");
+    root.write(workflow, changed.as_bytes());
+    git(&root.path, &["add", ".github", "code-buster.toml"]);
+    git(&root.path, &["commit", "-qm", "soften the gates"]);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cb"))
+        .args(["review", "--root"])
+        .arg(&root.path)
+        .args(["--pr", "--ci", "--only", rule, "--format", "json"])
+        .env_remove("GITHUB_BASE_REF")
+        .output()
+        .expect("PR review must execute");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("gate review must emit JSON");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(report["actionableFindingCount"], 2);
+    assert_eq!(findings.len(), 2);
+    for (finding, (line, end, label)) in
+        findings.iter().zip([(4, 4, "job `test`"), (11, 12, "step `verify-artifacts`")])
+    {
+        assert_eq!(finding["code"], rule);
+        assert_eq!(finding["path"], workflow);
+        assert_eq!(finding["line"], line);
+        assert_eq!(finding["end_line"], end);
+        assert!(finding["message"].as_str().unwrap().contains(label));
+    }
+
+    let output = run(&[
+        "review",
+        "--root",
+        root.path.to_str().unwrap(),
+        "--changed-base",
+        "HEAD~0",
+        "--only",
+        rule,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("review without new failures must emit JSON");
+    assert_eq!(report["findings"], serde_json::json!([]));
+}
+
+#[test]
+fn config_validate_rejects_nonliteral_verification_gate_paths() {
+    let root = TempDirectory::new("cb-verification-policy-validation");
+    root.write(
+        "code-buster.toml",
+        br#"[[github_actions.must_pass]]
+workflow = ".github/workflows/*.yml"
+job = "test"
+"#,
+    );
+    let output = run(&["config", "validate", "--root", root.path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("github_actions.must_pass[1]: workflow must be a literal")
+    );
 }
 
 #[test]
@@ -662,11 +1225,73 @@ fn baseline_writes_a_compatible_ledger_and_reports_current_statistics() {
 }
 
 #[test]
+fn baseline_preserves_legacy_nim_triage_only_for_current_findings() {
+    let root = TempDirectory::new("cbr-nim-baseline");
+    root.write(
+        "src/helpers.nim",
+        b"proc helper[ItemType](value: int): int = value + 1\n\
+          proc kept[ItemType](): int =\n  sizeof(Item_Type)\n",
+    );
+    let accepted = serde_json::json!({
+        "fingerprint": "79A3B35EA6DB",
+        "status": "wont-fix",
+        "owner": "maintenance",
+        "reason": "Keep the local signature stable",
+        "expiry": "2099-12-31",
+        "history": [{"from": "accepted", "to": "wont-fix", "reason": "Reviewed"}],
+    });
+    let old = serde_json::json!({
+        "schemaVersion": 2,
+        "kind": "code-buster-triage-ledger",
+        "entries": [accepted, {"fingerprint": "910FE204A8E6", "status": "accepted"}],
+    });
+    let ledger_name = "triage.json";
+    root.write(ledger_name, &serde_json::to_vec(&old).unwrap());
+    let ledger_path = root.path.join(ledger_name);
+    let path = ledger_path.to_str().unwrap();
+    let scope = [
+        "--root",
+        root.path.to_str().unwrap(),
+        "--only",
+        "unused-generic-parameter",
+        "--no-cache",
+    ];
+    let stats = run(&[&["baseline", "stats", "--output", path][..], &scope].concat());
+    assert!(stats.status.success(), "{stats:?}");
+    let report: serde_json::Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(report["current_findings"], 1);
+    assert_eq!(report["matched"], 1);
+    assert_eq!(report["stale"], 1);
+
+    let suppressed = run(
+        &[
+            &["summary", "--baseline", path, "--all-findings", "--format", "json"][..],
+            &scope,
+        ]
+        .concat(),
+    );
+    assert!(suppressed.status.success(), "{suppressed:?}");
+    let report: serde_json::Value = serde_json::from_slice(&suppressed.stdout).unwrap();
+    assert_eq!(report["detailedFindingCount"], 0);
+
+    let pruned = run(&[&["baseline", "prune", "--output", path][..], &scope].concat());
+    assert!(pruned.status.success(), "{pruned:?}");
+    let ledger: serde_json::Value = serde_json::from_slice(&fs::read(ledger_path).unwrap()).unwrap();
+    let entries = ledger["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    for (field, value) in accepted.as_object().unwrap() {
+        assert_eq!(&entries[0][field], value, "changed triage field {field}");
+    }
+}
+
+#[test]
 fn fix_previews_then_applies_only_safe_whitespace_changes() {
     let root = TempDirectory::new("cbr-fix");
     let source_path = root.path.join("lib/main.dart");
     let original = b"\tvoid main() { print(\"left\\tmiddle\"); }  \n";
     root.write("lib/main.dart", original);
+    root.write("src/json.nim", b"const local* = true\n");
+    root.write("src/main.nim", b"import json  \r\n");
 
     let preview = run(&["fix", "--root", root.path.to_str().unwrap(), "--dry-run"]);
 
@@ -674,9 +1299,13 @@ fn fix_previews_then_applies_only_safe_whitespace_changes() {
     assert!(preview.stderr.is_empty());
     assert_eq!(
         String::from_utf8(preview.stdout).unwrap(),
-        "would fix lib/main.dart\n1 file(s) would change\n"
+        "would fix lib/main.dart\nwould fix src/main.nim\n2 file(s) would change\n"
     );
     assert_eq!(fs::read(&source_path).unwrap(), original);
+    assert_eq!(
+        fs::read(root.path.join("src/main.nim")).unwrap(),
+        b"import json  \r\n"
+    );
 
     let applied = run(&["fix", "--root", root.path.to_str().unwrap()]);
 
@@ -684,10 +1313,14 @@ fn fix_previews_then_applies_only_safe_whitespace_changes() {
     assert!(applied.stderr.is_empty());
     assert_eq!(
         String::from_utf8(applied.stdout).unwrap(),
-        "fixed lib/main.dart\n1 file(s) changed\n"
+        "fixed lib/main.dart\nfixed src/main.nim\n2 file(s) changed\n"
     );
     assert_eq!(
         fs::read_to_string(source_path).unwrap(),
         "  void main() { print(\"left\\tmiddle\"); }\n"
+    );
+    assert_eq!(
+        fs::read(root.path.join("src/main.nim")).unwrap(),
+        b"import json\r\n"
     );
 }

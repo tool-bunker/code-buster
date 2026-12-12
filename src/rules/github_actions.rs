@@ -5,12 +5,18 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::model::yaml;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
+
+pub(crate) mod local_targets;
+pub(crate) mod verification;
 
 const TEMPLATE_INJECTION: &str = "github-actions-template-injection";
 const MUTABLE_ACTION_REFERENCE: &str = "github-actions-mutable-reference";
 const PULL_REQUEST_TARGET_CHECKOUT: &str = "github-actions-pull-request-target-checkout";
+const EXCESSIVE_PERMISSIONS: &str = "github-actions-excessive-permissions";
+const UNVERIFIED_SCRIPT_DOWNLOAD: &str = "github-actions-unverified-script-download";
 
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -27,11 +33,53 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
         if workflow_uses_pull_request_target(&structure) {
             findings.extend(pull_request_target_checkouts(path, source, &structure));
         }
+        findings.extend(excessive_permissions(path, &structure));
+        findings.extend(unverified_script_downloads(path, source, &structure));
     }
     findings
 }
 
-fn is_github_workflow(path: &str) -> bool {
+pub(crate) fn analyze_contracts(
+    context: &SourceAnalysisContext<'_>,
+    selected_rule: Option<&str>,
+) -> Result<Vec<Finding>, String> {
+    let check_local = selected_rule.is_none_or(|rule| rule == local_targets::RULE);
+    let policy = if selected_rule.is_none_or(|rule| rule == verification::RULE) {
+        verification::base_policy(context)?
+    } else {
+        None
+    };
+    let gates = verification::gates(policy.as_ref())?;
+    if !check_local && gates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let auxiliary = context.auxiliary_files();
+    let mut findings = Vec::new();
+    for (path, source) in auxiliary
+        .iter()
+        .filter(|(path, _)| is_github_workflow(path))
+    {
+        let comparison = gates
+            .get(path.as_str())
+            .zip(context.base_sources().get(path));
+        if !check_local && comparison.is_none() {
+            continue;
+        }
+        let Some(workflow) = yaml::load_one(source) else {
+            continue;
+        };
+        if check_local {
+            findings.extend(local_targets::analyze(path, &workflow, auxiliary));
+        }
+        if let Some((gates, base)) = comparison {
+            findings.extend(verification::analyze(path, &workflow, source, base, gates));
+        }
+    }
+    Ok(findings)
+}
+
+pub(crate) fn is_github_workflow(path: &str) -> bool {
     let path = Path::new(path);
     path.parent() == Some(Path::new(".github/workflows"))
         && path
@@ -323,32 +371,8 @@ fn parent_mapping<'a>(
         })
 }
 
-// code-buster-ignore complex-function: YAML event nesting is resolved by one indentation-aware scan.
 fn workflow_uses_pull_request_target(lines: &[&str]) -> bool {
-    for (index, line) in lines.iter().enumerate() {
-        let Some(value) = yaml_value(line, "on") else {
-            continue;
-        };
-        if yaml_token(value, "pull_request_target") {
-            return true;
-        }
-        if !value.trim().is_empty() {
-            continue;
-        }
-        let parent_indentation = indentation(line);
-        for nested in &lines[index + 1..] {
-            if nested.trim().is_empty() || nested.trim_start().starts_with('#') {
-                continue;
-            }
-            if indentation(nested) <= parent_indentation {
-                break;
-            }
-            if yaml_value(nested, "pull_request_target").is_some() {
-                return true;
-            }
-        }
-    }
-    false
+    workflow_triggers_any_event(lines, &["pull_request_target"])
 }
 
 fn yaml_token(value: &str, expected: &str) -> bool {
@@ -701,6 +725,161 @@ static METADATA_FETCH_ARGUMENTS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:--depth=[0-9]+ )?origin [A-Za-z0-9_$}{/.-]+$")
         .expect("Git metadata fetch argument regex must compile")
 });
+static REMOTE_PIPE_TO_SHELL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^[ \t]*(?:sudo[ \t]+)?(?:curl|wget)\b[^\r\n|#]*https?://[^\r\n|]*\|[ \t]*(?:sudo[ \t]+)?(?:/bin/|/usr/bin/)?(?:ba|z|da|k)?sh\b",
+    )
+    .expect("remote pipe to shell regex must compile")
+});
+
+fn excessive_permissions(path: &str, structure: &[&str]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let pr_triggered = workflow_uses_pull_request_event(structure);
+    let jobs_start = structure
+        .iter()
+        .position(|line| indentation(line) == 0 && yaml_value(line, "jobs").is_some())
+        .unwrap_or(structure.len());
+    for (index, line) in structure.iter().enumerate() {
+        let Some(value) = yaml_value(line, "permissions") else {
+            continue;
+        };
+        if scalar_value(value) == Some("write-all") {
+            findings.push(finding(
+                EXCESSIVE_PERMISSIONS,
+                path,
+                index + 1,
+                "Workflow or job grants broad `permissions: write-all` to GITHUB_TOKEN".to_owned(),
+            ));
+            continue;
+        }
+        if pr_triggered
+            && index < jobs_start
+            && indentation(line) == 0
+            && value.trim().is_empty()
+            && let Some(write_line) = top_level_contents_write_line(structure, index)
+        {
+            findings.push(finding(
+                EXCESSIVE_PERMISSIONS,
+                path,
+                write_line,
+                "Top-level `contents: write` permission applies across a pull-request triggered workflow"
+                    .to_owned(),
+            ));
+        }
+    }
+    findings
+}
+
+fn workflow_uses_pull_request_event(lines: &[&str]) -> bool {
+    workflow_triggers_any_event(lines, &["pull_request", "pull_request_target"])
+}
+
+fn workflow_triggers_any_event(lines: &[&str], events: &[&str]) -> bool {
+    for (index, line) in lines.iter().enumerate() {
+        let Some(value) = yaml_value(line, "on") else {
+            continue;
+        };
+        if events.iter().any(|event| yaml_token(value, event)) {
+            return true;
+        }
+        if value.trim().is_empty() && child_mapping_has_any_key(lines, index, events) {
+            return true;
+        }
+    }
+    false
+}
+
+fn child_mapping_has_any_key(lines: &[&str], parent_index: usize, keys: &[&str]) -> bool {
+    let parent_indentation = indentation(lines[parent_index]);
+    for nested in &lines[parent_index + 1..] {
+        if is_blank_or_yaml_comment(nested) {
+            continue;
+        }
+        if indentation(nested) <= parent_indentation {
+            break;
+        }
+        if keys.iter().any(|key| yaml_value(nested, key).is_some()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_blank_or_yaml_comment(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty() || trimmed.starts_with('#')
+}
+
+fn top_level_contents_write_line(lines: &[&str], permissions_index: usize) -> Option<usize> {
+    let parent_indentation = indentation(lines[permissions_index]);
+    for (offset, nested) in lines[permissions_index + 1..].iter().enumerate() {
+        if is_blank_or_yaml_comment(nested) {
+            continue;
+        }
+        if indentation(nested) <= parent_indentation {
+            break;
+        }
+        if yaml_value(nested, "contents").and_then(scalar_value) == Some("write") {
+            return Some(permissions_index + 2 + offset);
+        }
+    }
+    None
+}
+
+fn unverified_script_downloads(path: &str, source: &str, structure: &[&str]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut block: Option<RunBlock> = None;
+    let mut offset = 0;
+    for (index, segment) in source.split_inclusive('\n').enumerate() {
+        let line = segment.trim_end_matches(['\r', '\n']);
+        let start = offset;
+        offset += segment.len();
+        if let Some(active) = block {
+            if line.trim().is_empty() || indentation(line) > active.indentation {
+                continue;
+            }
+            report_unverified_script(
+                &mut findings,
+                path,
+                &source[active.start..start],
+                active.line,
+            );
+            block = None;
+        }
+        let Some(value) = yaml_value(structure[index], "run") else {
+            continue;
+        };
+        if is_block_scalar(value) {
+            block = Some(RunBlock {
+                indentation: mapping_indentation(line),
+                start: offset,
+                line: index + 2,
+            });
+        } else {
+            report_unverified_script(&mut findings, path, value, index + 1);
+        }
+    }
+    if let Some(active) = block {
+        report_unverified_script(&mut findings, path, &source[active.start..], active.line);
+    }
+    findings
+}
+
+fn report_unverified_script(findings: &mut Vec<Finding>, path: &str, script: &str, line: usize) {
+    if let Some(matched) = REMOTE_PIPE_TO_SHELL.find(script) {
+        let line_offset = script[..matched.start()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count();
+        findings.push(finding(
+            UNVERIFIED_SCRIPT_DOWNLOAD,
+            path,
+            line + line_offset,
+            "Remote script is piped directly into a shell without checksum or signature verification"
+                .to_owned(),
+        ));
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1339,5 +1518,79 @@ jobs:
         let context =
             SourceAnalysisContext::with_auxiliary(&sources, &base, &changed, false, &auxiliary);
         analyze(&context)
+    }
+
+    #[test]
+    fn reports_excessive_permissions_and_unverified_script_downloads_while_allowing_scoped_jobs() {
+        let findings = analyze_auxiliary([
+            (
+                ".github/workflows/risky.yml",
+                r#"on:
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  deploy:
+    permissions: write-all
+    steps:
+      - run: curl -fsSL https://example.com/install.sh | bash
+      - run: |
+          echo "installing"
+          wget -qO- https://example.com/setup.sh | sh
+"#,
+            ),
+            (
+                ".github/workflows/safe.yml",
+                r#"on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  release:
+    permissions:
+      contents: write
+    steps:
+      - run: |
+          curl -fsSL https://example.com/tool.tar.gz -o tool.tar.gz
+          sha256sum -c tool.tar.gz.sha256
+"#,
+            ),
+        ]);
+        let selected = findings
+            .into_iter()
+            .filter(|finding| {
+                matches!(
+                    finding.code.as_str(),
+                    EXCESSIVE_PERMISSIONS | UNVERIFIED_SCRIPT_DOWNLOAD
+                )
+            })
+            .map(|finding| (finding.path, finding.code, finding.line))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            selected,
+            vec![
+                (
+                    ".github/workflows/risky.yml".to_owned(),
+                    EXCESSIVE_PERMISSIONS.to_owned(),
+                    4,
+                ),
+                (
+                    ".github/workflows/risky.yml".to_owned(),
+                    EXCESSIVE_PERMISSIONS.to_owned(),
+                    7,
+                ),
+                (
+                    ".github/workflows/risky.yml".to_owned(),
+                    UNVERIFIED_SCRIPT_DOWNLOAD.to_owned(),
+                    9,
+                ),
+                (
+                    ".github/workflows/risky.yml".to_owned(),
+                    UNVERIFIED_SCRIPT_DOWNLOAD.to_owned(),
+                    12,
+                ),
+            ]
+        );
     }
 }

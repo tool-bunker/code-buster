@@ -58,27 +58,30 @@ fn non_runtime_collections(
                 .map(|specifiers| offset + specifiers.start()..offset + specifiers.end()),
         );
     }
-    if !tables {
-        return;
+    if tables {
+        ranges.extend(static_number_table_ranges(source, &active, offset));
     }
-    for table in CONST_NUMBER_TABLE.captures_iter(&active) {
-        let (Some(declaration), Some(values)) = (table.get(0), table.name("values")) else {
-            continue;
-        };
+}
+
+fn static_number_table_ranges<'a>(
+    source: &'a str,
+    active: &'a str,
+    offset: usize,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    CONST_NUMBER_TABLE.captures_iter(active).filter_map(move |table| {
+        let declaration = table.get(0)?;
+        let values = table.name("values")?;
         let prefix = active[..declaration.start()]
             .rsplit(['\n', ';'])
             .next()
             .unwrap_or_default()
             .trim();
         let suffix = active[declaration.end()..].trim_start();
-        if !matches!(prefix, "" | "export")
-            || !(suffix.starts_with(';') || suffix.is_empty())
-            || !is_static_number_table(&source[values.range()])
-        {
-            continue;
-        }
-        ranges.push(offset + values.start() - 1..offset + values.end() + 1);
-    }
+        (matches!(prefix, "" | "export")
+            && (suffix.starts_with(';') || suffix.is_empty())
+            && is_static_number_table(&source[values.range()]))
+        .then_some(offset + values.start() - 1..offset + values.end() + 1)
+    })
 }
 
 fn is_static_number_table(values: &str) -> bool {

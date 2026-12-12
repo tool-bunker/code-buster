@@ -8,8 +8,7 @@ use super::{
     is_void_html_element, line_at,
 };
 use crate::languages::functions::{
-    javascript_regex_literal_end_after_token, javascript_token_allows_regex,
-    mask_javascript_strings_and_comments,
+    javascript_braced_expression_end, mask_javascript_strings_and_comments,
 };
 
 #[path = "svelte_imports.rs"]
@@ -28,71 +27,176 @@ pub(super) fn unlabelled_lines(
     project_labels: &ProjectLabels<'_>,
 ) -> BTreeSet<usize> {
     let bindings = SdkBindings::from_component(source, markup);
-    let scopes = if bindings.fields.is_empty()
-        && bindings.labels.is_empty()
-        && bindings.inputs.is_empty()
-        && !project_labels.has_bindings(path)
-    {
+    let scopes = if bindings.is_empty() && !project_labels.has_bindings(path) {
         TemplateScopes::default()
     } else {
         TemplateScopes::new(markup)
     };
-    let mut projected_labels = project_labels.labelled_inputs(path, markup, &scopes);
-    projected_labels.extend(project_labels.delegated_inputs(path));
-    let mut labels = LabelIndex::default();
-    for tag in MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "label") {
-        for attr in attributes(tag.raw).filter(|attr| attr.name == "for" && !attr.value.is_empty())
-        {
-            if attr.dynamic {
-                labels.bound_targets.insert(attr.value);
-            } else {
-                labels.targets.insert(attr.value);
+    let mut projected = project_labels.labelled_inputs(path, markup, &scopes);
+    projected.extend(project_labels.delegated_inputs(path));
+    let mut labels = LabelAssociations {
+        projected,
+        ..LabelAssociations::default()
+    };
+    let mut findings = BTreeSet::new();
+    let mut pending = Vec::new();
+    for tag in MarkupTagScanner::svelte(markup) {
+        let Some(kind) = labels.visit_tag(markup, &tag, &bindings, &scopes) else {
+            continue;
+        };
+        match InputName::for_tag(&tag, markup, &labels, kind) {
+            InputName::Proven | InputName::Opaque => {}
+            InputName::PendingTarget => pending.push((tag.start, tag.raw)),
+            InputName::Missing => {
+                findings.insert(line_at(markup, tag.start));
             }
         }
     }
-    let mut findings = BTreeSet::new();
-    let mut labelled_control = None;
-    let mut native_labels = Vec::new();
-    for tag in MarkupTagScanner::svelte(markup) {
+    // Explicit labels can follow the control; only unresolved IDs need a second look.
+    findings.extend(
+        pending
+            .into_iter()
+            .filter(|(_, raw)| !labels.labels_tag(raw))
+            .map(|(start, _)| line_at(markup, start)),
+    );
+    findings
+}
+
+#[derive(Default)]
+struct LabelAssociations<'a> {
+    explicit: LabelIndex<'a>,
+    depth: usize,
+    implicit: Option<usize>,
+    projected: BTreeSet<usize>,
+    field_input: Option<usize>,
+}
+
+impl<'a> LabelAssociations<'a> {
+    fn visit_tag(
+        &mut self,
+        markup: &str,
+        tag: &MarkupTag<'a>,
+        bindings: &SdkBindings<'_>,
+        scopes: &TemplateScopes<'_>,
+    ) -> Option<InputKind> {
         if tag.name == "label" {
-            if tag.closing {
-                native_labels.pop();
-            } else if !tag.self_closing {
-                native_labels.push(!attributes(tag.raw).any(|attr| attr.name == "for"));
-            }
+            self.visit_label(tag);
+            return None;
         }
         if tag.closing {
-            continue;
-        }
-        if scopes.shadows(tag.name, tag.start) {
-            continue;
+            return None;
         }
         if bindings.fields.contains(tag.name) {
-            labelled_control = bindings.labelled_field_input(markup, &tag, &scopes);
-            continue;
+            if !scopes.shadows(tag.name, tag.start) {
+                self.field_input = bindings.labelled_field_input(markup, tag, scopes);
+            }
+            return None;
         }
-        if !bindings.is_input(tag.name) || labelled_control == Some(tag.start) {
-            continue;
+        let kind = bindings.input_kind(tag.name)?;
+        (!self.covers(tag.start)
+            && !scopes.shadows(tag.name, tag.start)
+            && !input_does_not_require_label(tag.raw))
+        .then_some(kind)
+    }
+
+    fn covers(&self, at: usize) -> bool {
+        self.implicit.is_some() || self.field_input == Some(at) || self.projected.contains(&at)
+    }
+
+    fn visit_label(&mut self, tag: &MarkupTag<'a>) {
+        if tag.closing {
+            if self.implicit == Some(self.depth) {
+                self.implicit = None;
+            }
+            self.depth = self.depth.saturating_sub(1);
+            return;
         }
-        if bindings.inputs.contains(tag.name) && custom_render(markup, &tag) {
-            continue;
+        let mut has_for = false;
+        for attr in attributes(tag.raw).filter(|attr| attr.name == "for") {
+            has_for = true;
+            if !attr.value.is_empty() {
+                if attr.dynamic {
+                    self.explicit.bound_targets.insert(attr.value);
+                } else {
+                    self.explicit.targets.insert(attr.value);
+                }
+            }
         }
-        let labelled = projected_labels.contains(&tag.start)
-            || native_labels.iter().any(|implicit| *implicit)
-            || attributes(tag.raw).any(|attr| {
-                attr.name == "..."
-                    || attr.name == "id"
-                        && if attr.dynamic {
-                            labels.bound_targets.contains(attr.value)
-                        } else {
-                            labels.targets.contains(attr.value)
-                        }
-            });
-        if !(labelled || input_does_not_require_label(tag.raw) || input_has_title(tag.raw, true)) {
-            findings.insert(line_at(markup, tag.start));
+        if !tag.self_closing {
+            self.depth += 1;
+            if !has_for && self.implicit.is_none() {
+                self.implicit = Some(self.depth);
+            }
         }
     }
-    findings
+
+    fn matches_id(&self, attr: &SvelteAttribute<'_>) -> bool {
+        if attr.dynamic {
+            self.explicit.bound_targets.contains(attr.value)
+        } else {
+            self.explicit.targets.contains(attr.value)
+        }
+    }
+
+    fn labels_tag(&self, tag: &str) -> bool {
+        !(self.explicit.targets.is_empty() && self.explicit.bound_targets.is_empty())
+            && attributes(tag).any(|attr| attr.name == "id" && self.matches_id(&attr))
+    }
+}
+
+enum InputKind {
+    Native,
+    Sdk,
+}
+
+impl InputKind {
+    fn opaque_attribute(&self, name: &str) -> bool {
+        name == "..." || matches!(self, Self::Sdk) && name == "render"
+    }
+}
+
+enum InputName {
+    Proven,
+    Opaque,
+    PendingTarget,
+    Missing,
+}
+
+impl InputName {
+    fn for_tag(
+        tag: &MarkupTag<'_>,
+        markup: &str,
+        labels: &LabelAssociations<'_>,
+        kind: InputKind,
+    ) -> Self {
+        let evidence = Self::from_attributes(tag.raw, labels, &kind);
+        if matches!(evidence, Self::Missing | Self::PendingTarget)
+            && matches!(kind, InputKind::Sdk)
+            && custom_render_snippet(markup, tag)
+        {
+            Self::Opaque
+        } else {
+            evidence
+        }
+    }
+
+    fn from_attributes(tag: &str, labels: &LabelAssociations<'_>, kind: &InputKind) -> Self {
+        let mut title = None;
+        let mut duplicate_title = false;
+        let mut evidence = Self::Missing;
+        for attr in attributes(tag) {
+            match attr.name {
+                "id" if labels.matches_id(&attr) => return Self::Proven,
+                "id" if !attr.value.is_empty() => evidence = Self::PendingTarget,
+                "title" => duplicate_title |= title.replace(attr).is_some(),
+                name if kind.opaque_attribute(name) => return Self::Opaque,
+                _ => {}
+            }
+        }
+        title
+            .filter(|attr| !duplicate_title && title_supplies_name(*attr, true))
+            .map_or(evidence, |_| Self::Proven)
+    }
 }
 
 #[derive(Default)]
@@ -110,48 +214,29 @@ impl<'a> SdkBindings<'a> {
         let mut module = Self::default();
         let mut instance = Self::default();
         let mut instance_scripts = Vec::new();
-        let mut ancestors = Vec::new();
-        for tag in MarkupTagScanner::svelte(markup) {
-            if tag.closing {
-                if let Some(index) = ancestors.iter().rposition(|name| *name == tag.name) {
-                    ancestors.truncate(index);
-                }
-                continue;
-            }
-            if tag.name == "script" && ancestors.is_empty() {
-                let Some(close) = SCRIPT_CLOSE.find(&source[tag.end..]) else {
-                    continue;
-                };
-                let body = &source[tag.end..tag.end + close.start()];
-                if attributes(tag.raw).any(|attr| attr.name == "module")
-                    || attribute(tag.raw, "context") == "module"
-                {
-                    module.add_imports(body);
-                } else {
-                    instance_scripts.push(body);
-                    instance.add_imports(body);
-                }
-            }
-            if !tag.self_closing && !native_void(tag.name) {
-                ancestors.push(tag.name);
+        for (tag, body) in top_level_scripts(source, markup) {
+            if attributes(tag.raw).any(|attr| attr.name == "module")
+                || attribute(tag.raw, "context") == "module"
+            {
+                module.add_imports(body);
+            } else {
+                instance_scripts.push(body);
+                instance.add_imports(body);
             }
         }
         for script in instance_scripts {
+            if module.is_empty() {
+                break;
+            }
             let active = mask_javascript_strings_and_comments(script);
             for binding in SCRIPT_BINDING.captures_iter(&active) {
                 let Some(names) = binding.get(1).or_else(|| binding.get(2)) else {
                     continue;
                 };
                 let names = names.as_str();
-                module
-                    .fields
-                    .retain(|name| !contains_identifier(names, name));
-                module
-                    .labels
-                    .retain(|name| !contains_identifier(names, name));
-                module
-                    .inputs
-                    .retain(|name| !contains_identifier(names, name));
+                for names_in_role in [&mut module.fields, &mut module.labels, &mut module.inputs] {
+                    names_in_role.retain(|name| !contains_identifier(names, name));
+                }
             }
         }
         module.fields.extend(instance.fields);
@@ -208,8 +293,16 @@ impl<'a> SdkBindings<'a> {
         };
     }
 
-    fn is_input(&self, name: &str) -> bool {
-        name == "input" || self.inputs.contains(name)
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.labels.is_empty() && self.inputs.is_empty()
+    }
+
+    fn input_kind(&self, name: &str) -> Option<InputKind> {
+        if name == "input" {
+            Some(InputKind::Native)
+        } else {
+            self.inputs.contains(name).then_some(InputKind::Sdk)
+        }
     }
 
     fn labelled_field_input(
@@ -227,10 +320,10 @@ impl<'a> SdkBindings<'a> {
         let input = if self.labels.contains(first.name) {
             let after_label = self.label_end(&mut tags, &first, scopes)?;
             let input = adjacent_tag(&mut tags, after_label)?;
-            empty_control_end(&mut tags, &input)?;
+            empty_tag_end(&mut tags, &input)?;
             input
         } else {
-            let after_input = empty_control_end(&mut tags, &first)?;
+            let after_input = empty_tag_end(&mut tags, &first)?;
             let label = adjacent_tag(&mut tags, after_input)?;
             self.label_end(&mut tags, &label, scopes)?;
             first
@@ -259,20 +352,17 @@ impl<'a> SdkBindings<'a> {
             return None;
         }
         let markup = tags.source;
-        for tag in tags {
-            if tag.name == label.name {
-                let body = &markup[label.end..tag.start];
-                // Explicit aria-labelledby references include hidden label subtrees.
-                return (tag.closing
-                    && !body.contains("{#")
-                    && label_has_text(body, label_is_hidden(label.raw)))
-                .then_some(tag.end);
-            }
-            if self.fields.contains(tag.name) || self.is_input(tag.name) {
-                return None;
-            }
-        }
-        None
+        let close = tags
+            .find(|tag| {
+                tag.name == label.name
+                    || self.fields.contains(tag.name)
+                    || self.input_kind(tag.name).is_some()
+            })
+            .filter(|tag| tag.closing && tag.name == label.name)?;
+        let body = &markup[label.end..close.start];
+        // Explicit aria-labelledby references include hidden label subtrees.
+        (!body.contains("{#") && label_has_text(body, label_is_hidden(label.raw)))
+            .then_some(close.end)
     }
 
     fn closes_field_with_no_other_input(
@@ -284,7 +374,9 @@ impl<'a> SdkBindings<'a> {
             if self.fields.contains(tag.name) {
                 return tag.closing && tag.name == field_name;
             }
-            if !tag.closing && (self.is_input(tag.name) || self.labels.contains(tag.name)) {
+            if !tag.closing
+                && (self.input_kind(tag.name).is_some() || self.labels.contains(tag.name))
+            {
                 return false;
             }
         }
@@ -327,6 +419,40 @@ fn native_void(name: &str) -> bool {
     !name.bytes().any(|byte| byte.is_ascii_uppercase()) && is_void_html_element(name)
 }
 
+fn script_body<'a>(source: &'a str, tag: &MarkupTag<'_>) -> Option<&'a str> {
+    let tail = &source[tag.end..];
+    Some(&tail[..SCRIPT_CLOSE.find(tail)?.start()])
+}
+
+fn module_script(tag: &MarkupTag<'_>) -> bool {
+    attributes(tag.raw)
+        .any(|attr| attr.name == "module" || attr.name == "context" && attr.value == "module")
+}
+
+fn top_level_scripts<'a, 'markup>(
+    source: &'a str,
+    markup: &'markup str,
+) -> impl Iterator<Item = (MarkupTag<'markup>, &'a str)> {
+    let mut ancestors = Vec::new();
+    MarkupTagScanner::svelte(markup).filter_map(move |tag| {
+        if tag.closing {
+            if let Some(index) = ancestors.iter().rposition(|name| *name == tag.name) {
+                ancestors.truncate(index);
+            }
+            return None;
+        }
+        let script = if tag.name == "script" && ancestors.is_empty() {
+            Some(script_body(source, &tag)?)
+        } else {
+            None
+        };
+        if !tag.self_closing && !native_void(tag.name) {
+            ancestors.push(tag.name);
+        }
+        script.map(|script| (tag, script))
+    })
+}
+
 struct TemplateScope<'a> {
     name: &'a str,
     start: usize,
@@ -356,41 +482,20 @@ impl<'a> TemplateScopes<'a> {
     fn new(markup: &'a str) -> Self {
         let mut result = Self::default();
         let mut stack = Vec::new();
-        let mut cursor = 0;
-        while cursor < markup.len() {
-            match markup.as_bytes()[cursor] {
-                b'<' => {
-                    if let Some(end) = result.record_tag(markup, cursor, &mut stack) {
-                        cursor = end;
-                        continue;
-                    }
+        for token in template_tokens(markup) {
+            match token {
+                Ok(TemplateToken::Tag(tag)) => result.record_tag(&tag, &mut stack),
+                Ok(TemplateToken::Expression { source, span }) => {
+                    result.record_expression(source.trim(), span, markup.len(), &mut stack);
                 }
-                b'{' => {
-                    let Some(end) = expression_end(markup, cursor) else {
-                        break;
-                    };
-                    let expression = markup[cursor + 1..end - 1].trim();
-                    result.record_expression(expression, cursor..end, markup.len(), &mut stack);
-                    cursor = end;
-                    continue;
-                }
-                _ => {}
+                Err(()) => break,
             }
-            cursor += 1;
         }
         result.finish(&mut stack, 0, markup.len());
         result
     }
 
-    fn record_tag(
-        &mut self,
-        markup: &'a str,
-        offset: usize,
-        stack: &mut Vec<TemplateScope<'a>>,
-    ) -> Option<usize> {
-        let mut tags = MarkupTagScanner::svelte(markup);
-        tags.cursor = offset;
-        let tag = tags.next().filter(|tag| tag.start == offset)?;
+    fn record_tag(&mut self, tag: &MarkupTag<'a>, stack: &mut Vec<TemplateScope<'a>>) {
         if tag.closing {
             self.close(stack, tag.name, tag.start);
         } else if !tag.self_closing && !native_void(tag.name) {
@@ -410,7 +515,6 @@ impl<'a> TemplateScopes<'a> {
                     .collect(),
             });
         }
-        Some(tag.end)
     }
 
     fn record_expression(
@@ -589,113 +693,72 @@ impl<'a> TemplateScopes<'a> {
 }
 
 pub(super) fn expression_end(source: &str, start: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut index = start + 1;
-    let mut depth = 1usize;
-    let mut templates = Vec::new();
-    let mut in_template = false;
-    let mut regex_allowed = true;
-    while let Some(&byte) = bytes.get(index) {
-        if in_template {
-            match byte {
-                b'\\' => index += 1 + usize::from(index + 1 < bytes.len()),
-                b'`' => {
-                    depth = templates.pop()?;
-                    in_template = false;
-                    regex_allowed = false;
-                    index += 1;
-                }
-                b'$' if bytes.get(index + 1) == Some(&b'{') => {
-                    depth = 1;
-                    in_template = false;
-                    regex_allowed = true;
-                    index += 2;
-                }
-                _ => index += 1,
-            }
-            continue;
-        }
-        match byte {
-            b'`' => {
-                templates.push(depth);
-                in_template = true;
-                index += 1;
-                continue;
-            }
-            b'\'' | b'"' => {
-                let quote = byte;
-                index += 1;
-                while let Some(&byte) = bytes.get(index) {
-                    index += 1;
-                    if byte == b'\\' {
-                        index += usize::from(index < bytes.len());
-                    } else if byte == quote {
-                        break;
-                    }
-                }
-                regex_allowed = false;
-                continue;
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                let end = source[index..].find("*/")?;
-                index += end + 2;
-                continue;
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index += source[index..].find('\n')?;
-                continue;
-            }
-            b'/' => {
-                let closes_block = index == start + 1
-                    && matches!(
-                        source[index + 1..]
-                            .split(|character: char| character.is_ascii_whitespace()
-                                || character == '}')
-                            .next(),
-                        Some("if" | "each" | "await" | "key" | "snippet")
-                    );
-                if !closes_block
-                    && let Some(end) =
-                        javascript_regex_literal_end_after_token(source, index, regex_allowed)
-                {
-                    index = end;
-                    regex_allowed = false;
-                    continue;
-                }
-            }
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    if templates.is_empty() {
-                        return Some(index + 1);
-                    }
-                    in_template = true;
-                }
-            }
-            _ => {}
-        }
-        if byte.is_ascii_whitespace() {
-            index += 1;
-            continue;
-        }
-        let token_start = index;
-        index += 1;
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80 {
-            while bytes.get(index).is_some_and(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || *byte >= 0x80
-            }) {
-                index += 1;
-            }
-        } else if matches!(byte, b'+' | b'-') && bytes.get(index) == Some(&byte) {
-            index += 1;
-        }
-        regex_allowed = javascript_token_allows_regex(&source[token_start..index], regex_allowed);
-    }
-    None
+    let first_slash_is_directive = source
+        .get(start..)
+        .and_then(|expression| expression.strip_prefix("{/"))
+        .is_some_and(svelte_block_close);
+    javascript_braced_expression_end(source, start, first_slash_is_directive)
 }
 
+fn svelte_block_close(after_slash: &str) -> bool {
+    matches!(
+        after_slash
+            .split(|character: char| character.is_ascii_whitespace() || character == '}')
+            .next(),
+        Some("if" | "each" | "await" | "key" | "snippet")
+    )
+}
+
+enum TemplateToken<'a> {
+    Tag(MarkupTag<'a>),
+    Expression {
+        source: &'a str,
+        span: std::ops::Range<usize>,
+    },
+}
+
+fn template_tokens(markup: &str) -> impl Iterator<Item = Result<TemplateToken<'_>, ()>> {
+    let mut cursor = 0;
+    let mut tags = MarkupTagScanner::svelte(markup);
+    std::iter::from_fn(move || {
+        while let Some(&byte) = markup.as_bytes().get(cursor) {
+            match byte {
+                b'<' => {
+                    tags.cursor = cursor;
+                    if let Some(tag) = tags.next().filter(|tag| tag.start == cursor) {
+                        cursor = tag.end;
+                        return Some(Ok(TemplateToken::Tag(tag)));
+                    }
+                }
+                b'{' => {
+                    let start = cursor;
+                    let Some(end) = expression_end(markup, start) else {
+                        cursor = markup.len();
+                        return Some(Err(()));
+                    };
+                    cursor = end;
+                    return Some(Ok(TemplateToken::Expression {
+                        source: &markup[start + 1..end - 1],
+                        span: start..end,
+                    }));
+                }
+                _ => {}
+            }
+            cursor += 1;
+        }
+        None
+    })
+}
+
+fn template_expressions(markup: &str) -> impl Iterator<Item = Result<&str, ()>> {
+    template_tokens(markup).filter_map(|token| match token {
+        Ok(TemplateToken::Tag(_)) => None,
+        Ok(TemplateToken::Expression { source, .. }) => Some(Ok(source)),
+        Err(()) => Some(Err(())),
+    })
+}
+
+#[derive(Clone, Copy)]
 struct SvelteAttribute<'a> {
     name: &'a str,
     value: &'a str,
@@ -703,81 +766,84 @@ struct SvelteAttribute<'a> {
 }
 
 fn attributes(tag: &str) -> impl Iterator<Item = SvelteAttribute<'_>> {
-    let mut cursor = tag
-        .find(|character: char| character.is_ascii_whitespace() || matches!(character, '/' | '>'))
+    let name_end = tag
+        .bytes()
+        .position(attribute_separator)
         .unwrap_or(tag.len());
+    let mut remaining = &tag[name_end..];
     std::iter::from_fn(move || {
-        let bytes = tag.as_bytes();
-        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-            cursor += 1;
-        }
-        if matches!(bytes.get(cursor), None | Some(b'/' | b'>')) {
-            return None;
-        }
-        if bytes[cursor] == b'{' {
-            let end = expression_end(tag, cursor)?;
-            let name = tag[cursor + 1..end - 1].trim();
-            cursor = end;
-            return Some(SvelteAttribute {
-                name: if name.starts_with("...") { "..." } else { name },
-                value: name,
-                dynamic: true,
-            });
-        }
-        let start = cursor;
-        while bytes
-            .get(cursor)
-            .is_some_and(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'=' | b'/' | b'>'))
-        {
-            cursor += 1;
-        }
-        let name = &tag[start..cursor];
-        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-            cursor += 1;
-        }
-        let mut value = "";
-        let mut dynamic = false;
-        if bytes.get(cursor) == Some(&b'=') {
-            cursor += 1;
-            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-                cursor += 1;
+        let rest = remaining.trim_ascii_start();
+        match rest.as_bytes().first()? {
+            b'/' | b'>' => None,
+            b'{' => {
+                let (value, tail) = braced_attribute(rest)?;
+                remaining = tail;
+                let name = if value.starts_with("...") {
+                    "..."
+                } else {
+                    value
+                };
+                Some(SvelteAttribute {
+                    name,
+                    value,
+                    dynamic: true,
+                })
             }
-            let start = cursor;
-            match bytes.get(cursor) {
-                Some(b'{') => {
-                    cursor = expression_end(tag, cursor)?;
-                    value = tag[start + 1..cursor - 1].trim();
-                    dynamic = true;
-                }
-                Some(quote @ (b'\'' | b'"')) => {
-                    let quote = *quote;
-                    cursor += 1;
-                    while bytes.get(cursor).is_some_and(|byte| *byte != quote) {
-                        cursor += 1;
-                    }
-                    value = &tag[start + 1..cursor];
-                    if value.starts_with('{') && expression_end(value, 0) == Some(value.len()) {
-                        value = value[1..value.len() - 1].trim();
-                        dynamic = true;
-                    }
-                    cursor += usize::from(cursor < bytes.len());
-                }
-                _ => {
-                    while bytes.get(cursor).is_some_and(|byte| {
-                        !byte.is_ascii_whitespace() && !matches!(byte, b'/' | b'>')
-                    }) {
-                        cursor += 1;
-                    }
-                    value = &tag[start..cursor];
-                }
+            _ => {
+                let end = rest
+                    .bytes()
+                    .position(|byte| byte == b'=' || attribute_separator(byte))
+                    .unwrap_or(rest.len());
+                let (name, tail) = rest.split_at(end);
+                let tail = tail.trim_ascii_start();
+                let (value, dynamic, tail) = match tail.strip_prefix('=') {
+                    Some(value) => attribute_value(value.trim_ascii_start())?,
+                    None => ("", false, tail),
+                };
+                remaining = tail;
+                Some(SvelteAttribute {
+                    name,
+                    value,
+                    dynamic,
+                })
             }
         }
-        Some(SvelteAttribute {
-            name,
-            value,
-            dynamic,
-        })
     })
+}
+
+fn attribute_separator(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>')
+}
+
+fn braced_attribute(source: &str) -> Option<(&str, &str)> {
+    let end = expression_end(source, 0)?;
+    Some((source[1..end - 1].trim(), &source[end..]))
+}
+
+fn attribute_value(source: &str) -> Option<(&str, bool, &str)> {
+    match source.as_bytes().first() {
+        Some(b'{') => {
+            let (value, tail) = braced_attribute(source)?;
+            Some((value, true, tail))
+        }
+        Some(&quote @ (b'\'' | b'"')) => {
+            let body = &source[1..];
+            let (value, tail) = body.split_once(char::from(quote)).unwrap_or((body, ""));
+            if value.starts_with('{')
+                && let Some((expression, "")) = braced_attribute(value)
+            {
+                return Some((expression, true, tail));
+            }
+            Some((value, false, tail))
+        }
+        _ => {
+            let end = source
+                .bytes()
+                .position(attribute_separator)
+                .unwrap_or(source.len());
+            Some((&source[..end], false, &source[end..]))
+        }
+    }
 }
 
 pub(super) fn input_has_title(tag: &str, svelte: bool) -> bool {
@@ -794,32 +860,38 @@ pub(super) fn input_has_title(tag: &str, svelte: bool) -> bool {
     if titles.next().is_some() {
         return false;
     }
-    if title.dynamic {
-        return svelte
-            && literal_title_expression(title.value)
-                .is_some_and(|value| title_has_text(value, false));
+    title_supplies_name(title, svelte)
+}
+
+fn title_supplies_name(title: SvelteAttribute<'_>, svelte: bool) -> bool {
+    match (svelte, title.dynamic) {
+        (true, true) => literal_title_has_text(title.value),
+        (true, false) => interpolated_title_has_text(title.value).unwrap_or(false),
+        (false, true) => false,
+        (false, false) => {
+            !title.value.contains(['{', '}'])
+                && !title.value.contains("<%")
+                && title_has_text(title.value, true)
+        }
     }
-    if !svelte {
-        return !title.value.contains(['{', '}'])
-            && !title.value.contains("<%")
-            && title_has_text(title.value, true);
-    }
-    let mut rest = title.value;
+}
+
+fn interpolated_title_has_text(mut rest: &str) -> Option<bool> {
     let mut named = false;
     while let Some(start) = rest.find('{') {
-        named |= title_has_text(&rest[..start], true);
-        let Some(end) = expression_end(rest, start) else {
-            return false;
-        };
+        let end = expression_end(rest, start)?;
         let expression = rest[start + 1..end - 1].trim();
         if expression.starts_with(['#', ':', '/', '@']) {
-            return false;
+            return None;
         }
-        named |=
-            literal_title_expression(expression).is_some_and(|value| title_has_text(value, false));
+        named = named || title_has_text(&rest[..start], true) || literal_title_has_text(expression);
         rest = &rest[end..];
     }
-    named || title_has_text(rest, true)
+    Some(named || title_has_text(rest, true))
+}
+
+fn literal_title_has_text(expression: &str) -> bool {
+    literal_title_expression(expression).is_some_and(|value| title_has_text(value, false))
 }
 
 fn literal_title_expression(expression: &str) -> Option<&str> {
@@ -915,10 +987,7 @@ fn overrides(tag: &str, names: &[&str]) -> bool {
     attributes(tag).any(|attr| attr.name == "..." || names.contains(&attr.name))
 }
 
-fn custom_render(markup: &str, tag: &MarkupTag<'_>) -> bool {
-    if overrides(tag.raw, &["render"]) {
-        return true;
-    }
+fn custom_render_snippet(markup: &str, tag: &MarkupTag<'_>) -> bool {
     if !tag.self_closing {
         let mut tags = MarkupTagScanner::svelte(markup);
         tags.cursor = tag.end;
@@ -938,8 +1007,9 @@ fn label_is_hidden(tag: &str) -> bool {
                 .split_once(':')
                 .is_some_and(|(property, value)| hidden_style(property.trim(), value.trim()))
         }),
-        "style:display" => attr.dynamic || hidden_style("display", attr.value),
-        "style:visibility" => attr.dynamic || hidden_style("visibility", attr.value),
+        "style:display" | "style:visibility" => {
+            attr.dynamic || hidden_style(&attr.name[6..], attr.value)
+        }
         _ => false,
     })
 }
@@ -951,27 +1021,47 @@ fn hidden_style(property: &str, value: &str) -> bool {
             && (value.eq_ignore_ascii_case("hidden") || value.eq_ignore_ascii_case("collapse"))
 }
 
+#[derive(Default)]
+struct HiddenAncestors<'a> {
+    tags: Vec<&'a str>,
+    first_hidden: Option<usize>,
+}
+
+impl<'a> HiddenAncestors<'a> {
+    fn visit(&mut self, tag: &MarkupTag<'a>, is_hidden: impl FnOnce(&str) -> bool) {
+        if tag.closing {
+            if let Some(index) = self.tags.iter().rposition(|name| *name == tag.name) {
+                if self.first_hidden.is_some_and(|hidden| index <= hidden) {
+                    self.first_hidden = None;
+                }
+                self.tags.truncate(index);
+            }
+        } else if !tag.self_closing && !native_void(tag.name) {
+            if self.first_hidden.is_none() && is_hidden(tag.raw) {
+                self.first_hidden = Some(self.tags.len());
+            }
+            self.tags.push(tag.name);
+        }
+    }
+
+    fn hidden(&self) -> bool {
+        self.first_hidden.is_some()
+    }
+}
+
 fn label_has_text(markup: &str, include_hidden: bool) -> bool {
-    let mut hidden = Vec::new();
+    let mut ancestors = HiddenAncestors::default();
     let mut after = 0;
     for tag in MarkupTagScanner::svelte(markup) {
-        if (include_hidden || !hidden.iter().any(|(_, hidden)| *hidden))
-            && visible_text(&markup[after..tag.start])
-        {
+        if !ancestors.hidden() && visible_text(&markup[after..tag.start]) {
             return true;
         }
         if !include_hidden {
-            if tag.closing {
-                if let Some(index) = hidden.iter().rposition(|(name, _)| *name == tag.name) {
-                    hidden.truncate(index);
-                }
-            } else if !tag.self_closing && !native_void(tag.name) {
-                hidden.push((tag.name, label_is_hidden(tag.raw)));
-            }
+            ancestors.visit(&tag, label_is_hidden);
         }
         after = tag.end;
     }
-    (include_hidden || !hidden.iter().any(|(_, hidden)| *hidden)) && visible_text(&markup[after..])
+    !ancestors.hidden() && visible_text(&markup[after..])
 }
 
 fn visible_text(source: &str) -> bool {
@@ -1012,47 +1102,24 @@ fn after_keyword<'a>(source: &'a str, keyword: &str) -> Option<&'a str> {
 }
 
 fn has_render_snippet(markup: &str) -> bool {
-    let mut cursor = 0;
-    while cursor < markup.len() {
-        match markup.as_bytes()[cursor] {
-            b'<' => {
-                let mut tags = MarkupTagScanner::svelte(markup);
-                tags.cursor = cursor;
-                if let Some(tag) = tags.next().filter(|tag| tag.start == cursor) {
-                    cursor = tag.end;
-                    continue;
-                }
-            }
-            b'{' => {
-                let Some(end) = expression_end(markup, cursor) else {
-                    return false;
-                };
-                let expression = markup[cursor + 1..end - 1].trim();
-                if let Some(snippet) = after_keyword(expression, "#snippet") {
-                    if snippet
-                        .split_once('(')
-                        .is_some_and(|(name, _)| name.trim() == "render")
-                    {
-                        return true;
-                    }
-                }
-                cursor = end;
-                continue;
-            }
-            _ => {}
-        }
-        cursor += 1;
-    }
-    false
+    template_expressions(markup)
+        .map_while(Result::ok)
+        .any(|expression| {
+            after_keyword(expression.trim(), "#snippet").is_some_and(|snippet| {
+                snippet
+                    .split_once('(')
+                    .is_some_and(|(name, _)| name.trim() == "render")
+            })
+        })
 }
 
-fn empty_control_end(tags: &mut MarkupTagScanner<'_>, control: &MarkupTag<'_>) -> Option<usize> {
-    if control.self_closing {
-        return Some(control.end);
+fn empty_tag_end(tags: &mut MarkupTagScanner<'_>, open: &MarkupTag<'_>) -> Option<usize> {
+    if open.self_closing {
+        return Some(open.end);
     }
     let closing = tags.next()?;
     (closing.closing
-        && closing.name == control.name
-        && tags.source[control.end..closing.start].trim().is_empty())
+        && closing.name == open.name
+        && tags.source[open.end..closing.start].trim().is_empty())
     .then_some(closing.end)
 }

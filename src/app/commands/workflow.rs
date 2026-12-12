@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::findings::{Finding, Severity};
@@ -11,25 +13,15 @@ pub enum WorkflowOutcome {
 }
 
 pub fn execute_plan(options: &PreviewOptions) -> Result<(), String> {
-    let run = summary_command::analyze(options)?;
-    let mut groups = Vec::<(&str, Vec<&Finding>)>::new();
-    for finding in &run.findings {
-        if let Some((_, findings)) = groups
-            .iter_mut()
-            .find(|(code, _)| *code == finding.code.as_str())
-        {
-            findings.push(finding);
-        } else {
-            groups.push((&finding.code, vec![finding]));
-        }
-    }
+    let run = summary_command::analyze_review(options)?;
+    let groups = plan_groups(&run.findings);
     let mut prioritized = (0..groups.len()).collect::<Vec<_>>();
     crate::analysis_engine::dart_sort_indices(&mut prioritized, &|left, right| {
-        let (left_code, left_findings) = &groups[left];
-        let (right_code, right_findings) = &groups[right];
-        priority_rank(left_code)
-            .cmp(&priority_rank(right_code))
-            .then_with(|| right_findings.len().cmp(&left_findings.len()))
+        let left = &groups[left];
+        let right = &groups[right];
+        left.rank
+            .cmp(&right.rank)
+            .then_with(|| right.findings.len().cmp(&left.findings.len()))
     });
 
     super::write_report(options, |writer| {
@@ -39,41 +31,75 @@ pub fn execute_plan(options: &PreviewOptions) -> Result<(), String> {
             return Ok(());
         }
         for (index, group_index) in prioritized.iter().enumerate() {
-            let (code, findings) = &groups[*group_index];
-            let worst = worst_severity(findings);
-            writeln!(
-                writer,
-                "{}. {} ({} finding{}, severity: {}, confidence: {})",
-                index + 1,
-                plan_title(code),
-                findings.len(),
-                if findings.len() == 1 { "" } else { "s" },
-                worst.as_str(),
-                if *code == "feature-flag" {
-                    "medium"
-                } else {
-                    "high"
-                }
-            )?;
-            writeln!(writer, "   why: {}", action_why(code))?;
-            writeln!(writer, "   suggestion: {}", action_suggestion(code))?;
-            for finding in findings.iter().take(5) {
-                writeln!(
-                    writer,
-                    "   - {}:{} {}",
-                    finding.path, finding.line, finding.message
-                )?;
-            }
-            if findings.len() > 5 {
-                writeln!(writer, "   - ... {} more", findings.len() - 5)?;
-            }
+            write_plan_group(writer, index + 1, &groups[*group_index])?;
         }
         Ok(())
     })
 }
 
+struct PlanGroup<'a> {
+    code: &'a str,
+    rank: u16,
+    findings: Vec<&'a Finding>,
+}
+
+fn plan_groups(findings: &[Finding]) -> Vec<PlanGroup<'_>> {
+    let mut groups = Vec::<PlanGroup<'_>>::new();
+    let mut indices = BTreeMap::new();
+    for finding in findings {
+        let code = finding.code.as_str();
+        let index = *indices.entry(code).or_insert_with(|| {
+            let index = groups.len();
+            groups.push(PlanGroup {
+                code,
+                rank: priority_rank(code),
+                findings: Vec::new(),
+            });
+            index
+        });
+        groups[index].findings.push(finding);
+    }
+    groups
+}
+
+fn write_plan_group(
+    writer: &mut dyn std::io::Write,
+    index: usize,
+    group: &PlanGroup<'_>,
+) -> std::io::Result<()> {
+    let PlanGroup { code, findings, .. } = group;
+    let worst = worst_severity(findings);
+    writeln!(
+        writer,
+        "{}. {} ({} finding{}, severity: {}, confidence: {})",
+        index,
+        plan_title(code),
+        findings.len(),
+        if findings.len() == 1 { "" } else { "s" },
+        worst.as_str(),
+        if *code == "feature-flag" {
+            "medium"
+        } else {
+            "high"
+        }
+    )?;
+    writeln!(writer, "   why: {}", action_why(code))?;
+    writeln!(writer, "   suggestion: {}", action_suggestion(code))?;
+    for finding in findings.iter().take(5) {
+        writeln!(
+            writer,
+            "   - {}:{} {}",
+            finding.path, finding.line, finding.message
+        )?;
+    }
+    if findings.len() > 5 {
+        writeln!(writer, "   - ... {} more", findings.len() - 5)?;
+    }
+    Ok(())
+}
+
 pub fn execute_actions(options: &PreviewOptions) -> Result<WorkflowOutcome, String> {
-    let run = summary_command::analyze(options)?;
+    let run = summary_command::analyze_review(options)?;
     let actions = run
         .findings
         .iter()
@@ -116,19 +142,15 @@ fn action_value(finding: &Finding) -> Value {
 }
 
 fn worst_severity(findings: &[&Finding]) -> Severity {
-    if findings
-        .iter()
-        .any(|finding| finding.severity == Severity::Error)
-    {
-        Severity::Error
-    } else if findings
-        .iter()
-        .any(|finding| finding.severity == Severity::Warn)
-    {
-        Severity::Warn
-    } else {
-        Severity::Info
+    let mut worst = Severity::Info;
+    for finding in findings {
+        match finding.severity {
+            Severity::Error => return Severity::Error,
+            Severity::Warn => worst = Severity::Warn,
+            Severity::Info => {}
+        }
     }
+    worst
 }
 
 fn plan_title(code: &str) -> String {

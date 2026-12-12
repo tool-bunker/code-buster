@@ -8,7 +8,7 @@
   "defaultSeverity": "warn",
   "legacyGroup": "security",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Use `Random.secure()` for tokens, nonces, salts, and other security-sensitive values.",
   "version": 3,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
@@ -19,18 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "dart-config",
-    "dart-core",
-    "dart-package-cycle",
-    "dart-flutter-build",
-    "dart-lifecycle",
-    "dart-model-contracts",
-    "dart-mvvm",
-    "dart-oop",
-    "dart-performance",
-    "dart-null-assertion",
-    "dart-reliability",
-    "dart-security"
+    "dart-core"
   ],
   "implementation": "src/languages/dart/core.rs",
   "languages": [
@@ -38,5 +27,7 @@
   ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

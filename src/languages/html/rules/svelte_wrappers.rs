@@ -5,11 +5,11 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::super::{mask_html_comments, mask_html_raw_text};
-use super::imports::{ComponentResolver, default_imports};
+use super::imports::{ComponentResolver, component_imports};
 use super::{
-    MarkupTag, MarkupTagScanner, SCRIPT_CLOSE, SvelteAttribute, TemplateScopes, attributes,
-    contains_identifier, expression_end, literal_title_expression,
-    mask_javascript_strings_and_comments, overrides,
+    MarkupTag, MarkupTagScanner, SvelteAttribute, TemplateScopes, attributes, contains_identifier,
+    expression_end, literal_title_expression, mask_javascript_strings_and_comments, module_script,
+    overrides, script_body,
 };
 
 #[path = "svelte_content.rs"]
@@ -43,10 +43,122 @@ enum LabelTarget {
     },
 }
 
+impl LabelTarget {
+    fn call_attribute(&self, name: &str) -> bool {
+        match self {
+            Self::Prop(prop) => name == prop,
+            Self::Slot { binding, .. } => name.strip_prefix("let:") == Some(binding.as_str()),
+        }
+    }
+
+    fn at_call<'a>(
+        &'a self,
+        attribute: SvelteAttribute<'a>,
+        wrapper_end: usize,
+    ) -> Option<ProjectedTarget<'a>> {
+        match self {
+            Self::Prop(_) => {
+                let valid = if attribute.dynamic {
+                    identifier(attribute.value)
+                } else {
+                    !attribute.value.is_empty() && !attribute.value.contains('{')
+                };
+                valid.then_some(ProjectedTarget::Prop(attribute))
+            }
+            Self::Slot { prefix, suffix, .. } => {
+                let local = if attribute.value.is_empty() {
+                    &attribute.name[4..]
+                } else {
+                    attribute.value
+                };
+                identifier(local).then_some(ProjectedTarget::Slot {
+                    local,
+                    prefix,
+                    suffix,
+                    wrapper_end,
+                })
+            }
+        }
+    }
+
+    fn competes_with(&self, value: &str) -> bool {
+        match self {
+            Self::Prop(prop) => {
+                value == prop.as_str()
+                    || value.split_once("||").is_some_and(|(value, fallback)| {
+                        value.trim() == prop.as_str() && fallback.trim() == "undefined"
+                    })
+                    || interpolation(value).is_some_and(|(prefix, binding, suffix)| {
+                        prefix.is_empty() && binding == prop.as_str() && suffix.is_empty()
+                    })
+            }
+            Self::Slot {
+                binding,
+                prefix,
+                suffix,
+            } => interpolation(value).is_some_and(|(start, name, end)| {
+                start == prefix.as_str() && name == binding.as_str() && end == suffix.as_str()
+            }),
+        }
+    }
+}
+
 struct LabelContract {
     target: LabelTarget,
     text_prop: String,
     literal_ids: BTreeSet<String>,
+}
+
+impl LabelContract {
+    fn target_at_call<'a>(&'a self, wrapper: &MarkupTag<'a>) -> Option<ProjectedTarget<'a>> {
+        let mut text = None;
+        let mut target = None;
+        for attr in attributes(wrapper.raw) {
+            if matches!(attr.name, "..." | "render" | "slot") {
+                return None;
+            }
+            if attr.name == self.text_prop {
+                text.get_or_insert(attr);
+            }
+            if self.target.call_attribute(attr.name) {
+                target.get_or_insert(attr);
+            }
+        }
+        let text = text?;
+        if text.value.trim().is_empty() || text.dynamic && empty_text_expression(text.value) {
+            return None;
+        }
+        self.target.at_call(target?, wrapper.end)
+    }
+
+    fn matches_input(
+        &self,
+        target: &ProjectedTarget<'_>,
+        id: &SvelteAttribute<'_>,
+        scopes: &TemplateScopes<'_>,
+        wrapper: usize,
+        input: usize,
+    ) -> bool {
+        scopes.rendered_together(wrapper, input)
+            && (id.dynamic || !self.literal_ids.contains(id.value))
+            && target.matches(id, scopes, input)
+    }
+
+    fn record_provider_id(&mut self, id: SvelteAttribute<'_>) -> Option<()> {
+        let literal = if id.dynamic {
+            literal_title_expression(id.value)
+        } else {
+            Some(id.value)
+        };
+        if let Some(value) = literal {
+            if !value.is_empty() {
+                self.literal_ids.insert(value.to_owned());
+            }
+        } else if self.target.competes_with(id.value) {
+            return None;
+        }
+        Some(())
+    }
 }
 
 #[derive(Default)]
@@ -67,8 +179,11 @@ impl<'a> ProjectLabels<'a> {
             if !path.ends_with(".svelte") || !source.contains("import") {
                 continue;
             }
-            for (name, specifier) in default_imports(source) {
-                let Some(target) = resolver.resolve(path, specifier) else {
+            for import in component_imports(source)
+                .into_iter()
+                .filter(|import| import.stable)
+            {
+                let Some(target) = resolver.resolve(path, import.specifier) else {
                     continue;
                 };
                 let contracts = providers.entry(target).or_insert_with_key(|target| {
@@ -84,14 +199,14 @@ impl<'a> ProjectLabels<'a> {
                         .bindings
                         .entry(path)
                         .or_default()
-                        .insert(name, contract.clone());
+                        .insert(import.name, contract.clone());
                 }
                 if let Some(contract) = &contracts.content {
                     result
                         .contents
                         .entry(path)
                         .or_default()
-                        .insert(name, contract.clone());
+                        .insert(import.name, contract.clone());
                 }
             }
         }
@@ -152,7 +267,14 @@ impl<'a> ProjectLabels<'a> {
             .filter(|tag| !tag.closing && !tag.self_closing && !scopes.shadows(tag.name, tag.start))
             .filter_map(|tag| {
                 bindings.get(tag.name).and_then(|contract| {
-                    projected_input(markup, &tag, contract, scopes, self.contents.get(path))
+                    projected_control(
+                        markup,
+                        &tag,
+                        contract,
+                        scopes,
+                        None,
+                        self.contents.get(path),
+                    )
                 })
             })
             .collect()
@@ -171,13 +293,10 @@ impl ProviderBindings {
         for tag in
             MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "script")
         {
-            if attributes(tag.raw).any(|attr| {
-                attr.name == "module" || attr.name == "context" && attr.value == "module"
-            }) {
+            if module_script(&tag) {
                 return None;
             }
-            let close = SCRIPT_CLOSE.find(&source[tag.end..])?;
-            bindings.collect_script(&source[tag.end..tag.end + close.start()])?;
+            bindings.collect_script(script_body(source, &tag)?)?;
         }
         Some(bindings)
     }
@@ -221,7 +340,10 @@ fn unreferenced_prop(active: &str, declarations: &[regex::Captures<'_>], prop: &
 }
 
 fn provider_contract(source: &str) -> Option<LabelContract> {
-    if !source.contains("<label") || !source.contains("<slot") || !source.contains("export") {
+    if !["<label", "<slot", "export"]
+        .into_iter()
+        .all(|keyword| source.contains(keyword))
+    {
         return None;
     }
     let comments = mask_html_comments(source);
@@ -240,84 +362,54 @@ fn provider_contract(source: &str) -> Option<LabelContract> {
         if tag.closing {
             continue;
         }
-        ids.extend(attributes(tag.raw).filter(|attr| attr.name == "id"));
-        if !native_element(tag.name)
-            || matches!(tag.name, "input" | "select" | "textarea" | "template")
-            || overrides(
-                tag.raw,
-                &[
-                    "hidden",
-                    "aria-hidden",
-                    "style",
-                    "style:display",
-                    "style:visibility",
-                ],
-            )
-        {
+        if !provider_element(&tag) {
             return None;
         }
-        if tag.name == "slot" {
-            if !blocks.is_empty() || slot_bindings.is_some() {
-                return None;
+        ids.extend(attributes(tag.raw).filter(|attr| attr.name == "id"));
+        match tag.name {
+            "slot" => record_provider_slot(&tag, &blocks, &mut slot_bindings)?,
+            "label" if label.is_none() => {
+                let (contract, end) =
+                    provider_label(&mut tags, &markup, &tag, &bindings, &scopes, &blocks)?;
+                label = Some(contract);
+                after = end;
             }
-            slot_bindings = Some(exposed_slot_bindings(&tag)?);
-        } else if tag.name == "label" {
-            if label.is_some() {
-                return None;
-            }
-            let (contract, end) =
-                provider_label(&mut tags, &markup, &tag, &bindings, &scopes, &blocks)?;
-            label = Some(contract);
-            after = end;
+            "label" => return None,
+            _ => {}
         }
     }
     let exposed = slot_bindings?;
-    let mut label = label?;
-    if let LabelTarget::Slot { binding, .. } = &label.target
-        && !exposed.contains(binding)
-    {
-        return None;
-    }
-    for id in ids {
-        let literal = if id.dynamic {
-            literal_title_expression(id.value)
-        } else {
-            Some(id.value)
-        };
-        if let Some(value) = literal {
-            if !value.is_empty() {
-                label.literal_ids.insert(value.to_owned());
-            }
-            continue;
-        }
-        let competes = match &label.target {
-            LabelTarget::Prop(prop) => {
-                id.value == prop.as_str()
-                    || id.value.split_once("||").is_some_and(|(value, fallback)| {
-                        value.trim() == prop.as_str() && fallback.trim() == "undefined"
-                    })
-                    || interpolation(id.value).is_some_and(|(prefix, binding, suffix)| {
-                        prefix.is_empty() && binding == prop.as_str() && suffix.is_empty()
-                    })
-            }
-            LabelTarget::Slot {
-                binding,
-                prefix,
-                suffix,
-            } => interpolation(id.value).is_some_and(|(start, name, end)| {
-                start == prefix.as_str() && name == binding.as_str() && end == suffix.as_str()
-            }),
-        };
-        if competes {
-            return None;
-        }
-    }
+    let mut label = label.filter(|label| match &label.target {
+        LabelTarget::Slot { binding, .. } => exposed.contains(binding),
+        LabelTarget::Prop(_) => true,
+    })?;
+    ids.into_iter()
+        .try_for_each(|id| label.record_provider_id(id))?;
     Some(label)
 }
 
-fn exposed_slot_bindings(tag: &MarkupTag<'_>) -> Option<BTreeSet<String>> {
-    // Named slots and default fallback rendering do not establish projection.
-    if !tag.self_closing {
+fn provider_element(tag: &MarkupTag<'_>) -> bool {
+    native_element(tag.name)
+        && !matches!(tag.name, "input" | "select" | "textarea" | "template")
+        && !overrides(
+            tag.raw,
+            &[
+                "hidden",
+                "aria-hidden",
+                "style",
+                "style:display",
+                "style:visibility",
+            ],
+        )
+}
+
+fn record_provider_slot(
+    tag: &MarkupTag<'_>,
+    blocks: &[&str],
+    slot_bindings: &mut Option<BTreeSet<String>>,
+) -> Option<()> {
+    // Only one unconditional default slot with no fallback establishes projection.
+    if !blocks.is_empty() || slot_bindings.is_some() || !tag.self_closing {
         return None;
     }
     let mut exposed = BTreeSet::new();
@@ -327,7 +419,8 @@ fn exposed_slot_bindings(tag: &MarkupTag<'_>) -> Option<BTreeSet<String>> {
         }
         exposed.insert(attr.name.to_owned());
     }
-    Some(exposed)
+    *slot_bindings = Some(exposed);
+    Some(())
 }
 
 fn provider_label<'a>(
@@ -342,12 +435,9 @@ fn provider_label<'a>(
         return None;
     }
     let target = attributes(tag.raw).find(|attr| attr.name == "for" && attr.dynamic)?;
-    let target = match target.value.split_once("||") {
-        Some((prop, fallback)) if fallback.trim() == "undefined" => prop.trim(),
-        None => target.value,
-        _ => return None,
-    };
-    let target_binding = interpolation(target).map_or(target, |(_, binding, _)| binding);
+    let target = label_target_value(target.value)?;
+    let interpolated = interpolation(target);
+    let target_binding = interpolated.map_or(target, |(_, binding, _)| binding);
     let (text_prop, end) = label_text(tags, markup, tag)?;
     if !bindings.props.contains(text_prop)
         || scopes.shadows(target_binding, tag.start)
@@ -361,10 +451,8 @@ fn provider_label<'a>(
     let target = if bindings.props.contains(target) {
         LabelTarget::Prop(target.to_owned())
     } else {
-        let (prefix, binding, suffix) = interpolation(target)?;
-        if !bindings.constants.contains(binding) {
-            return None;
-        }
+        let (prefix, binding, suffix) =
+            interpolated.filter(|(_, binding, _)| bindings.constants.contains(*binding))?;
         LabelTarget::Slot {
             binding: binding.to_owned(),
             prefix: prefix.to_owned(),
@@ -381,6 +469,14 @@ fn provider_label<'a>(
     ))
 }
 
+fn label_target_value(value: &str) -> Option<&str> {
+    match value.split_once("||") {
+        Some((prop, fallback)) if fallback.trim() == "undefined" => Some(prop.trim()),
+        None => Some(value),
+        _ => None,
+    }
+}
+
 fn native_element(name: &str) -> bool {
     !name.contains([':', '.', '-']) && !name.bytes().any(|byte| byte.is_ascii_uppercase())
 }
@@ -391,14 +487,8 @@ fn label_text<'a>(
     label: &MarkupTag<'_>,
 ) -> Option<(&'a str, usize)> {
     let next = tags.next()?;
-    let (text, close) = if next.name == "slot"
-        && !next.closing
-        && !next.self_closing
-        && markup[label.end..next.start].trim().is_empty()
-        && attributes(next.raw).count() == 1
-        && attributes(next.raw)
-            .any(|attr| attr.name == "name" && !attr.dynamic && !attr.value.is_empty())
-    {
+    let text = &markup[label.end..next.start];
+    let (text, close) = if named_label_slot(&next) && text.trim().is_empty() {
         let slot_close = tags.next()?;
         if slot_close.name != "slot" || !slot_close.closing {
             return None;
@@ -409,13 +499,24 @@ fn label_text<'a>(
         }
         (&markup[next.end..slot_close.start], close)
     } else {
-        (&markup[label.end..next.start], next)
+        (text, next)
     };
     if !close.closing || close.name != "label" {
         return None;
     }
     let prop = text.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
     identifier(prop).then_some((prop, close.end))
+}
+
+fn named_label_slot(tag: &MarkupTag<'_>) -> bool {
+    if tag.name != "slot" || tag.closing || tag.self_closing {
+        return false;
+    }
+    let mut attrs = attributes(tag.raw);
+    attrs
+        .next()
+        .is_some_and(|attr| attr.name == "name" && !attr.dynamic && !attr.value.is_empty())
+        && attrs.next().is_none()
 }
 
 pub(super) fn identifier(source: &str) -> bool {
@@ -460,16 +561,6 @@ pub(super) fn update_blocks<'a>(source: &'a str, blocks: &mut Vec<&'a str>) -> O
     Some(())
 }
 
-fn projected_input(
-    markup: &str,
-    wrapper: &MarkupTag<'_>,
-    contract: &LabelContract,
-    scopes: &TemplateScopes<'_>,
-    contents: Option<&BTreeMap<&str, Rc<ContentContract>>>,
-) -> Option<usize> {
-    projected_control(markup, wrapper, contract, scopes, None, contents)
-}
-
 fn projected_control(
     markup: &str,
     wrapper: &MarkupTag<'_>,
@@ -478,60 +569,76 @@ fn projected_control(
     delegated: Option<(usize, &SvelteAttribute<'_>)>,
     contents: Option<&BTreeMap<&str, Rc<ContentContract>>>,
 ) -> Option<usize> {
-    if overrides(wrapper.raw, &["render", "slot"]) {
-        return None;
-    }
-    let text = attributes(wrapper.raw).find(|attr| attr.name == contract.text_prop)?;
-    if text.value.trim().is_empty() || text.dynamic && empty_text_expression(text.value) {
-        return None;
-    }
+    let target = contract.target_at_call(wrapper)?;
     let mut tags = MarkupTagScanner::svelte(markup);
     tags.cursor = wrapper.end;
     let mut input = None;
     for tag in tags {
-        if tag.closing && tag.name == wrapper.name {
-            let control = input?;
-            // Dynamic rendering and repeated controls are not one proven projected input.
-            update_blocks(&markup[wrapper.end..tag.start], &mut Vec::new())?;
-            return Some(control);
+        if tag.closing {
+            if tag.name == wrapper.name {
+                let control = input?;
+                // Dynamic rendering and repeated controls are not one proven projected input.
+                update_blocks(&markup[wrapper.end..tag.start], &mut Vec::new())?;
+                return Some(control);
+            }
+            continue;
         }
-        if !tag.closing {
-            let delegated_id = delegated.filter(|(offset, _)| *offset == tag.start);
-            let native = native_element(tag.name);
-            let known_content = !native
-                && delegated_id.is_none()
-                && contents
-                    .and_then(|bindings| bindings.get(tag.name))
-                    .is_some_and(|content| {
-                        !scopes.shadows(tag.name, tag.start) && content.accepts(&tag)
-                    });
-            if (!native && delegated_id.is_none() && !known_content)
-                || matches!(tag.name, "template" | "slot")
-                || attributes(tag.raw).any(|attr| attr.name == "slot")
+        let delegated_id = delegated
+            .filter(|(offset, _)| *offset == tag.start)
+            .map(|(_, id)| *id);
+        if let Some(id) = projected_child_id(&tag, &target, scopes, delegated_id, contents)? {
+            if input.is_some()
+                || !contract.matches_input(&target, &id, scopes, wrapper.start, tag.start)
             {
                 return None;
             }
-            if tag.name == "input" || delegated_id.is_some() {
-                let native_id = attributes(tag.raw).find(|attr| attr.name == "id");
-                let id = delegated_id.map(|(_, id)| id).or(native_id.as_ref())?;
-                if input.is_some()
-                    || overrides(tag.raw, &[])
-                    || !scopes.rendered_together(wrapper.start, tag.start)
-                    || !id.dynamic && contract.literal_ids.contains(id.value)
-                    || !target_matches(wrapper, contract, id, scopes, tag.start)
-                {
-                    return None;
-                }
-                input = Some(tag.start);
-            } else if attributes(tag.raw).any(|id| {
-                id.name == "id" && target_matches(wrapper, contract, &id, scopes, tag.start)
-            }) {
-                // A duplicate target on any element makes the projected association ambiguous.
-                return None;
-            }
+            input = Some(tag.start);
         }
     }
     None
+}
+
+// An accepted non-control contributes content but must not claim the projected ID.
+fn projected_child_id<'a>(
+    tag: &MarkupTag<'a>,
+    target: &ProjectedTarget<'_>,
+    scopes: &TemplateScopes<'_>,
+    delegated_id: Option<SvelteAttribute<'a>>,
+    contents: Option<&BTreeMap<&str, Rc<ContentContract>>>,
+) -> Option<Option<SvelteAttribute<'a>>> {
+    if matches!(tag.name, "template" | "slot") {
+        return None;
+    }
+    if tag.name == "input" || delegated_id.is_some() {
+        return projected_control_id(tag, delegated_id).map(Some);
+    }
+    if !native_element(tag.name) {
+        let content = contents?.get(tag.name)?;
+        return (!scopes.shadows(tag.name, tag.start) && content.accepts(tag)).then_some(None);
+    }
+    let competes = attributes(tag.raw).any(|attr| match attr.name {
+        "slot" => true,
+        "id" => target.matches(&attr, scopes, tag.start),
+        _ => false,
+    });
+    (!competes).then_some(None)
+}
+
+fn projected_control_id<'a>(
+    tag: &MarkupTag<'a>,
+    delegated_id: Option<SvelteAttribute<'a>>,
+) -> Option<SvelteAttribute<'a>> {
+    let mut id = delegated_id;
+    for attr in attributes(tag.raw) {
+        match attr.name {
+            "slot" | "..." => return None,
+            "id" => {
+                id.get_or_insert(attr);
+            }
+            _ => {}
+        }
+    }
+    id
 }
 
 fn empty_text_expression(value: &str) -> bool {
@@ -552,58 +659,42 @@ fn empty_text_expression(value: &str) -> bool {
             .is_some_and(|value| value.trim().is_empty())
 }
 
-fn same_target(left: &SvelteAttribute<'_>, right: &SvelteAttribute<'_>) -> bool {
-    left.dynamic == right.dynamic && left.value == right.value
+enum ProjectedTarget<'a> {
+    Prop(SvelteAttribute<'a>),
+    Slot {
+        local: &'a str,
+        prefix: &'a str,
+        suffix: &'a str,
+        wrapper_end: usize,
+    },
 }
 
-fn target_matches(
-    wrapper: &MarkupTag<'_>,
-    contract: &LabelContract,
-    id: &SvelteAttribute<'_>,
-    scopes: &TemplateScopes<'_>,
-    offset: usize,
-) -> bool {
-    match &contract.target {
-        LabelTarget::Prop(prop) => attributes(wrapper.raw)
-            .find(|attr| attr.name == prop.as_str())
-            .is_some_and(|target| {
-                !target.value.is_empty()
-                    && if target.dynamic {
-                        identifier(target.value) && !scopes.shadows(target.value, offset)
-                    } else {
-                        !target.value.contains('{')
-                    }
-                    && same_target(&target, id)
-            }),
-        LabelTarget::Slot {
-            binding,
-            prefix,
-            suffix,
-        } => {
-            let Some(local) = attributes(wrapper.raw)
-                .find_map(|attr| {
-                    let exported = attr.name.strip_prefix("let:")?;
-                    (exported == binding.as_str()).then_some(if attr.value.is_empty() {
-                        exported
-                    } else {
-                        attr.value
+impl ProjectedTarget<'_> {
+    fn matches(
+        &self,
+        id: &SvelteAttribute<'_>,
+        scopes: &TemplateScopes<'_>,
+        offset: usize,
+    ) -> bool {
+        match self {
+            Self::Prop(target) => {
+                (target.dynamic, target.value) == (id.dynamic, id.value)
+                    && (!target.dynamic || !scopes.shadows(target.value, offset))
+            }
+            Self::Slot {
+                local,
+                prefix,
+                suffix,
+                wrapper_end,
+            } => {
+                id.dynamic
+                    && interpolation(id.value) == Some((*prefix, *local, *suffix))
+                    && !scopes.shadows.iter().any(|(range, names)| {
+                        range.start > *wrapper_end
+                            && range.contains(&offset)
+                            && contains_identifier(names, local)
                     })
-                })
-                .filter(|local| identifier(local))
-            else {
-                return false;
-            };
-            id.dynamic
-                && interpolation(id.value).is_some_and(|(start, name, end)| {
-                    start == prefix.as_str()
-                        && end == suffix.as_str()
-                        && name == local
-                        && !scopes.shadows.iter().any(|(range, names)| {
-                            range.start > wrapper.end
-                                && range.contains(&offset)
-                                && contains_identifier(names, local)
-                        })
-                })
+            }
         }
     }
 }

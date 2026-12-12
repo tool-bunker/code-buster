@@ -1,8 +1,10 @@
 use std::fs;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Component, Path};
 
 use crate::options::PreviewOptions;
 use crate::summary_command;
+use crate::write_target::WriteTarget;
 
 pub enum FixOutcome {
     Success,
@@ -10,24 +12,31 @@ pub enum FixOutcome {
 }
 
 pub fn execute(options: &PreviewOptions) -> Result<FixOutcome, String> {
+    let canonical_root = options.root.canonicalize();
     let run = summary_command::analyze(options)?;
     if run.prepared.files.is_empty() && !options.allow_empty {
         eprintln!("no source files found (use --allow-empty to allow this)");
         return Ok(FixOutcome::Empty);
     }
     let root = Path::new(&run.prepared.root);
+    let canonical_root = canonical_root
+        .map_err(|error| format!("failed to resolve root {}: {error}", root.display()))?;
     let mut changed = Vec::new();
     for source_file in &run.prepared.files {
-        let path = root.join(source_file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let before = fs::read_to_string(&path)
+        let relative = Path::new(&source_file.path);
+        let path = root.join(relative);
+        let write_error = |error| format!("failed to write {}: {error}", path.display());
+        let destination = selected_source(&path, &canonical_root, relative).map_err(write_error)?;
+        let before = fs::read_to_string(destination.path())
             .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-        let after = fixed_content(&before, &source_file.path);
+        let after = fixed_content_for_root(&before, &source_file.path, Some(root));
         if before == after {
             continue;
         }
         if !options.dry_run {
-            fs::write(&path, after)
-                .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+            destination
+                .publish(|file| file.write_all(after.as_bytes()))
+                .map_err(write_error)?;
         }
         changed.push(source_file.path.as_str());
     }
@@ -57,7 +66,29 @@ pub fn execute(options: &PreviewOptions) -> Result<FixOutcome, String> {
     Ok(FixOutcome::Success)
 }
 
+fn selected_source<'a>(
+    path: &'a Path,
+    canonical_root: &Path,
+    relative: &Path,
+) -> std::io::Result<WriteTarget<'a>> {
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(std::io::Error::other("invalid repository source path"));
+    }
+    let parent = relative
+        .parent()
+        .ok_or_else(|| std::io::Error::other("invalid repository source path"))?;
+    WriteTarget::source(path, &canonical_root.join(parent))
+}
+
+#[cfg(test)]
 pub(crate) fn fixed_content(source: &str, path: &str) -> String {
+    fixed_content_for_root(source, path, None)
+}
+
+pub(crate) fn fixed_content_for_root(source: &str, path: &str, root: Option<&Path>) -> String {
     let newline = if source.contains("\r\n") {
         "\r\n"
     } else {
@@ -68,13 +99,19 @@ pub(crate) fn fixed_content(source: &str, path: &str) -> String {
     if has_final_newline {
         lines.pop();
     }
-    let fix_nim_imports = path.ends_with(".nim") || path.ends_with(".nims");
+    let replace_tabs =
+        !path.to_ascii_lowercase().ends_with(".go") && !editorconfig_prefers_tabs(path, root);
+    let indent_spaces = " ".repeat(indent_width(path, root));
     let mut multiline_delimiter = None;
     let mut output = Vec::with_capacity(lines.len());
     for raw_line in lines {
-        let plan = line_fix_policy(raw_line, multiline_delimiter, fix_nim_imports);
-        let (line, next_delimiter) =
-            apply_line_fixes(raw_line.to_owned(), plan, multiline_delimiter);
+        let plan = line_fix_policy(raw_line, multiline_delimiter, replace_tabs);
+        let (line, next_delimiter) = apply_line_fixes(
+            raw_line.to_owned(),
+            plan,
+            multiline_delimiter,
+            &indent_spaces,
+        );
         output.push(line);
         multiline_delimiter = next_delimiter;
     }
@@ -89,7 +126,6 @@ pub(crate) fn fixed_content(source: &str, path: &str) -> String {
 struct FixCandidates {
     indentation_end: Option<usize>,
     trim_trailing_whitespace: bool,
-    fix_nim_import: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -105,25 +141,23 @@ struct LineFixPlan {
     delimiter_policy: DelimiterPolicy,
 }
 
-fn select_fix_candidates(line: &str, fix_nim_import: bool) -> FixCandidates {
+fn select_fix_candidates(line: &str, replace_tabs: bool) -> FixCandidates {
     let indentation = indentation_end(line);
     FixCandidates {
-        indentation_end: line.as_bytes()[..indentation]
-            .contains(&b'\t')
+        indentation_end: (replace_tabs && line.as_bytes()[..indentation].contains(&b'\t'))
             .then_some(indentation),
         trim_trailing_whitespace: true,
-        fix_nim_import,
     }
 }
 
 fn line_fix_policy(
     line: &str,
     multiline_delimiter: Option<&'static str>,
-    fix_nim_import: bool,
+    replace_tabs: bool,
 ) -> LineFixPlan {
     match multiline_delimiter {
         None => LineFixPlan {
-            candidates: select_fix_candidates(line, fix_nim_import),
+            candidates: select_fix_candidates(line, replace_tabs),
             delimiter_policy: DelimiterPolicy::Detect,
         },
         Some(delimiter) if line.contains(delimiter) => LineFixPlan {
@@ -144,16 +178,14 @@ fn apply_line_fixes(
     mut line: String,
     plan: LineFixPlan,
     multiline_delimiter: Option<&'static str>,
+    indent_spaces: &str,
 ) -> (String, Option<&'static str>) {
     if let Some(indentation) = plan.candidates.indentation_end {
-        let prefix = line[..indentation].replace('\t', "  ");
+        let prefix = line[..indentation].replace('\t', indent_spaces);
         line.replace_range(..indentation, &prefix);
     }
     if plan.candidates.trim_trailing_whitespace {
         trim_trailing_whitespace(&mut line);
-    }
-    if plan.candidates.fix_nim_import {
-        line = fix_nim_std_import(line);
     }
     let next_delimiter = match plan.delimiter_policy {
         DelimiterPolicy::Preserve => multiline_delimiter,
@@ -161,6 +193,32 @@ fn apply_line_fixes(
         DelimiterPolicy::Clear => None,
     };
     (line, next_delimiter)
+}
+
+fn indent_width(path: &str, root: Option<&Path>) -> usize {
+    if let Some(width) = root
+        .and_then(|root| crate::layout_rules::editor_config_indent_size(path, root))
+        .filter(|width| (1..=8).contains(width))
+    {
+        return width;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".py")
+        || lower.ends_with(".rs")
+        || lower.ends_with(".cs")
+        || lower.ends_with(".java")
+        || lower.ends_with(".mojo")
+        || lower.ends_with(".odin")
+    {
+        4
+    } else {
+        2
+    }
+}
+
+fn editorconfig_prefers_tabs(path: &str, root: Option<&Path>) -> bool {
+    root.and_then(|root| crate::layout_rules::editor_config_indent_style(path, root))
+        .is_some_and(|style| style.eq_ignore_ascii_case("tab"))
 }
 
 fn indentation_end(line: &str) -> usize {
@@ -172,21 +230,6 @@ fn indentation_end(line: &str) -> usize {
 fn trim_trailing_whitespace(line: &mut String) {
     let trimmed = line.trim_end_matches([' ', '\t']).len();
     line.truncate(trimmed);
-}
-
-fn fix_nim_std_import(line: String) -> String {
-    let indentation = indentation_end(&line);
-    let prefix = &line[..indentation];
-    let trimmed = line.trim();
-    if trimmed == "import os" {
-        format!("{prefix}import std/os")
-    } else if let Some(rest) = trimmed.strip_prefix("from os import") {
-        format!("{prefix}from std/os import{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("import os,") {
-        format!("{prefix}import std/os,{rest}")
-    } else {
-        line
-    }
 }
 
 fn opening_delimiter(line: &str) -> Option<&'static str> {
@@ -217,10 +260,24 @@ mod tests {
     }
 
     #[test]
-    fn preserves_crlf_and_updates_nim_os_imports() {
+    fn preserves_nim_import_targets_and_crlf_when_trimming_whitespace() {
+        let source =
+            "import os, json  \r\nfrom tables import Table # local table  \r\nimport std/sets\r\n";
         assert_eq!(
-            fixed_content("\timport os  \r\n", "main.nim"),
-            "  import std/os\r\n"
+            fixed_content(source, "main.nim"),
+            "import os, json\r\nfrom tables import Table # local table\r\nimport std/sets\r\n"
+        );
+    }
+
+    #[test]
+    fn preserves_go_tabs_and_normalizes_rust_indentation() {
+        assert_eq!(
+            fixed_content("\tfunc main() {}  \n", "main.go"),
+            "\tfunc main() {}\n"
+        );
+        assert_eq!(
+            fixed_content("\tfn main() {}  \n", "src/main.rs"),
+            "    fn main() {}\n"
         );
     }
 }

@@ -655,6 +655,7 @@ fn svelte_delegated_labels_reject_destructuring_writes_to_public_id_defaults() {
         "({ nested: { ...id } } = source);",
         "[id = 'actual', other] = source;",
         "for ([id, other] of values) {}",
+        "function local() { let id = 'local'; id++; } ({ key: id } = source);",
     ] {
         let provider = format!(
             "<script>\nexport let id = 'name'; let other;\n{statement}\n</script>\n<input {{id}} />"
@@ -682,6 +683,7 @@ fn svelte_delegated_labels_preserve_reads_members_and_local_destructuring_shadow
         "function local() { let id = 'local'; [id, other] = source; }",
         "function local() { let { key: id = 'local' } = source; [id, other] = source; }",
         "function local() { let [id, other] = source; ({ id, other } = source); }",
+        "function local() { { const id = 'local'; [id] = source; } { let {key: id} = source; id++; } consume(id); }",
         "const example = '[id, other] = source'; /* ({ id, other } = source) */",
     ] {
         let provider = format!(

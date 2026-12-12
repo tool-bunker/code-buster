@@ -1,0 +1,33 @@
+{
+  "id": "go-regexp-compile-in-loop",
+  "language": "go",
+  "group": "performance",
+  "listingTitle": "Hoist constant regexp compilation out of loops",
+  "title": "Hoist constant regexp compilation out of loops",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "performance",
+  "why": "Compiling a constant regular expression inside a loop repeatedly parses and builds the automaton on every iteration, adding avoidable CPU and heap allocation overhead.",
+  "suggestion": "Hoist constant patterns to a package-level `regexp.MustCompile(...)` variable or compile once before entering the loop.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "none",
+  "taxonomy": [
+    "performance"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "go"
+  ],
+  "implementation": "src/languages/go/rules.rs",
+  "languages": [
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Matches constant string or raw-string literals passed to regexp.Compile/MustCompile inside `for` loops; dynamic pattern expressions are excluded."
+  ]
+}

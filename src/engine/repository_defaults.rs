@@ -345,11 +345,36 @@ fn metadata_directory_excluded(relative: &Path) -> bool {
     })
 }
 
+pub(crate) fn skill_directory(path: &Path) -> Option<&str> {
+    if path.file_name()? != "SKILL.md" {
+        return None;
+    }
+    let directory = path.parent()?;
+    let root = directory.parent()?;
+    if root.file_name()? != "skills" {
+        return None;
+    }
+    let parent = root.parent()?;
+    let recognized = parent.as_os_str().is_empty()
+        || (parent.components().count() == 1
+            && matches!(
+                parent.to_str()?,
+                ".agents" | ".claude" | ".codex" | ".cursor" | ".github"
+            ));
+    if !recognized {
+        return None;
+    }
+    directory.file_name()?.to_str()
+}
+
 fn is_repository_metadata_file(relative: &Path) -> bool {
     let name = relative
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
+    if name == "SKILL.md" {
+        return skill_directory(relative).is_some();
+    }
     let lower = name.to_ascii_lowercase();
     [
         ".java-version",

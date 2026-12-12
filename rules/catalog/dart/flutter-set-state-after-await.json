@@ -2,13 +2,13 @@
   "id": "flutter-set-state-after-await",
   "language": "dart",
   "group": "correctness",
-  "listingTitle": "Review er set state after await",
-  "title": "Review er set state after await",
+  "listingTitle": "Check mounted before calling setState after await",
+  "title": "Check mounted before calling setState after await",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Guard post-await setState calls with `if (!mounted) return;` so disposed widgets are not updated.",
   "version": 4,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
-    "dart-flutter-build"
+    "dart-reliability"
   ],
   "implementation": "src/languages/dart/reliability.rs",
   "languages": [
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

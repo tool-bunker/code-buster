@@ -1,0 +1,26 @@
+{
+  "id": "github-actions-verification-soft-failed",
+  "language": "all",
+  "group": "correctness",
+  "listingTitle": "Keep declared verification gates blocking",
+  "title": "Keep declared verification gates blocking",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "correctness",
+  "why": "A failed check can stop blocking a job or workflow when continue-on-error is enabled. The base revision declares this gate must pass.",
+  "suggestion": "Remove continue-on-error or set it to false for this job or step.",
+  "version": 1,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": ["correctness", "configuration"],
+  "requirements": ["githubActionsWorkflow"],
+  "packs": ["github-actions"],
+  "implementation": "src/rules/github_actions/verification.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Opt-in: requires an exact github_actions.must_pass entry in the Git base revision's code-buster.toml.",
+    "Checks existing jobs or explicitly identified steps changing from unset or literal false to literal true. Does not evaluate expressions, job renames, or GitHub branch-protection settings."
+  ]
+}

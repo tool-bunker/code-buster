@@ -1,6 +1,6 @@
 {
   "id": "js-async-foreach",
-  "language": "typescript",
+  "language": "javascript",
   "group": "correctness",
   "listingTitle": "Use awaitable async iteration",
   "title": "Use awaitable async iteration",

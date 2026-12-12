@@ -22,7 +22,7 @@ pub fn analyze(
     config: &Config,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let mut localization_complexity = Vec::new();
+    let mut localization = None;
     let rust_contexts = RustComplexityContext::for_sources(sources);
     for function in functions {
         let rust_context = rust_contexts.get(&function.path);
@@ -34,28 +34,7 @@ pub fn analyze(
             && (metrics.cyclomatic as i64 > config.complexity_threshold
                 || metrics.cognitive as i64 > config.cognitive_threshold)
         {
-            let finding = Finding {
-                code: "complex-function".to_owned(),
-                severity: Severity::Warn,
-                path: function.path.clone(),
-                line: function.line,
-                end_line: function.line,
-                message: format!(
-                    "{} complexity={} cognitive={}",
-                    function.name, metrics.cyclomatic, metrics.cognitive
-                ),
-                confidence: String::new(),
-                why: String::new(),
-                suggestion: String::new(),
-                related_files: Vec::new(),
-                snippet: String::new(),
-                code_flow: Vec::new(),
-            };
-            if is_localization_path(&function.path) {
-                localization_complexity.push(finding);
-            } else {
-                findings.push(finding);
-            }
+            record_complexity(&mut findings, &mut localization, function, metrics);
         }
         if config.max_function_lines > 0 && metrics.length as i64 > config.max_function_lines {
             findings.push(Finding {
@@ -77,11 +56,7 @@ pub fn analyze(
             });
         }
     }
-    let mut localization_complexity = localization_complexity.into_iter();
-    if let Some(mut representative) = localization_complexity.next() {
-        representative.related_files = localization_complexity
-            .map(|finding| format!("{}:{}", finding.path, finding.line))
-            .collect();
+    if let Some(mut representative) = localization {
         if !representative.related_files.is_empty() {
             representative.message = format!(
                 "{}; {} localization implementations grouped",
@@ -95,36 +70,116 @@ pub fn analyze(
     findings
 }
 
+fn record_complexity(
+    findings: &mut Vec<Finding>,
+    localization: &mut Option<Finding>,
+    function: &FunctionSource,
+    metrics: FunctionMetrics,
+) {
+    let is_localization = is_localization_path(&function.path);
+    if is_localization && let Some(representative) = localization {
+        representative
+            .related_files
+            .push(format!("{}:{}", function.path, function.line));
+        return;
+    }
+
+    let finding = Finding {
+        code: "complex-function".to_owned(),
+        severity: Severity::Warn,
+        path: function.path.clone(),
+        line: function.line,
+        end_line: function.line,
+        message: format!(
+            "{} complexity={} cognitive={}",
+            function.name, metrics.cyclomatic, metrics.cognitive
+        ),
+        confidence: String::new(),
+        why: String::new(),
+        suggestion: String::new(),
+        related_files: Vec::new(),
+        snippet: String::new(),
+        code_flow: Vec::new(),
+    };
+    if is_localization {
+        *localization = Some(finding);
+    } else {
+        findings.push(finding);
+    }
+}
+
 fn measure(
     function: &FunctionSource,
     rust_context: Option<&RustComplexityContext>,
 ) -> FunctionMetrics {
-    if function.path.ends_with(".rs") {
+    let extension = function
+        .path
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension);
+    if extension == "rs" {
         return measure_rust(function, rust_context);
     }
     let mut cyclomatic = 1usize;
     let mut cognitive = 0usize;
+    let mut length = 0;
     let mut depth = 0isize;
+    let mut indent_scopes = Vec::<usize>::new();
     let mut lexical = LexicalState::default();
-    let dart = function.path.ends_with(".dart");
-    let python = function.path.ends_with(".py");
+    let dart = extension == "dart";
+    let python = extension == "py";
+    let indentation_scoped = matches!(extension, "py" | "mojo" | "nim" | "nims");
     for line in function.source.split('\n') {
-        let code = strip_code(line, &mut lexical, dart, python);
-        let cyclomatic_signals = CYCLOMATIC_SIGNAL.find_iter(&code).count();
-        let cognitive_controls = COGNITIVE_CONTROL.find_iter(&code).count();
+        length += 1;
+        let code = strip_code(line, &mut lexical, dart, python, indentation_scoped);
+        let trimmed = code.trim();
+        let indent = (indentation_scoped && !trimmed.is_empty()).then(|| {
+            line.bytes()
+                .take_while(|byte| matches!(*byte, b' ' | b'\t'))
+                .count()
+        });
+        if let Some(indent) = indent {
+            while indent_scopes.last().is_some_and(|scope| indent <= *scope) {
+                indent_scopes.pop();
+            }
+            depth = indent_scopes.len() as isize;
+        }
+        let (cyclomatic_signals, cognitive_controls) = control_signals(&code, indentation_scoped);
         cyclomatic += cyclomatic_signals;
         cognitive += cognitive_controls * (1 + (depth - 1).max(0) as usize);
-        cognitive += logical_operator_sequences(&code);
-        depth += code.bytes().filter(|byte| *byte == b'{').count() as isize;
-        depth -= code.bytes().filter(|byte| *byte == b'}').count() as isize;
-        depth = depth.max(0);
+        cognitive += logical_operator_sequences(&code, indentation_scoped);
+        if let Some(indent) = indent.filter(|_| {
+            cognitive_controls > 0 && (trimmed.ends_with(':') || trimmed.ends_with('='))
+        }) {
+            indent_scopes.push(indent);
+        }
+        if !indentation_scoped {
+            depth = (depth + brace_depth_change(&code)).max(0);
+        }
     }
     FunctionMetrics {
         cyclomatic,
         cognitive,
-        length: function.source.split('\n').count(),
+        length,
         declarative_map: false,
     }
+}
+
+fn control_signals(code: &str, indentation_scoped: bool) -> (usize, usize) {
+    let mut cyclomatic = CYCLOMATIC_SIGNAL.find_iter(code).count();
+    let mut cognitive = COGNITIVE_CONTROL.find_iter(code).count();
+    if indentation_scoped {
+        cyclomatic += INDENTATION_CYCLOMATIC_SIGNAL.find_iter(code).count();
+        cognitive += INDENTATION_COGNITIVE_CONTROL.find_iter(code).count();
+    }
+    (cyclomatic, cognitive)
+}
+
+fn brace_depth_change(code: &str) -> isize {
+    code.bytes().fold(0, |depth, byte| match byte {
+        b'{' => depth + 1,
+        b'}' => depth - 1,
+        _ => depth,
+    })
 }
 
 #[derive(Default)]
@@ -225,10 +280,18 @@ fn measure_rust(
     };
     let mut nesting = RustComplexityNesting::default();
     let mut logical = None;
-    for token in RUST_COMPLEXITY_TOKEN
-        .find_iter(&source)
-        .map(|token| token.as_str())
-    {
+    for matched in RUST_COMPLEXITY_TOKEN.find_iter(&source) {
+        let token = matched.as_str();
+        // A higher-ranked lifetime binder (`for<'a>`) is part of a type,
+        // not a loop. A runtime `for` requires a pattern before `in`.
+        if token == "for"
+            && source[matched.end()..]
+                .trim_start()
+                .strip_prefix('<')
+                .is_some_and(|binder| binder.trim_start().starts_with('\''))
+        {
+            continue;
+        }
         if matches!(token, "if" | "for" | "while" | "match") {
             metrics.cyclomatic += usize::from(token != "match");
             metrics.cognitive += 1 + nesting.depth;
@@ -252,10 +315,10 @@ fn measure_rust(
 }
 
 fn rust_declarative_map(masked: &str, source: &str) -> bool {
-    let Some(body) = RUST_DECLARATIVE_MAP
-        .captures(masked)
-        .and_then(|captures| captures.name("arms"))
-    else {
+    let Some(table) = RUST_DECLARATIVE_MAP.captures(masked) else {
+        return false;
+    };
+    let (Some(subject), Some(body)) = (table.name("subject"), table.name("arms")) else {
         return false;
     };
     let mut end = 0;
@@ -264,17 +327,17 @@ fn rust_declarative_map(masked: &str, source: &str) -> bool {
         let (Some(complete), Some(pattern), Some(value)) = (
             captures.get(0),
             captures.name("pattern"),
-            captures.name("value"),
+            captures.name("block").or_else(|| captures.name("value")),
         ) else {
             return false;
         };
         if complete.start() != end || !rust_map_pattern(pattern.as_str()) {
             return false;
         }
-        let value = body.start() + value.start()..body.start() + value.end();
+        let range = body.start() + value.start()..body.start() + value.end();
         if !source
-            .get(value)
-            .is_some_and(|value| RUST_MAP_VALUE.is_match(value.trim()))
+            .get(range)
+            .is_some_and(|original| rust_map_value(value.as_str(), original, subject.as_str()))
         {
             return false;
         }
@@ -285,19 +348,69 @@ fn rust_declarative_map(masked: &str, source: &str) -> bool {
 }
 
 fn rust_map_pattern(pattern: &str) -> bool {
+    if let Some(fields) = pattern
+        .trim()
+        .strip_prefix('(')
+        .and_then(|p| p.strip_suffix(')'))
+    {
+        return fields
+            .trim_end()
+            .trim_end_matches(',')
+            .split(',')
+            .all(rust_map_scalar_pattern);
+    }
+    rust_map_scalar_pattern(pattern)
+}
+
+fn rust_map_scalar_pattern(pattern: &str) -> bool {
     pattern
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || b"_ :|\t\r\n".contains(&byte))
         && !pattern.split_whitespace().any(|word| word == "if")
 }
 
-fn logical_operator_sequences(code: &str) -> usize {
+fn rust_map_value(masked: &str, original: &str, subject: &str) -> bool {
+    let value = original.trim();
+    if rust_map_atom(value, subject) {
+        return true;
+    }
+    let Some(fields) = value
+        .strip_prefix('(')
+        .and_then(|tuple| tuple.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let mut start = original.len() - original.trim_start().len() + 1;
+    let end = start + fields.len();
+    masked[start..end].split_inclusive(',').all(|field| {
+        let length = field.strip_suffix(',').unwrap_or(field).len();
+        let atom = original[start..start + length].trim();
+        start += field.len();
+        rust_map_atom(atom, subject) || atom.is_empty() && start == end && length == field.len()
+    })
+}
+
+fn rust_map_atom(value: &str, subject: &str) -> bool {
+    RUST_MAP_VALUE.is_match(value)
+        || !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && subject
+                .trim_matches(['(', ')'])
+                .split(',')
+                .any(|element| element.trim() == value)
+}
+
+fn logical_operator_sequences(code: &str, word_operators: bool) -> usize {
     let mut previous = None;
     let mut sequences = 0;
-    for operator in LOGICAL_OPERATOR
-        .find_iter(code)
-        .map(|matched| matched.as_str())
-    {
+    let pattern = if word_operators {
+        &*INDENTATION_LOGICAL_OPERATOR
+    } else {
+        &*LOGICAL_OPERATOR
+    };
+    for operator in pattern.find_iter(code).map(|matched| matched.as_str()) {
         if previous != Some(operator) {
             sequences += 1;
             previous = Some(operator);
@@ -339,7 +452,7 @@ fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Fin
             .enumerate()
             .filter_map(|(index, line)| {
                 GOTO_STATEMENT
-                    .is_match(strip_code(line, &mut lexical, false, false).trim())
+                    .is_match(strip_code(line, &mut lexical, false, false, false).trim())
                     .then_some(index + 1)
             })
             .collect::<Vec<_>>();
@@ -401,11 +514,18 @@ struct CodeStripper<'a> {
     index: usize,
     dart: bool,
     python: bool,
+    hash_comments: bool,
     multiline_escaped: bool,
 }
 
 impl<'a> CodeStripper<'a> {
-    fn new(line: &'a str, state: &'a mut LexicalState, dart: bool, python: bool) -> Self {
+    fn new(
+        line: &'a str,
+        state: &'a mut LexicalState,
+        dart: bool,
+        python: bool,
+        hash_comments: bool,
+    ) -> Self {
         Self {
             bytes: line.as_bytes(),
             state,
@@ -413,6 +533,7 @@ impl<'a> CodeStripper<'a> {
             index: 0,
             dart,
             python,
+            hash_comments,
             multiline_escaped: false,
         }
     }
@@ -436,7 +557,7 @@ impl<'a> CodeStripper<'a> {
     }
 
     fn scan_code(&mut self) -> bool {
-        if self.starts_with(b"//") || (self.python && self.starts_with(b"#")) {
+        if self.starts_with(b"//") || (self.hash_comments && self.starts_with(b"#")) {
             return false;
         }
         if self.starts_with(b"/*") {
@@ -526,8 +647,14 @@ impl<'a> CodeStripper<'a> {
     }
 }
 
-fn strip_code(line: &str, state: &mut LexicalState, dart: bool, python: bool) -> String {
-    CodeStripper::new(line, state, dart, python).strip()
+fn strip_code(
+    line: &str,
+    state: &mut LexicalState,
+    dart: bool,
+    python: bool,
+    hash_comments: bool,
+) -> String {
+    CodeStripper::new(line, state, dart, python, hash_comments).strip()
 }
 
 fn is_dart_raw_prefix(bytes: &[u8], index: usize) -> bool {
@@ -562,12 +689,27 @@ static COGNITIVE_CONTROL: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("cognitive control regex must compile")
 });
+static INDENTATION_CYCLOMATIC_SIGNAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(^|[^A-Za-z0-9_])(elif|except|and|or)([^A-Za-z0-9_]|$)")
+        .expect("indentation cyclomatic signal regex must compile")
+});
+static INDENTATION_COGNITIVE_CONTROL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(^|[^A-Za-z0-9_])(elif|except|match)([^A-Za-z0-9_]|$)")
+        .expect("indentation cognitive control regex must compile")
+});
+static INDENTATION_LOGICAL_OPERATOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"&&|\|\||\b(?:and|or)\b").expect("indentation logical operator regex must compile")
+});
 static RUST_DECLARATIVE_MAP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)\A[^{]*\{\s*(?:return\s+)?match\s+(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\{(?P<arms>[^{}]*)\}\s*;?\s*\}\s*\z")
-        .expect("Rust declarative map regex must compile")
+    let path = r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*";
+    // Invariant: the composed path pattern above is a fixed literal.
+    Regex::new(&format!(
+        r"(?s)\A[^{{]*\{{\s*(?:return\s+)?match\s+(?P<subject>{path}|\(\s*{path}(?:\s*,\s*{path})*,?\s*\))\s*\{{(?P<arms>(?:[^{{}}]|\{{[^{{}}]*\}})*)\}}\s*;?\s*\}}\s*\z"
+    ))
+    .expect("Rust declarative map regex must compile")
 });
 static RUST_MAP_ARM: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)(?P<pattern>[^=]*?)=>(?P<value>\s*&\[[^\[\]]*\]|[^,]*)(?:,|$)")
+    Regex::new(r"(?s)(?P<pattern>[^=]*?)=>(?:\s*\{(?P<block>[^{}]*)\}(?:\s*,)?|(?P<value>\s*(?:&\[[^\[\]]*\]|\([^()]*\))|[^,]*)(?:[ \t\r\n]*,|$))")
         .expect("Rust map arm regex must compile")
 });
 static RUST_MAP_VALUE: LazyLock<Regex> = LazyLock::new(|| {
@@ -617,6 +759,31 @@ fn generate() {
         let contexts = RustComplexityContext::for_sources(&sources);
         let metrics = measure(&functions[0], contexts.get("src/generator.rs"));
         assert_eq!((metrics.cyclomatic, metrics.cognitive), (4, 3));
+    }
+
+    #[test]
+    fn accumulates_indentation_nesting_and_masks_hash_comments_in_python_and_nim() {
+        let python = "def evaluate(items, flag):\n    # if comment and flag:\n    if flag:\n        for item in items:\n            if item > 0 and item < 10:\n                return item\n    return 0\n";
+        let py_sources = BTreeMap::from([("app.py".to_owned(), python.to_owned())]);
+        let py_functions = extract(&py_sources);
+        let py_metrics = measure(&py_functions[0], None);
+        assert_eq!(py_metrics.cyclomatic, 5);
+        assert!(
+            py_metrics.cognitive >= 5,
+            "expected nested cognitive penalty, got {}",
+            py_metrics.cognitive
+        );
+
+        let nim = "proc evaluate(items: seq[int], flag: bool): int =\n  # if ignored and flag:\n  if flag:\n    for item in items:\n      if item > 0:\n        return item\n  0\n";
+        let nim_sources = BTreeMap::from([("app.nim".to_owned(), nim.to_owned())]);
+        let nim_functions = extract(&nim_sources);
+        let nim_metrics = measure(&nim_functions[0], None);
+        assert_eq!(nim_metrics.cyclomatic, 4);
+        assert!(
+            nim_metrics.cognitive >= 4,
+            "expected nested cognitive penalty, got {}",
+            nim_metrics.cognitive
+        );
     }
 
     #[test]
@@ -1055,6 +1222,8 @@ fn field_deserializer(fields: &mut Fields, field: &Field) {
     fn keeps_match_metrics_without_refactoring_advice_for_declarative_tables() {
         for source in [
             "fn rank(value: &str) -> usize {\n match value {\n \"a\" | \"b\" => 0,\n \"c\" => 1,\n \"d\" => 2,\n _ => usize::MAX,\n }\n}",
+            "fn migrate(kind: Kind, key: &str) -> (&str, &str) {\n match (kind, key) {\n (Kind::Root, \"one\") => (\"root,\", KEY),\n (Kind::Child, \"two\") => (\"child\", \"new\"),\n _ => (\"\", key),\n }\n}",
+            "fn migrate(kind: Kind, key: &str) -> (&str, &str) {\n match (kind, key) {\n (Kind::Root, \"one\") => { (\"root\", KEY) }\n (Kind::Child, \"two\") => { (\"child\", \"new\") },\n _ => (\"\", key),\n }\n}",
             "fn group(value: Kind) -> &'static [&'static str] {\n match value {\n Kind::Core => &[\"correctness\", \"maintainability\"],\n Kind::Style => &[\"style\"],\n _ => &[],\n }\n}",
             "fn label(value: Kind) -> &'static str {\n match value {\n Kind::A => \"alpha\",\n Kind::B => \"beta\",\n _ => \"other\",\n }\n}",
         ] {
@@ -1083,6 +1252,8 @@ fn field_deserializer(fields: &mut Fields, field: &Field) {
             "fn decide(value: Kind) -> fn() {\n match value {\n Kind::A => handlers::first,\n Kind::B => handlers::second,\n _ => handlers::fallback,\n }\n}",
             "fn decide(character: char) -> usize {\n match character {\n value if value == '#' => 0,\n 'a' => 1,\n _ => 2,\n }\n}",
             "fn decide(value: Kind) -> State {\n match value {\n Kind::A => Factory::Continue(value),\n Kind::B => Factory::Stop(),\n _ => Factory::Fallback(value),\n }\n}",
+            "fn migrate(kind: Kind, key: &str) -> (&str, &str) {\n match (kind, key) {\n (Kind::Root, \"old\") => (\"root\", normalize(key)),\n _ => (\"\", key),\n }\n}",
+            "fn migrate(kind: Kind, key: &str) -> (&str, &str) {\n match (kind, key) {\n (Kind::Root, k) if k == key => (\"root\", key),\n _ => (\"\", key),\n }\n}",
         ] {
             let sources = BTreeMap::from([("src/decide.rs".to_owned(), source.to_owned())]);
             let functions = extract(&sources);
@@ -1225,6 +1396,22 @@ fn generate() {
         let functions = extract(&sources);
         let metrics = measure(&functions[0], None);
         assert_eq!((metrics.cyclomatic, metrics.cognitive), (2, 1));
+    }
+
+    #[test]
+    fn rust_type_binders_do_not_count_as_loops() {
+        let source = r#"fn inspect<F>(f: F) where F: for<'a> Fn(&'a str) {
+    let callback: &dyn for /* lifetime */ <'b> Fn(&'b str) = &f;
+    for item in ["first", "second"] {
+        if !item.is_empty() {
+            callback(item);
+        }
+    }
+}"#;
+        let sources = BTreeMap::from([("src/inspect.rs".to_owned(), source.to_owned())]);
+        let functions = extract(&sources);
+        let metrics = measure(&functions[0], None);
+        assert_eq!((metrics.cyclomatic, metrics.cognitive), (3, 3));
     }
 
     #[test]

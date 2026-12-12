@@ -29,6 +29,7 @@ fn help_groups_commands_options_and_examples_without_redirected_color() {
         "Focused views",
         "Workflow",
         "Examples",
+        "Contribute",
     ] {
         assert!(stdout.contains(&format!("\n{section}\n")), "{section}");
     }
@@ -38,6 +39,11 @@ fn help_groups_commands_options_and_examples_without_redirected_color() {
     assert!(stdout.contains("--all-findings"));
     assert!(stdout.contains("--profile"));
     assert!(stdout.contains("--dry-run"));
+    assert!(stdout.contains("AI-assisted changes"));
+    assert!(stdout.contains(concat!(
+        env!("CARGO_PKG_REPOSITORY"),
+        "/blob/main/CONTRIBUTING.md",
+    )));
     for profile in [
         "cb init rust",
         "cb init bevy",

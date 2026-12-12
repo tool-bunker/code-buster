@@ -20,18 +20,7 @@
     "graph"
   ],
   "packs": [
-    "dart-config",
-    "dart-core",
-    "dart-package-cycle",
-    "dart-flutter-build",
-    "dart-lifecycle",
-    "dart-model-contracts",
-    "dart-mvvm",
-    "dart-oop",
-    "dart-performance",
-    "dart-null-assertion",
-    "dart-reliability",
-    "dart-security"
+    "dart-package-cycle"
   ],
   "implementation": "src/languages/dart/package_cycle.rs",
   "languages": [

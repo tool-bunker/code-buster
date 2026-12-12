@@ -11,7 +11,14 @@ pub(super) const PACK: RulePack = RulePack::main(
 );
 
 fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, String> {
-    Ok(RulePackOutput::findings(
-        crate::github_actions_rules::analyze(context.source_context),
-    ))
+    use crate::github_actions_rules::{analyze, analyze_contracts, local_targets, verification};
+
+    let mut findings = analyze_contracts(context.source_context, context.selected_rule)?;
+    if !matches!(
+        context.selected_rule,
+        Some(local_targets::RULE | verification::RULE)
+    ) {
+        findings.extend(analyze(context.source_context));
+    }
+    Ok(RulePackOutput::findings(findings))
 }

@@ -2,13 +2,13 @@
   "id": "flutter-provider-watch-in-callback",
   "language": "dart",
   "group": "correctness",
-  "listingTitle": "Review er provider watch in callback",
-  "title": "Review er provider watch in callback",
+  "listingTitle": "Use context.read instead of watch inside callbacks",
+  "title": "Use context.read instead of watch inside callbacks",
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Call context.read<T>() inside event callbacks and reserve context.watch<T>() for widget build methods.",
   "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
-    "dart-flutter-build"
+    "flutter"
   ],
   "implementation": "src/rules/frameworks/flutter.rs",
   "languages": [
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

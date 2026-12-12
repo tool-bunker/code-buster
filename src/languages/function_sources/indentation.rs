@@ -5,7 +5,11 @@ fn indentation_functions(path: &str, source: &str, extension: &str) -> Vec<Funct
         _ => &*PYTHON_FUNCTION,
     };
     let lines: Vec<&str> = source.split('\n').collect();
-    let masked_source = mask_comments_and_strings(source);
+    let masked_source = if extension.starts_with("nim") {
+        super::nim::mask_comments_and_literals(source)
+    } else {
+        mask_comments_and_strings(source)
+    };
     let masked_lines = masked_source.split('\n').collect::<Vec<_>>();
     let mut result = Vec::new();
     let mut index = 0;
@@ -40,19 +44,21 @@ fn indentation_function_end(
 ) -> usize {
     let nim_tabs = extension.starts_with("nim");
     let indentation = indent(lines[start], nim_tabs);
-    let mut signature_depth = if extension == "py" {
+    let mut delimiter_depth = if extension == "py" || nim_tabs {
         update_delimiter_depth(masked_lines[start], 0)
     } else {
         0
     };
     let mut end = start + 1;
     while end < lines.len()
-        && (signature_depth > 0
-            || lines[end].trim().is_empty()
+        && (delimiter_depth > 0
+            || (if nim_tabs { masked_lines[end] } else { lines[end] })
+                .trim()
+                .is_empty()
             || indent(lines[end], nim_tabs) > indentation)
     {
-        if signature_depth > 0 {
-            signature_depth = update_delimiter_depth(masked_lines[end], signature_depth);
+        if delimiter_depth > 0 || nim_tabs {
+            delimiter_depth = update_delimiter_depth(masked_lines[end], delimiter_depth);
         }
         end += 1;
     }

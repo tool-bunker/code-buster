@@ -3,13 +3,18 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::function_sources::mask_javascript_strings_and_comments_with_interpolations;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (path, source) in context.sources() {
-        if path.ends_with(".sql") || !SUPPORTED_PATH.is_match(path) {
+        if JAVASCRIPT_PATH.is_match(path) {
+            analyze_javascript(path, source, &mut findings);
+            continue;
+        }
+        if !SUPPORTED_PATH.is_match(path) {
             continue;
         }
         let lines = sql_source_lines(path, source);
@@ -20,6 +25,73 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
         }
     }
     findings
+}
+
+fn analyze_javascript(path: &str, source: &str, findings: &mut Vec<Finding>) {
+    if !SQL_STATEMENT.is_match(source) {
+        return;
+    }
+    let code = mask_javascript_strings_and_comments_with_interpolations(source);
+    let mut previous_offset = 0;
+    let mut line = 1;
+    let mut last_reported = 0;
+    for candidate in JS_SQL_CONTEXT.captures_iter(&code) {
+        let Some(offset) = javascript_dynamic_sql(&candidate, source, &code) else {
+            continue;
+        };
+        line += source[previous_offset..offset].matches('\n').count();
+        previous_offset = offset;
+        if line != last_reported {
+            findings.push(finding(path, line));
+            last_reported = line;
+        }
+    }
+}
+
+fn javascript_dynamic_sql(
+    context: &regex::Captures<'_>,
+    source: &str,
+    code: &str,
+) -> Option<usize> {
+    if context
+        .name("assignment")
+        .is_some_and(|name| !sql_storage_name(name.as_str()))
+    {
+        return None;
+    }
+    let offset = context.get(0)?.end();
+    let operand = JS_SQL_OPERAND.captures(&source[offset..])?;
+    let literal = operand
+        .name("template")
+        .or_else(|| operand.name("double"))
+        .or_else(|| operand.name("single"))?;
+    let text = literal.as_str().trim_start();
+    let statement = SQL_STATEMENT.find(text)?;
+    if statement.start() != 0 || statement_uses_bound_from(text, &statement) {
+        return None;
+    }
+    let sql_offset = offset + literal.end() - text.len();
+    let after_operand = offset + operand.get(0)?.end();
+    let concatenated =
+        operand.name("left").is_some() || JS_DYNAMIC_SUFFIX.is_match(&code[after_operand..]);
+    let interpolated = operand.name("template").is_some()
+        && has_unbound_javascript_interpolation(text, sql_offset, source, code);
+    (concatenated || interpolated).then_some(sql_offset)
+}
+
+fn has_unbound_javascript_interpolation(
+    literal: &str,
+    offset: usize,
+    source: &str,
+    code: &str,
+) -> bool {
+    JS_INTERPOLATION.captures_iter(literal).any(|capture| {
+        let expression = capture.get(1).unwrap();
+        let start = offset + expression.start();
+        let end = offset + expression.end();
+        !code[start..end].trim().is_empty()
+            && !is_safe_sql_expression(expression.as_str().trim(), source)
+    })
 }
 
 fn sql_source_lines(path: &str, source: &str) -> Vec<String> {
@@ -128,17 +200,22 @@ fn is_sql_construction_context(lines: &[String], index: usize) -> bool {
     if EXECUTION.is_match(line) {
         return true;
     }
-    if let Some(assignment) = ASSIGNMENT.captures(line) {
-        let variable = assignment.get(1).unwrap().as_str().to_ascii_lowercase();
-        let sql_storage = variable.contains("query") || variable.contains("sql");
-        let diagnostic = variable.contains("error")
-            || variable.contains("message")
-            || variable.contains("label");
-        if sql_storage && !diagnostic {
-            return true;
-        }
+    if ASSIGNMENT
+        .captures(line)
+        .and_then(|assignment| assignment.get(1))
+        .is_some_and(|name| sql_storage_name(name.as_str()))
+    {
+        return true;
     }
     index > 0 && CONTINUATION.is_match(line) && EXECUTION.is_match(&lines[index - 1])
+}
+
+fn sql_storage_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    (name.contains("query") || name.contains("sql"))
+        && !["error", "message", "label"]
+            .iter()
+            .any(|diagnostic| name.contains(diagnostic))
 }
 
 // code-buster-ignore complex-function: forward data-flow stops at first use or reassignment and must retain scan order.
@@ -178,33 +255,35 @@ fn only_safe_sql_interpolation(line: &str, source: &str) -> bool {
             continue;
         };
         found_expression = true;
-        let expression = expression.as_str().trim();
-        if PARAMETER_PLACEHOLDER_FACTORY.is_match(expression) {
-            continue;
-        }
-        if !IDENTIFIER.is_match(expression) {
-            return false;
-        }
-        if is_static_numeric_constant(expression, source)
-            || is_allowlisted_sql_identifier(expression, source)
-        {
-            continue;
-        }
-        let Ok(declaration) = Regex::new(&format!(
-            r"\b(?:const|let|var)\s+{}\s*=\s*([^;\n]+)",
-            regex::escape(expression)
-        )) else {
-            return false;
-        };
-        if declaration
-            .captures(source)
-            .and_then(|capture| capture.get(1))
-            .is_none_or(|value| !PARAMETER_PLACEHOLDER_FACTORY.is_match(value.as_str().trim()))
-        {
+        if !is_safe_sql_expression(expression.as_str().trim(), source) {
             return false;
         }
     }
     found_expression
+}
+
+fn is_safe_sql_expression(expression: &str, source: &str) -> bool {
+    if PARAMETER_PLACEHOLDER_FACTORY.is_match(expression) {
+        return true;
+    }
+    if !IDENTIFIER.is_match(expression) {
+        return false;
+    }
+    if is_static_numeric_constant(expression, source)
+        || is_allowlisted_sql_identifier(expression, source)
+    {
+        return true;
+    }
+    let Ok(declaration) = Regex::new(&format!(
+        r"\b(?:const|let|var)\s+{}\s*=\s*([^;\n]+)",
+        regex::escape(expression)
+    )) else {
+        return false;
+    };
+    declaration
+        .captures(source)
+        .and_then(|capture| capture.get(1))
+        .is_some_and(|value| PARAMETER_PLACEHOLDER_FACTORY.is_match(value.as_str().trim()))
 }
 
 fn is_static_numeric_constant(expression: &str, source: &str) -> bool {
@@ -344,9 +423,20 @@ fn finding(path: &str, line: usize) -> Finding {
     }
 }
 
-static SUPPORTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\.(?:dart|kt|kts|cs|js|jsx|mjs|cjs|ts|tsx|py|rb|php|go)$").unwrap()
+static SUPPORTED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\.(?:dart|kt|kts|cs|py|rb|php|go)$").unwrap());
+static JAVASCRIPT_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$").unwrap());
+static JS_SQL_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:(?P<assignment>[A-Za-z_$][\w$]*)\s*=|(?:exec|execute|executeQuery|prepare|query|queryRaw(?:Unsafe)?|executeRaw(?:Unsafe)?|raw)\s*\()")
+        .unwrap()
 });
+static JS_SQL_OPERAND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?P<left>[A-Za-z_$][\w$.]*\s*\+\s*)?(?:`(?P<template>(?:\\.|[^`\\])*)`|"(?P<double>(?:\\.|[^"\\\r\n])*)"|'(?P<single>(?:\\.|[^'\\\r\n])*)')"#)
+        .unwrap()
+});
+static JS_DYNAMIC_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\+\s*[A-Za-z_$]").unwrap());
 static SQL_STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:select\s+.+\s+from\b|insert\s+into|update\s+.+\s+set|delete\s+from)\b")
         .unwrap()
@@ -537,7 +627,11 @@ mod tests {
             ),
             (
                 "javascript.ts",
-                "const query = `SELECT * FROM users WHERE id = ${`;\nconst query = `SELECT * FROM users WHERE id = ${userId}`;",
+                "const query = `SELECT * FROM users WHERE id = ${}`;\nconst query = `SELECT * FROM users WHERE id = ${userId}`;\nconst unfinished = `SELECT * FROM users WHERE id = ${",
+            ),
+            (
+                "unfinished.ts",
+                "const example = `\nconst query = \"SELECT * FROM users WHERE id = \" + userId;",
             ),
         ]);
 

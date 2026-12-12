@@ -10,6 +10,7 @@ use crate::trivial_wrappers::{matching_delimiter, split_top_level};
 const HTTP_CONTEXT: &str = "Microsoft.AspNetCore.Http.HttpContext";
 const HTTP_ACCESSOR: &str = "Microsoft.AspNetCore.Http.IHttpContextAccessor";
 const EF: &str = "Microsoft.EntityFrameworkCore.DbContext";
+const CONTROLLER_PROPERTIES: [&str; 3] = ["HttpContext", "Request", "Response"];
 
 struct Import<'a> {
     alias: Option<&'a str>,
@@ -31,6 +32,29 @@ struct Method<'a> {
     parameters: &'a str,
     open: usize,
     close: usize,
+}
+
+struct RequestBody<'a> {
+    parameter_source: &'a str,
+    parameters: BTreeMap<&'a str, &'a str>,
+    open: usize,
+    close: usize,
+}
+
+impl<'a> RequestBody<'a> {
+    fn new(parameter_source: &'a str, open: usize, close: usize) -> Self {
+        Self {
+            parameter_source,
+            parameters: parameters(parameter_source),
+            open,
+            close,
+        }
+    }
+}
+
+struct ControllerFields<'a> {
+    fields: &'a BTreeMap<&'a str, &'a str>,
+    request_scoped: &'a BTreeSet<&'a str>,
 }
 
 struct Source<'a> {
@@ -110,6 +134,13 @@ impl<'a> Source<'a> {
                 })
     }
 
+    fn containing_class(&self, at: usize) -> Option<&Class<'a>> {
+        self.classes
+            .iter()
+            .filter(|class| class.open <= at && at < class.close)
+            .min_by_key(|class| class.close - class.open)
+    }
+
     fn request_type(&self, spelling: &str, at: usize) -> bool {
         [
             HTTP_CONTEXT,
@@ -136,12 +167,8 @@ impl<'a> Source<'a> {
         let Some(class) = matches.next() else {
             return false;
         };
-        let owner = self
-            .classes
-            .iter()
-            .filter(|owner| owner.open <= at && at < owner.close)
-            .min_by_key(|owner| owner.close - owner.open);
-        let caller_scope = owner
+        let caller_scope = self
+            .containing_class(at)
             .and_then(|owner| enclosing_block(self.code, owner.open))
             .map(|(open, _)| open);
         let declaration_scope = enclosing_block(self.code, class.open).map(|(open, _)| open);
@@ -228,9 +255,14 @@ pub(super) fn analyze(state: &mut State<'_>, source: &str) {
     for class in &source.classes {
         let fields = source.fields(class);
         let methods = source.methods(class);
-        cached_contexts(state, &source, class, &fields, &methods);
-        if source.controller(class) {
-            let injected = injected_fields(&source, class, &fields, &methods);
+        let controller = source.controller(class);
+        let request_scoped =
+            request_field_origins(state, &source, class, &fields, &methods, controller);
+        if controller {
+            let controller = ControllerFields {
+                fields: &fields,
+                request_scoped: &request_scoped,
+            };
             for method in methods.iter().filter(|method| {
                 method.name != class.name
                     && !contains_identifier(method.header, "static")
@@ -240,10 +272,8 @@ pub(super) fn analyze(state: &mut State<'_>, source: &str) {
                     state,
                     &mut reported,
                     &source,
-                    method,
-                    &fields,
-                    &injected,
-                    true,
+                    &RequestBody::new(method.parameters, method.open, method.close),
+                    Some(&controller),
                 );
             }
         }
@@ -252,263 +282,265 @@ pub(super) fn analyze(state: &mut State<'_>, source: &str) {
     endpoint_tasks(state, &source, &mut reported);
 }
 
-fn cached_contexts(
+fn request_field_origins<'a>(
     state: &mut State<'_>,
-    source: &Source<'_>,
-    class: &Class<'_>,
-    fields: &BTreeMap<&str, &str>,
-    methods: &[Method<'_>],
-) {
-    for constructor in methods.iter().filter(|method| method.name == class.name) {
-        let parameters = parameters(constructor.parameters);
-        for capture in
-            FIELD_ASSIGNMENT.captures_iter(&source.code[constructor.open + 1..constructor.close])
-        {
-            let field = &capture[2];
-            let accessor = &capture[3];
-            if !fields
-                .get(field)
-                .is_some_and(|ty| source.canonical(ty, HTTP_CONTEXT, class.open))
-                || !parameters
-                    .get(accessor)
-                    .is_some_and(|ty| source.canonical(ty, HTTP_ACCESSOR, constructor.open))
+    source: &Source<'a>,
+    class: &Class<'a>,
+    fields: &BTreeMap<&'a str, &'a str>,
+    methods: &[Method<'a>],
+    controller: bool,
+) -> BTreeSet<&'a str> {
+    let mut request_scoped = BTreeSet::new();
+    for (method, constructor) in methods
+        .iter()
+        .map(|method| (method, method.name == class.name))
+        .filter(|&(_, constructor)| constructor || controller)
+    {
+        let mut parameter_types = None;
+        let body_start = method.open + 1;
+        let body = &source.code[body_start..method.close];
+        let scope = FieldWriteScope {
+            class: class.open,
+            method: method.open,
+            controller,
+            constructor,
+        };
+        let writes = FIELD_ASSIGNMENT
+            .captures_iter(body)
+            .filter_map(|capture| FieldWrite::own_field(capture, body, fields));
+        for write in writes {
+            let parameters = parameter_types.get_or_insert_with(|| parameters(method.parameters));
+            if !write.has_request_origin(source, scope, fields, parameters)
+                || !write.resolves_here(body, parameters)
             {
                 continue;
             }
-            let at = constructor.open + 1 + capture.get(0).unwrap().start();
-            let before = &source.code[constructor.open + 1..at];
-            let through_assignment = &source.code
-                [constructor.open + 1..constructor.open + 1 + capture.get(0).unwrap().end()];
-            if before.trim_end().ends_with('.')
-                || before.trim_end().ends_with("::")
-                || capture.get(1).is_none()
-                    && (parameters.contains_key(field) || declares(through_assignment, field))
-                || declares(before, accessor)
-            {
-                continue;
+            if constructor && write.via_accessor {
+                state.add(
+                    "aspnet-cached-http-context",
+                    line_at(source.code, body_start + write.span.start()),
+                    &format!("Constructor caches {}.HttpContext in field {}; retain IHttpContextAccessor and read HttpContext only during the request.", write.root, write.field),
+                    false,
+                );
             }
-            state.add("aspnet-cached-http-context", line_at(source.code, at),
-                &format!("Constructor caches {accessor}.HttpContext in field {field}; retain IHttpContextAccessor and read HttpContext only during the request."), false);
+            if controller {
+                request_scoped.insert(write.field);
+            }
         }
     }
+    request_scoped
 }
 
-fn injected_fields<'a>(
-    source: &Source<'_>,
-    class: &Class<'_>,
-    fields: &BTreeMap<&'a str, &str>,
-    methods: &[Method<'_>],
-) -> BTreeSet<&'a str> {
-    let mut injected = BTreeSet::new();
-    for method in methods {
-        let parameters = parameters(method.parameters);
-        let body = &source.code[method.open + 1..method.close];
-        for capture in SIMPLE_ASSIGNMENT.captures_iter(body) {
-            let (Some(assignment), Some((&field, ty))) =
-                (capture.get(0), fields.get_key_value(&capture[2]))
-            else {
-                continue;
-            };
-            let root = &capture[3];
-            let before = &body[..assignment.start()];
-            let through_assignment = &body[..assignment.end()];
-            let request = source.request_type(ty, class.open)
-                && (parameters
-                    .get(root)
-                    .is_some_and(|ty| source.request_type(ty, method.open))
-                    || matches!(root, "HttpContext" | "Request" | "Response")
-                        && !parameters.contains_key(root)
-                        && !fields.contains_key(root));
-            let database = method.name == class.name
-                && source.database_type(ty, class.open)
-                && parameters
-                    .get(root)
-                    .is_some_and(|ty| source.database_type(ty, method.open));
-            if (request || database)
-                && !before.trim_end().ends_with('.')
-                && !before.trim_end().ends_with("::")
-                && !declares(before, root)
-                && (capture.get(1).is_some()
-                    || !parameters.contains_key(field) && !declares(through_assignment, field))
-            {
-                injected.insert(field);
-            }
+#[derive(Clone, Copy)]
+struct FieldWriteScope {
+    class: usize,
+    method: usize,
+    controller: bool,
+    constructor: bool,
+}
+
+struct FieldWrite<'a> {
+    span: regex::Match<'a>,
+    field: &'a str,
+    field_type: &'a str,
+    root: &'a str,
+    explicit_this: bool,
+    via_accessor: bool,
+}
+
+impl<'a> FieldWrite<'a> {
+    fn own_field(
+        capture: regex::Captures<'a>,
+        body: &str,
+        fields: &BTreeMap<&'a str, &'a str>,
+    ) -> Option<Self> {
+        let span = capture.get(0)?;
+        let (&field, &field_type) = fields.get_key_value(capture.get(2)?.as_str())?;
+        if !unqualified(&body[..span.start()]) {
+            return None;
         }
-        for capture in FIELD_ASSIGNMENT.captures_iter(body) {
-            let (Some(assignment), Some((&field, ty))) =
-                (capture.get(0), fields.get_key_value(&capture[2]))
-            else {
-                continue;
-            };
-            let through_assignment = &body[..assignment.end()];
-            let before = &body[..assignment.start()];
-            if source.canonical(ty, HTTP_CONTEXT, class.open)
-                && parameters
-                    .get(&capture[3])
-                    .is_some_and(|ty| source.canonical(ty, HTTP_ACCESSOR, method.open))
-                && !before.trim_end().ends_with('.')
-                && !before.trim_end().ends_with("::")
-                && !declares(before, &capture[3])
-                && (capture.get(1).is_some()
-                    || !parameters.contains_key(field) && !declares(through_assignment, field))
-            {
-                injected.insert(field);
-            }
-        }
+        Some(Self {
+            span,
+            field,
+            field_type,
+            root: capture.get(3)?.as_str(),
+            explicit_this: capture.get(1).is_some(),
+            via_accessor: capture.get(4).is_some(),
+        })
     }
-    injected
+
+    fn has_request_origin(
+        &self,
+        source: &Source<'_>,
+        scope: FieldWriteScope,
+        fields: &BTreeMap<&str, &str>,
+        parameters: &BTreeMap<&str, &str>,
+    ) -> bool {
+        let parameter = parameters.get(self.root).copied();
+        if self.via_accessor {
+            return source.canonical(self.field_type, HTTP_CONTEXT, scope.class)
+                && parameter.is_some_and(|ty| source.canonical(ty, HTTP_ACCESSOR, scope.method));
+        }
+        scope.controller
+            && (source.request_type(self.field_type, scope.class)
+                && match parameter {
+                    Some(ty) => source.request_type(ty, scope.method),
+                    None => {
+                        CONTROLLER_PROPERTIES.contains(&self.root)
+                            && !fields.contains_key(self.root)
+                    }
+                }
+                || scope.constructor
+                    && source.database_type(self.field_type, scope.class)
+                    && parameter.is_some_and(|ty| source.database_type(ty, scope.method)))
+    }
+
+    fn resolves_here(&self, body: &str, parameters: &BTreeMap<&str, &str>) -> bool {
+        if declares(&body[..self.span.start()], self.root) {
+            return false;
+        }
+        // A bare target must still resolve to this class's field.
+        self.explicit_this
+            || !(parameters.contains_key(self.field)
+                || declares(&body[..self.span.end()], self.field))
+    }
 }
 
 fn background_tasks(
     state: &mut State<'_>,
     reported: &mut BTreeSet<usize>,
     source: &Source<'_>,
-    method: &Method<'_>,
-    fields: &BTreeMap<&str, &str>,
-    injected: &BTreeSet<&str>,
-    controller: bool,
+    request: &RequestBody<'_>,
+    controller: Option<&ControllerFields<'_>>,
 ) {
-    let body = &source.code[method.open + 1..method.close];
-    let parameters = parameters(method.parameters);
+    let body_start = request.open + 1;
+    let body = &source.code[body_start..request.close];
     for capture in TASK_RUN.captures_iter(body) {
-        let at = method.open + 1 + capture.get(0).unwrap().start();
-        let task_type = capture.get(1).unwrap().as_str();
-        if !source.canonical(task_type, "System.Threading.Tasks.Task", at)
-            || parameters.contains_key(task_type)
-            || fields.contains_key(task_type)
-            || declares(&source.code[method.open + 1..at], task_type)
-        {
-            continue;
-        }
-        let call_open = method.open + 1 + capture.get(0).unwrap().end() - 1;
-        let Some(call_close) = matching_delimiter(source.code, call_open, b'(', b')') else {
+        let Some((at, lambda_body)) = discarded_task_run(source, request, controller, &capture)
+        else {
             continue;
         };
-        if call_close >= method.close
-            || source
-                .code
-                .as_bytes()
-                .get(skip_space(source.code, call_close + 1))
-                != Some(&b';')
-        {
-            continue;
-        }
-        let prefix_start = source.code[method.open + 1..at]
-            .rfind([';', '{', '}'])
-            .map_or(method.open + 1, |offset| method.open + 2 + offset);
-        let prefix = source.code[prefix_start..at].trim();
-        if !prefix.is_empty() && prefix != "_ =" && compact(prefix) != "_=" {
-            continue;
-        }
-        if !prefix.is_empty()
-            && (parameters.contains_key("_")
-                || fields.contains_key("_")
-                || declares(&source.code[method.open + 1..at], "_"))
-        {
-            continue;
-        }
-        let arguments = &source.code[call_open + 1..call_close];
-        let Some(lambda) = NO_ARGUMENT_LAMBDA.find(arguments) else {
+        let (mut bindings, mut fields) = request_bindings(source, request, controller, at);
+        let runtime_body = runtime_reads(lambda_body);
+        bindings
+            .retain(|name| root_read(&runtime_body, name, false) && !declares(lambda_body, name));
+        fields.retain(|name| root_read(&runtime_body, name, true));
+        let mut captured = bindings.union(&fields);
+        let Some(first) = captured.next().filter(|_| reported.insert(at)) else {
             continue;
         };
-        let lambda_start = skip_space(arguments, lambda.end());
-        let lambda_body = if arguments.as_bytes().get(lambda_start) == Some(&b'{') {
-            let Some(end) = matching_delimiter(arguments, lambda_start, b'{', b'}') else {
-                continue;
-            };
-            &arguments[lambda_start + 1..end]
-        } else {
+        const PREFIX: &str = "Discarded Task.Run captures request-scoped ";
+        const SUFFIX: &str = " after the request may complete.";
+        let mut message = String::with_capacity(PREFIX.len() + first.len() + SUFFIX.len());
+        message.push_str(PREFIX);
+        message.push_str(first);
+        for name in captured {
+            message.push_str(", ");
+            message.push_str(name);
+        }
+        message.push_str(SUFFIX);
+        state.add(
+            "aspnet-background-request-capture",
+            line_at(source.code, at),
+            &message,
+            false,
+        );
+    }
+}
+
+fn discarded_task_run<'a>(
+    source: &Source<'a>,
+    request: &RequestBody<'_>,
+    controller: Option<&ControllerFields<'_>>,
+    capture: &regex::Captures<'_>,
+) -> Option<(usize, &'a str)> {
+    let body_start = request.open + 1;
+    let call = capture.get(0)?;
+    let at = body_start + call.start();
+    let before = &source.code[body_start..at];
+    let task_type = &capture[1];
+    let shadowed = |name| {
+        request.parameters.contains_key(name)
+            || controller.is_some_and(|controller| controller.fields.contains_key(name))
+            || declares(before, name)
+    };
+    if !source.canonical(task_type, "System.Threading.Tasks.Task", at) || shadowed(task_type) {
+        return None;
+    }
+    let prefix_start = before.rfind([';', '{', '}']).map_or(0, |offset| offset + 1);
+    match before[prefix_start..].trim() {
+        "" => {}
+        prefix if prefix.strip_prefix('_').map(str::trim_start) == Some("=") && !shadowed("_") => {}
+        _ => return None,
+    }
+    let body = discarded_task_body(source.code, body_start + call.end() - 1, request.close)?;
+    Some((at, body))
+}
+
+// Match only a terminated stand-alone call with a zero-argument lambda.
+fn discarded_task_body(code: &str, call_open: usize, request_close: usize) -> Option<&str> {
+    let call_close = matching_delimiter(code, call_open, b'(', b')')?;
+    if call_close >= request_close
+        || code.as_bytes().get(skip_space(code, call_close + 1)) != Some(&b';')
+    {
+        return None;
+    }
+    let arguments = &code[call_open + 1..call_close];
+    let lambda_start = skip_space(arguments, NO_ARGUMENT_LAMBDA.find(arguments)?.end());
+    if arguments.as_bytes().get(lambda_start) == Some(&b'{') {
+        let end = matching_delimiter(arguments, lambda_start, b'{', b'}')?;
+        Some(&arguments[lambda_start + 1..end])
+    } else {
+        Some(
             split_top_level(&arguments[lambda_start..])
                 .first()
                 .copied()
-                .unwrap_or("")
-        };
-        let (bindings, field_bindings) = request_bindings(
-            source,
-            method,
-            fields,
-            &parameters,
-            injected,
-            at,
-            controller,
-        );
-        let runtime_body = runtime_reads(lambda_body);
-        let captures = bindings
-            .iter()
-            .copied()
-            .filter(|name| !declares(lambda_body, name) && root_read(&runtime_body, name, false))
-            .chain(
-                field_bindings
-                    .iter()
-                    .copied()
-                    .filter(|name| root_read(&runtime_body, name, true)),
-            )
-            .collect::<BTreeSet<_>>();
-        if !captures.is_empty() && reported.insert(at) {
-            state.add(
-                "aspnet-background-request-capture",
-                line_at(source.code, at),
-                &format!(
-                    "Discarded Task.Run captures request-scoped {} after the request may complete.",
-                    captures.into_iter().collect::<Vec<_>>().join(", ")
-                ),
-                false,
-            );
-        }
+                .unwrap_or(""),
+        )
     }
 }
 
 fn request_bindings<'a>(
     source: &'a Source<'_>,
-    method: &Method<'_>,
-    fields: &BTreeMap<&'a str, &str>,
-    parameters: &BTreeMap<&'a str, &str>,
-    injected: &BTreeSet<&str>,
+    request: &RequestBody<'a>,
+    controller: Option<&ControllerFields<'a>>,
     at: usize,
-    controller: bool,
 ) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
-    let before = &source.code[method.open + 1..at];
-    let mut bindings = BTreeSet::new();
+    let before = &source.code[request.open + 1..at];
+    let unshadowed = |name: &str| !request.parameters.contains_key(name) && !declares(before, name);
     let mut field_bindings = BTreeSet::new();
     let mut accessors = BTreeSet::new();
-    for (&name, ty) in fields {
-        if source.canonical(ty, HTTP_ACCESSOR, method.open)
-            && !parameters.contains_key(name)
-            && !declares(before, name)
-        {
-            accessors.insert(name);
-        }
-        if injected.contains(name) {
-            field_bindings.insert(name);
-            if !parameters.contains_key(name) && !declares(before, name) {
-                bindings.insert(name);
-            }
-        }
+    if let Some(controller) = controller {
+        field_bindings.extend(controller.request_scoped.iter().copied());
+        field_bindings.extend(
+            CONTROLLER_PROPERTIES
+                .into_iter()
+                .filter(|name| !controller.fields.contains_key(name)),
+        );
+        accessors.extend(controller.fields.iter().filter_map(|(&name, &ty)| {
+            (source.canonical(ty, HTTP_ACCESSOR, request.open) && unshadowed(name)).then_some(name)
+        }));
     }
-    for (&name, ty) in parameters {
-        if source.canonical(ty, HTTP_ACCESSOR, method.open) {
+    // A parameter or local can hide a bare name without hiding this.name.
+    let mut bindings: BTreeSet<_> = field_bindings
+        .iter()
+        .copied()
+        .filter(|&name| unshadowed(name))
+        .collect();
+    for (&name, ty) in &request.parameters {
+        if source.canonical(ty, HTTP_ACCESSOR, request.open) {
             accessors.insert(name);
         }
-        if source.request_type(ty, method.open)
-            || source.database_type(ty, method.open)
-                && from_services(source, method.parameters, name, method.open)
+        if source.request_type(ty, request.open)
+            || source.database_type(ty, request.open)
+                && from_services(source, request.parameter_source, name, request.open)
         {
             bindings.insert(name);
         }
     }
-    if controller {
-        for name in ["HttpContext", "Request", "Response"] {
-            if !fields.contains_key(name) {
-                field_bindings.insert(name);
-                if !parameters.contains_key(name) && !declares(before, name) {
-                    bindings.insert(name);
-                }
-            }
-        }
-    }
     request_aliases(
         source,
-        method,
+        request.open,
         at,
         &mut bindings,
         &field_bindings,
@@ -521,14 +553,14 @@ fn request_bindings<'a>(
 
 fn request_aliases<'a>(
     source: &'a Source<'_>,
-    method: &Method<'_>,
+    open: usize,
     at: usize,
     bindings: &mut BTreeSet<&'a str>,
     fields: &BTreeSet<&str>,
     accessors: &BTreeSet<&str>,
 ) {
-    for capture in LOCAL_ALIAS.captures_iter(&source.code[method.open + 1..at]) {
-        let declaration = method.open + 1 + capture.get(0).unwrap().start();
+    for capture in LOCAL_ALIAS.captures_iter(&source.code[open + 1..at]) {
+        let declaration = open + 1 + capture.get(0).unwrap().start();
         if !enclosing_block(source.code, declaration)
             .is_some_and(|(open, close)| open <= at && at < close)
         {
@@ -571,22 +603,13 @@ fn request_delegate_tasks(
             continue;
         };
         let name = capture.get(2).unwrap().as_str();
-        let parameter = format!("global::{HTTP_CONTEXT} {name}");
-        background_tasks(
-            state,
-            reported,
-            source,
-            &Method {
-                name: "",
-                header: "",
-                parameters: &parameter,
-                open,
-                close,
-            },
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-            false,
-        );
+        let request = RequestBody {
+            parameter_source: "",
+            parameters: BTreeMap::from([(name, "global::Microsoft.AspNetCore.Http.HttpContext")]),
+            open,
+            close,
+        };
+        background_tasks(state, reported, source, &request, None);
     }
 }
 
@@ -595,11 +618,7 @@ fn endpoint_tasks(state: &mut State<'_>, source: &Source<'_>, reported: &mut BTr
     for capture in ENDPOINT.captures_iter(source.code) {
         let at = capture.get(0).unwrap().start();
         let receiver = &capture[1];
-        let before = source.code[..at].trim_end();
-        if before.ends_with('.')
-            || before.ends_with("::")
-            || !endpoint_receiver(source, receiver, at)
-        {
+        if !unqualified(&source.code[..at]) || !endpoint_receiver(source, receiver, at) {
             continue;
         }
         let call_open = capture.get(0).unwrap().end() - 1;
@@ -610,71 +629,64 @@ fn endpoint_tasks(state: &mut State<'_>, source: &Source<'_>, reported: &mut BTr
         let Some(handler) = arguments.last() else {
             continue;
         };
-        if let Some(lambda) = ENDPOINT_LAMBDA.captures(handler) {
-            let parameter_source = lambda.get(1).unwrap().as_str();
-            if !parameters(parameter_source)
-                .values()
-                .any(|ty| source.request_type(ty, at))
-            {
-                continue;
-            }
-            let Some(relative_open) = handler.find('{') else {
-                continue;
-            };
-            let open = handler.as_ptr() as usize - source.code.as_ptr() as usize + relative_open;
-            let Some(close) = matching_delimiter(source.code, open, b'{', b'}') else {
-                continue;
-            };
-            background_tasks(
-                state,
-                reported,
-                source,
-                &Method {
-                    name: "",
-                    header: "",
-                    parameters: parameter_source,
-                    open,
-                    close,
-                },
-                &BTreeMap::new(),
-                &BTreeSet::new(),
-                false,
-            );
-            continue;
-        }
-        if NAME_AT_END
-            .find(handler.trim())
-            .is_none_or(|name| name.as_str() != handler.trim())
-        {
-            continue;
-        }
-        let owner = source
-            .classes
-            .iter()
-            .filter(|class| class.open < at && at < class.close)
-            .min_by_key(|class| class.close - class.open);
-        let Some(class) = owner.filter(|class| !source.controller(class)) else {
-            continue;
+        let request = if let Some(lambda) = ENDPOINT_LAMBDA.captures(handler) {
+            endpoint_lambda(source, at, handler, &lambda)
+        } else {
+            endpoint_method(source, at, handler.trim(), &mut mapped)
         };
-        let methods = source.methods(class);
-        let mut candidates = methods
-            .iter()
-            .filter(|method| method.name == handler.trim());
-        let Some(method) = candidates.next() else {
-            continue;
-        };
-        if candidates.next().is_none() && mapped.insert(method.open) {
-            background_tasks(
-                state,
-                reported,
-                source,
-                method,
-                &BTreeMap::new(),
-                &BTreeSet::new(),
-                false,
-            );
+        if let Some(request) = request {
+            background_tasks(state, reported, source, &request, None);
         }
     }
+}
+
+fn endpoint_lambda<'a>(
+    source: &Source<'a>,
+    at: usize,
+    handler: &'a str,
+    lambda: &regex::Captures<'a>,
+) -> Option<RequestBody<'a>> {
+    let parameter_source = lambda.get(1)?.as_str();
+    let parameters = parameters(parameter_source);
+    if !parameters.values().any(|ty| source.request_type(ty, at)) {
+        return None;
+    }
+    let open = handler.as_ptr() as usize - source.code.as_ptr() as usize + handler.find('{')?;
+    let close = matching_delimiter(source.code, open, b'{', b'}')?;
+    Some(RequestBody {
+        parameter_source,
+        parameters,
+        open,
+        close,
+    })
+}
+
+fn endpoint_method<'a>(
+    source: &Source<'a>,
+    at: usize,
+    name: &str,
+    mapped: &mut BTreeSet<usize>,
+) -> Option<RequestBody<'a>> {
+    if NAME_AT_END
+        .find(name)
+        .is_none_or(|matched| matched.as_str() != name)
+    {
+        return None;
+    }
+    let class = source
+        .containing_class(at)
+        .filter(|class| !source.controller(class))?;
+    let methods = source.methods(class);
+    let mut candidates = methods.iter().filter(|method| method.name == name);
+    let method = candidates.next()?;
+    if candidates.next().is_some() || !mapped.insert(method.open) {
+        return None;
+    }
+    Some(RequestBody::new(
+        method.parameters,
+        method.open,
+        method.close,
+    ))
 }
 
 fn endpoint_receiver(source: &Source<'_>, name: &str, at: usize) -> bool {
@@ -686,64 +698,81 @@ fn endpoint_receiver(source: &Source<'_>, name: &str, at: usize) -> bool {
         .iter()
         .any(|canonical| source.canonical(ty, canonical, at))
     };
-    for class in source
-        .classes
-        .iter()
-        .filter(|class| class.open < at && at < class.close)
-    {
-        for method in source
+    let mut method_parameters = BTreeMap::new();
+    if let Some(method) = source.containing_class(at).and_then(|class| {
+        source
             .methods(class)
-            .iter()
-            .filter(|method| method.open < at && at < method.close)
-        {
-            if let Some(ty) = parameters(method.parameters).get(name) {
-                return canonical_receiver(ty)
-                    && !declares(&source.code[method.open + 1..at], name)
-                    && !reassigned(&source.code[method.open + 1..at], name);
-            }
+            .into_iter()
+            .find(|method| method.open < at && at < method.close)
+    }) {
+        method_parameters = parameters(method.parameters);
+        if let Some(ty) = method_parameters.get(name) {
+            // A parameter is authoritative even when its type or shadowing prevents
+            // proving framework ownership.
+            let body = &source.code[method.open + 1..at];
+            return canonical_receiver(ty) && !declares(body, name) && !reassigned(body, name);
         }
     }
-    let before = &source.code[..at];
-    let declaration = DECLARATION
-        .captures_iter(before)
-        .filter(|capture| {
-            let offset = capture.get(0).unwrap().start();
-            &capture[2] == name
-                && enclosing_block(source.code, offset).is_none_or(|(_, close)| at < close)
-                && !inside_parentheses(&source.code[..offset])
+
+    let Some((declaration, ty)) = visible_declaration(source.code, name, at) else {
+        return false;
+    };
+    if reassigned(&source.code[declaration.end()..at], name) {
+        return false;
+    }
+    canonical_receiver(ty)
+        || ty == "var"
+            && inferred_endpoint_receiver(source, declaration.start(), at, &method_parameters)
+}
+
+fn visible_declaration<'a>(
+    code: &'a str,
+    name: &str,
+    at: usize,
+) -> Option<(regex::Match<'a>, &'a str)> {
+    DECLARATION
+        .captures_iter(&code[..at])
+        .filter_map(|capture| {
+            let declaration = capture.get(0)?;
+            let offset = declaration.start();
+            let ty = capture.get(1)?.as_str();
+            (capture.get(2)?.as_str() == name
+                && enclosing_block(code, offset).is_none_or(|(_, close)| at < close)
+                && !inside_parentheses(&code[..offset]))
+            .then_some((declaration, ty))
         })
-        .last();
-    let Some(declaration) = declaration else {
-        return false;
-    };
-    let Some(declaration_match) = declaration.get(0) else {
-        return false;
-    };
-    if reassigned(&source.code[declaration_match.end()..at], name) {
-        return false;
-    }
-    if canonical_receiver(&declaration[1]) {
-        return true;
-    }
-    if &declaration[1] != "var" {
-        return false;
-    }
-    let Some(app) = BUILT_APP
-        .captures_iter(before)
-        .filter(|capture| &capture[1] == name)
         .last()
+}
+
+fn inferred_endpoint_receiver(
+    source: &Source<'_>,
+    declaration: usize,
+    at: usize,
+    parameters: &BTreeMap<&str, &str>,
+) -> bool {
+    // The Build initializer must belong to this declaration, not just a
+    // same-named variable in another block.
+    let Some(app) = BUILT_APP.captures(&source.code[declaration..at]) else {
+        return false;
+    };
+    let builder = &app[1];
+    if parameters.contains_key(builder) {
+        return false;
+    }
+    let Some((builder_declaration, _)) = visible_declaration(source.code, builder, declaration)
     else {
         return false;
     };
-    BUILDER.captures_iter(before).any(|capture| {
-        let offset = capture.get(0).unwrap().start();
-        capture[1] == app[2]
-            && enclosing_block(source.code, offset).is_none_or(|(_, close)| at < close)
-            && !reassigned(&source.code[capture.get(0).unwrap().end()..at], &capture[1])
+    let start = builder_declaration.start();
+    let Some(build) = BUILDER.captures(&source.code[start..declaration]) else {
+        return false;
+    };
+    build.get(0).is_some_and(|matched| {
+        !reassigned(&source.code[start + matched.end()..at], builder)
             && source.canonical(
-                &capture[2],
+                &build[1],
                 "Microsoft.AspNetCore.Builder.WebApplication",
-                at,
+                start,
             )
     })
 }
@@ -779,7 +808,7 @@ fn parameters(raw: &str) -> BTreeMap<&str, &str> {
 
 fn root_read(code: &str, name: &str, explicit_this: bool) -> bool {
     code.match_indices(name).any(|(at, _)| {
-        let before = code[..at].trim_end();
+        let before = &code[..at];
         let after = &code[at + name.len()..];
         if code.as_bytes()[..at]
             .last()
@@ -795,7 +824,7 @@ fn root_read(code: &str, name: &str, explicit_this: bool) -> bool {
             return false;
         }
         if explicit_this {
-            before.strip_suffix('.').is_some_and(|before| {
+            before.trim_end().strip_suffix('.').is_some_and(|before| {
                 let before = before.trim_end();
                 before.strip_suffix("this").is_some_and(|prefix| {
                     !prefix
@@ -805,74 +834,62 @@ fn root_read(code: &str, name: &str, explicit_this: bool) -> bool {
                 })
             })
         } else {
-            !before.ends_with('.') && !before.ends_with("::")
+            unqualified(before)
         }
     })
 }
 
+fn unqualified(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    !prefix.ends_with('.') && !prefix.ends_with("::")
+}
+
 fn runtime_reads(code: &str) -> Cow<'_, str> {
-    let mut masked = None::<Vec<u8>>;
-    let mut mask = |range: std::ops::Range<usize>| {
-        let bytes = masked.get_or_insert_with(|| code.as_bytes().to_vec());
-        for byte in &mut bytes[range] {
+    let operands = LANGUAGE_OPERAND.find_iter(code).filter_map(|operand| {
+        let prefix = code[..operand.start()].trim_end();
+        if prefix.ends_with(['.', ':', '@']) {
+            return None;
+        }
+        let close = matching_delimiter(code, operand.end() - 1, b'(', b')')?;
+        Some(operand.start()..close + 1)
+    });
+    let declarations = DECLARATION.captures_iter(code).filter_map(|declaration| {
+        let name = declaration.get(2).unwrap();
+        // Pattern tests and switch expressions read the input rather than naming a type.
+        let reads_input =
+            matches!(name.as_str(), "is" | "switch") && !code[..name.start()].ends_with('@');
+        (!reads_input).then(|| declaration.get(1).unwrap().range())
+    });
+    let generics = GENERIC_OPEN
+        .find_iter(code)
+        .filter_map(|generic| generic_argument_range(code, generic.end() - 1));
+    let mut ranges = operands.chain(declarations).chain(generics).peekable();
+    if ranges.peek().is_none() {
+        return Cow::Borrowed(code);
+    }
+    let mut masked = code.as_bytes().to_vec();
+    for range in ranges {
+        for byte in &mut masked[range] {
             if !matches!(*byte, b'\n' | b'\r') {
                 *byte = b' ';
             }
         }
-    };
-    for operand in LANGUAGE_OPERAND.find_iter(code) {
-        if code[..operand.start()]
-            .trim_end()
-            .ends_with(['.', ':', '@'])
-        {
-            continue;
-        }
-        let open = operand.end() - 1;
-        if let Some(close) = matching_delimiter(code, open, b'(', b')') {
-            mask(operand.start()..close + 1);
-        }
     }
-    for declaration in DECLARATION.captures_iter(code) {
-        if declaration.get(2).is_some_and(|name| {
-            matches!(name.as_str(), "is" | "switch") && !code[..name.start()].ends_with('@')
-        }) {
-            continue;
-        }
-        if let Some(ty) = declaration.get(1) {
-            mask(ty.range());
-        }
-    }
-    for generic in GENERIC_OPEN.find_iter(code) {
-        let open = generic.end() - 1;
-        let Some(close) = matching_delimiter(code, open, b'<', b'>') else {
-            continue;
-        };
-        let arguments = &code[open + 1..close];
-        let tail = code[close + 1..].trim_start();
-        if arguments.chars().all(|character| {
-            character.is_alphanumeric()
-                || character.is_whitespace()
-                || matches!(
-                    character,
-                    '_' | '.' | ':' | ',' | '<' | '>' | '?' | '[' | ']' | '@'
-                )
-        }) && tail.chars().next().is_some_and(|character| {
-            character == '('
-                || character == '.'
-                || character.is_ascii_alphabetic()
-                || character == '_'
-        }) {
-            mask(open..close + 1);
-        }
-    }
-    match masked {
-        // Only complete token/delimiter ranges are replaced with ASCII spaces;
-        // bytes outside those UTF-8 boundaries, including newlines, are preserved.
-        Some(bytes) => {
-            Cow::Owned(String::from_utf8(bytes).expect("C# runtime mask preserves UTF-8"))
-        }
-        None => Cow::Borrowed(code),
-    }
+    // Complete token and delimiter ranges leave all other UTF-8 bytes intact.
+    Cow::Owned(String::from_utf8(masked).expect("C# runtime mask preserves UTF-8"))
+}
+
+fn generic_argument_range(code: &str, open: usize) -> Option<std::ops::Range<usize>> {
+    let close = matching_delimiter(code, open, b'<', b'>')?;
+    let tail = code[close + 1..].trim_start().as_bytes();
+    let arguments = &code[open + 1..close];
+    (matches!(
+        tail.first(),
+        Some(b'(' | b'.' | b'A'..=b'Z' | b'a'..=b'z' | b'_')
+    ) && arguments.chars().all(|character| {
+        character.is_alphanumeric() || character.is_whitespace() || "_.:,<>?[]@".contains(character)
+    }))
+    .then_some(open..close + 1)
 }
 
 static LANGUAGE_OPERAND: LazyLock<Regex> = LazyLock::new(|| {
@@ -975,12 +992,9 @@ static PARAMETER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static FIELD_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\b(?:(this\s*\.)\s*)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\.\s*HttpContext\s*!?\s*;",
+        r"\b(?:(this\s*\.)\s*)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(\s*\.\s*HttpContext\s*!?)?\s*;",
     )
     .unwrap()
-});
-static SIMPLE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:(this\s*\.)\s*)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;").unwrap()
 });
 static TASK_RUN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b((?:global::)?[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*\.\s*Run\s*\(").unwrap()
@@ -1008,11 +1022,11 @@ static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| {
 static ENDPOINT_LAMBDA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:async\s+)?\(([^()]*)\)\s*=>\s*\{").unwrap());
 static BUILT_APP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\bvar\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\.\s*Build\s*\(\s*\)\s*;").unwrap()
+    Regex::new(r"^var\s+[A-Za-z_]\w*\s*=\s*([A-Za-z_]\w*)\s*\.\s*Build\s*\(\s*\)\s*;").unwrap()
 });
 static BUILDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"\bvar\s+([A-Za-z_]\w*)\s*=\s*((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*CreateBuilder\s*\("
+    r"^var\s+[A-Za-z_]\w*\s*=\s*((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*CreateBuilder\s*\("
 ).unwrap()
 });
 static REASSIGNMENT: LazyLock<Regex> =
@@ -1187,6 +1201,7 @@ class Work : Mvc.Controller {
 global::Microsoft.AspNetCore.Http.RequestDelegate handler = context => {
     global::System.Threading.Tasks.Task.Run(() => Log(context.TraceIdentifier));
 };
+class Microsoft {}
 "#;
         assert_eq!(
             findings(source, "aspnet-background-request-capture")
@@ -1375,6 +1390,39 @@ class Cached {
     }
 
     #[test]
+    fn shares_field_origin_evidence_across_lifetime_rules() {
+        let source = r#"using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http;
+using System.Threading.Tasks;
+class Work : ControllerBase {
+    private HttpContext Context;
+    private HttpRequest Saved;
+    Work(IHttpContextAccessor accessor, HttpContext Context, HttpRequest request) {
+        Context = accessor.HttpContext;
+        this.Context = accessor.HttpContext!;
+        Saved = request;
+    }
+    public void Start() {
+        Task.Run(() => Use(Context, Saved));
+    }
+}"#;
+        let cached = findings(source, "aspnet-cached-http-context");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].line, 9);
+        assert_eq!(
+            cached[0].message,
+            "Constructor caches accessor.HttpContext in field Context; retain IHttpContextAccessor and read HttpContext only during the request."
+        );
+        let captured = findings(source, "aspnet-background-request-capture");
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].line, 13);
+        assert_eq!(
+            captured[0].message,
+            "Discarded Task.Run captures request-scoped Context, Saved after the request may complete."
+        );
+    }
+
+    #[test]
     fn foreign_assignments_do_not_establish_request_field_origin() {
         for assignment in [
             "other.Context = accessor.HttpContext;",
@@ -1460,6 +1508,53 @@ class Work {
         assert_eq!(actual[0].line, 8);
         assert_eq!(actual[0].confidence, "medium");
         assert!(actual[0].message.contains("context"));
+    }
+
+    #[test]
+    fn infers_endpoint_receiver_only_from_the_visible_initializer() {
+        let source = r#"using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using System.Threading.Tasks;
+class Work {
+    void Register() {
+        var builder = WebApplication.CreateBuilder();
+        {
+            var app = builder.Build();
+            app.MapGet("/proven", (HttpContext context) => {
+                Task.Run(() => Use(context));
+            });
+        }
+        {
+            var app = new OtherRouter();
+            app.MapGet("/unproven", (HttpContext context) => {
+                Task.Run(() => Use(context));
+            });
+        }
+    }
+}"#;
+        let actual = findings(source, "aspnet-background-request-capture");
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[0].path, "Controllers/Work.cs");
+        assert_eq!(actual[0].line, 10);
+        assert_eq!(actual[0].confidence, "medium");
+        assert!(actual[0].message.contains("context"));
+    }
+
+    #[test]
+    fn endpoint_builder_parameter_does_not_borrow_top_level_initializer() {
+        let source = r#"using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using System.Threading.Tasks;
+var builder = WebApplication.CreateBuilder();
+class Work {
+    void Register(OtherBuilder builder) {
+        var app = builder.Build();
+        app.MapGet("/unproven", (HttpContext context) => {
+            Task.Run(() => Use(context));
+        });
+    }
+}"#;
+        assert!(findings(source, "aspnet-background-request-capture").is_empty());
     }
 
     #[test]

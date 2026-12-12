@@ -1,10 +1,16 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::dependency_graph::mask_python_strings_and_comments;
 use crate::findings::{Finding, Severity};
+use crate::function_sources::mask_javascript_strings_and_comments;
+use crate::languages::go::rules::go_structure;
 use crate::rule_catalog;
+use crate::rust_rules::source_lexical_mask;
+use crate::trivial_wrappers::mask_comments_and_strings;
 
 pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -15,24 +21,37 @@ pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
 }
 
 fn analyze_file(path: &str, source: &str, findings: &mut Vec<Finding>) {
+    let Some(syntax) = ConstructorSyntax::for_path(path) else {
+        return;
+    };
+    let masked = source
+        .contains(syntax.marker())
+        .then(|| syntax.mask(source));
+    if masked.is_none() && syntax != ConstructorSyntax::JavaScript {
+        return;
+    }
+    let mut masked_lines = masked.as_deref().unwrap_or("").split('\n');
     let mut seen_patterns = BTreeMap::<String, usize>::new();
-    let lower_path = path.to_ascii_lowercase();
-    let supports_slash_literals = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]
-        .iter()
-        .any(|extension| lower_path.ends_with(extension));
-    let hash_comments = path.ends_with(".py") || path.ends_with(".nim");
-    let dash_comments = path.ends_with(".lua") || path.ends_with(".luau") || path.ends_with(".sql");
     let mut in_block_comment = false;
 
     for (index, line) in source.split('\n').enumerate() {
-        let scan = without_comments(line, in_block_comment, hash_comments, dash_comments);
-        in_block_comment = scan.in_block_comment;
-        for site in patterns(&scan.code, supports_slash_literals) {
+        let slash_code = (syntax == ConstructorSyntax::JavaScript).then(|| {
+            let scan = without_comments(line, in_block_comment);
+            in_block_comment = scan.in_block_comment;
+            scan.code
+        });
+        let masked_line = masked_lines.next().unwrap_or("");
+        for site in patterns(line, masked_line, syntax, slash_code.as_deref()) {
+            let context = if site.constructor {
+                masked_line
+            } else {
+                slash_code.as_deref().unwrap_or(line)
+            };
             analyze_pattern(
                 path,
-                &lower_path,
+                syntax,
                 index + 1,
-                &scan.code,
+                context,
                 site,
                 &mut seen_patterns,
                 findings,
@@ -43,7 +62,7 @@ fn analyze_file(path: &str, source: &str, findings: &mut Vec<Finding>) {
 
 fn analyze_pattern(
     path: &str,
-    lower_path: &str,
+    syntax: ConstructorSyntax,
     line_number: usize,
     line: &str,
     site: PatternSite,
@@ -54,7 +73,7 @@ fn analyze_pattern(
     if has_runtime_interpolation(pattern) {
         return;
     }
-    if lower_path.ends_with(".dart") && site.raw && !is_valid_dart_pattern(pattern) {
+    if site.check_delimiters && !has_valid_delimiters(pattern, syntax) {
         findings.push(finding(
             "regex-invalid",
             path,
@@ -198,38 +217,178 @@ fn report_ascii_range(path: &str, line_number: usize, pattern: &str, findings: &
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstructorSyntax {
+    Dart,
+    JavaScript,
+    Python,
+    Java,
+    Rust,
+    Go,
+}
+
+impl ConstructorSyntax {
+    fn for_path(path: &str) -> Option<Self> {
+        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "dart" => Some(Self::Dart),
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => Some(Self::JavaScript),
+            "py" => Some(Self::Python),
+            "java" => Some(Self::Java),
+            "rs" => Some(Self::Rust),
+            "go" => Some(Self::Go),
+            _ => None,
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Dart | Self::JavaScript => "RegExp",
+            Self::Python => "re.compile",
+            Self::Java => "Pattern.compile",
+            Self::Rust => "Regex::new",
+            Self::Go => "regexp.",
+        }
+    }
+
+    fn mask(self, source: &str) -> String {
+        match self {
+            Self::Dart | Self::Java => mask_comments_and_strings(source),
+            Self::JavaScript => mask_javascript_strings_and_comments(source),
+            Self::Python => mask_python_strings_and_comments(source),
+            Self::Rust => source_lexical_mask(source),
+            Self::Go => go_structure(source),
+        }
+    }
+
+    fn owns_call(self, name: &str) -> bool {
+        match self {
+            Self::Dart | Self::JavaScript => name == "RegExp",
+            Self::Python => name == "re.compile",
+            Self::Java => matches!(name, "Pattern.compile" | "java.util.regex.Pattern.compile"),
+            Self::Rust => matches!(name, "Regex::new" | "regex::Regex::new"),
+            Self::Go => matches!(name, "regexp.Compile" | "regexp.MustCompile"),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct PatternSite {
     pattern: String,
     constructor: bool,
-    raw: bool,
+    check_delimiters: bool,
     start: usize,
     end: usize,
 }
 
-fn patterns(line: &str, supports_slash_literals: bool) -> Vec<PatternSite> {
-    let mut result = Vec::new();
-    for capture in CONSTRUCTOR_PATTERN.captures_iter(line) {
-        let Some(whole) = capture.get(0) else {
-            continue;
-        };
-        let Some(pattern) = capture.get(2).or_else(|| capture.get(3)) else {
-            continue;
-        };
-        result.push(PatternSite {
-            pattern: pattern.as_str().to_owned(),
-            constructor: true,
-            raw: capture.get(1).is_some(),
-            start: whole.start(),
-            end: whole.end(),
-        });
-    }
-    if supports_slash_literals {
+fn patterns(
+    line: &str,
+    masked_line: &str,
+    syntax: ConstructorSyntax,
+    slash_code: Option<&str>,
+) -> Vec<PatternSite> {
+    let mut result = if masked_line.contains(syntax.marker()) {
+        CONSTRUCTOR_PATTERN
+            .captures_iter(line)
+            .filter_map(|capture| constructor_site(masked_line, syntax, capture))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    if let Some(line) = slash_code {
         let code = mask_quoted_strings_and_comments(line);
         result.extend(slash_literal_patterns(&code));
+        result.sort_by_key(|site| site.start);
     }
-    result.sort_by_key(|site| site.start);
     result
+}
+
+fn constructor_site(
+    masked_line: &str,
+    syntax: ConstructorSyntax,
+    capture: regex::Captures<'_>,
+) -> Option<PatternSite> {
+    let callee = capture.name("callee")?;
+    if !syntax.owns_call(callee.as_str()) || !is_constructor_anchor(&callee, masked_line) {
+        return None;
+    }
+    let raw = capture.name("raw").is_some() || capture.name("backtick").is_some();
+    let pattern = constructor_body(&capture, syntax)?;
+    let cooked = if raw {
+        Some(Cow::Borrowed(pattern))
+    } else {
+        cook_pattern(pattern)
+    };
+    let whole = capture.get(0)?;
+    Some(PatternSite {
+        check_delimiters: cooked.is_some()
+            && (syntax != ConstructorSyntax::Dart || raw)
+            && !capture
+                .name("flags")
+                .is_some_and(|flags| flags.as_str().contains('v')),
+        pattern: cooked.unwrap_or(Cow::Borrowed(pattern)).into_owned(),
+        constructor: true,
+        start: whole.start(),
+        end: whole.end(),
+    })
+}
+
+fn is_constructor_anchor(callee: &regex::Match<'_>, masked_line: &str) -> bool {
+    if masked_line.get(callee.range()) != Some(callee.as_str()) {
+        return false;
+    }
+    let prefix = &masked_line[..callee.start()];
+    let trimmed = prefix.trim_end();
+    !trimmed.ends_with('.') && !trimmed.ends_with("::") && !prefix.ends_with('$')
+}
+
+fn constructor_body<'a>(
+    capture: &regex::Captures<'a>,
+    syntax: ConstructorSyntax,
+) -> Option<&'a str> {
+    if capture.name("raw").is_some()
+        && !matches!(
+            syntax,
+            ConstructorSyntax::Rust | ConstructorSyntax::Python | ConstructorSyntax::Dart
+        )
+        || capture.name("flags").is_some() && syntax != ConstructorSyntax::JavaScript
+    {
+        return None;
+    }
+    if let Some(pattern) = capture.name("double") {
+        return Some(pattern.as_str());
+    }
+    if matches!(
+        syntax,
+        ConstructorSyntax::Dart | ConstructorSyntax::JavaScript | ConstructorSyntax::Python
+    ) {
+        return capture.name("single").map(|pattern| pattern.as_str());
+    }
+    if syntax == ConstructorSyntax::Go {
+        return capture.name("backtick").map(|pattern| pattern.as_str());
+    }
+    None
+}
+
+fn cook_pattern(pattern: &str) -> Option<Cow<'_, str>> {
+    let Some((head, tail)) = pattern.split_once('\\') else {
+        return Some(Cow::Borrowed(pattern));
+    };
+    let mut decoded = String::with_capacity(pattern.len());
+    decoded.push_str(head);
+    let mut tail = tail;
+    loop {
+        let escaped = *tail.as_bytes().first()?;
+        if !matches!(escaped, b'\\' | b'\'' | b'"') {
+            return None;
+        }
+        decoded.push(char::from(escaped));
+        let Some((text, rest)) = tail[1..].split_once('\\') else {
+            decoded.push_str(&tail[1..]);
+            return Some(Cow::Owned(decoded));
+        };
+        decoded.push_str(text);
+        tail = rest;
+    }
 }
 
 fn slash_literal_patterns(line: &str) -> Vec<PatternSite> {
@@ -321,7 +480,7 @@ fn finish_slash_literal(
     let pattern = (body.units >= 2 && can_start_slash_literal(line, start)).then(|| PatternSite {
         pattern: line[start + 1..body.closing].to_owned(),
         constructor: false,
-        raw: true,
+        check_delimiters: false,
         start,
         end,
     });
@@ -357,12 +516,7 @@ struct CommentScan {
     in_block_comment: bool,
 }
 
-fn without_comments(
-    line: &str,
-    in_block_comment: bool,
-    hash_comments: bool,
-    dash_comments: bool,
-) -> CommentScan {
+fn without_comments(line: &str, in_block_comment: bool) -> CommentScan {
     let bytes = line.as_bytes();
     let mut scan = CommentScan {
         code: String::with_capacity(bytes.len()),
@@ -380,14 +534,11 @@ fn without_comments(
             index += 1;
         } else if bytes[index..].starts_with(b"/*") {
             scan.code.push_str(&line[copy_start..index]);
-            scan.code.push(' ');
+            scan.code.push_str("  ");
             index += 2;
             copy_start = index;
             scan.in_block_comment = true;
-        } else if bytes[index..].starts_with(b"//")
-            || (hash_comments && bytes[index] == b'#')
-            || (dash_comments && bytes[index..].starts_with(b"--"))
-        {
+        } else if bytes[index..].starts_with(b"//") {
             scan.code.push_str(&line[copy_start..index]);
             copy_start = bytes.len();
             break;
@@ -402,7 +553,7 @@ fn without_comments(
 impl CommentScan {
     fn mask_block_comment(&mut self, line: &str, start: usize) -> usize {
         if let Some(end) = line[start..].find("*/") {
-            self.code.extend(std::iter::repeat_n(' ', end + 1));
+            self.code.extend(std::iter::repeat_n(' ', end + 2));
             self.in_block_comment = false;
             start + end + 2
         } else {
@@ -492,7 +643,36 @@ fn has_runtime_interpolation(pattern: &str) -> bool {
     })
 }
 
-fn is_valid_dart_pattern(pattern: &str) -> bool {
+fn has_valid_delimiters(pattern: &str, syntax: ConstructorSyntax) -> bool {
+    let non_ecmascript = !matches!(
+        syntax,
+        ConstructorSyntax::Dart | ConstructorSyntax::JavaScript
+    );
+    if non_ecmascript && has_dialect_sensitive_syntax(pattern, syntax) {
+        return true;
+    }
+    balanced_delimiters(pattern)
+        && (syntax == ConstructorSyntax::Dart
+            || !matches!(pattern.as_bytes().first(), Some(b'*' | b'+' | b'?')))
+}
+
+fn has_dialect_sensitive_syntax(pattern: &str, syntax: ConstructorSyntax) -> bool {
+    if pattern.contains(r"\Q")
+        || pattern.contains('#') && pattern.contains("(?")
+        || matches!(syntax, ConstructorSyntax::Python | ConstructorSyntax::Go)
+            && (pattern.contains("[]") || pattern.contains("[^]"))
+    {
+        return true;
+    }
+    let mut lexical = PatternLexicalState::default();
+    pattern.bytes().any(|byte| {
+        let nested = lexical.in_class && !lexical.escaped && byte == b'[';
+        lexical.consume_syntax(byte);
+        nested
+    })
+}
+
+fn balanced_delimiters(pattern: &str) -> bool {
     let mut lexical = PatternLexicalState::default();
     let mut parentheses = 0usize;
     for byte in pattern.bytes() {
@@ -746,9 +926,9 @@ fn finding(code: &str, path: &str, line: usize, message: &str, confidence: &str)
 
 static CONSTRUCTOR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?:RegExp|re\.compile|Pattern\.compile)\s*\(\s*(r)?(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')(?:\s*,\s*["'][gimsuy]*["'])?\s*\)"#,
+        r#"\b(?P<callee>RegExp|re\.compile|(?:java\.util\.regex\.)?Pattern\.compile|(?:regex::)?Regex::new|regexp\.(?:Compile|MustCompile))\s*\(\s*(?P<raw>[rR])?(?:"(?P<double>(?:\\.|[^"\\\r\n])*)"|'(?P<single>(?:\\.|[^'\\\r\n])*)'|`(?P<backtick>[^`\r\n]*)`)(?P<flags>\s*,\s*(?:"[dgimsuvy]*"|'[dgimsuvy]*'))?\s*\)"#,
     )
-    .unwrap()
+    .expect("constructor regex pattern must compile")
 });
 static VALIDATION_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:validation|validator|validate|isValid)\w*").unwrap());
@@ -806,23 +986,15 @@ final validationEmail = RegExp('.*(a+)+|');"#;
 
     #[test]
     fn preserves_comment_scan_quotes_unicode_and_continuations() {
-        let scan = without_comments(r#"é "a\"//b" `#--`/**/next //tail"#, false, true, true);
-        assert_eq!(scan.code, r#"é "a\"//b" `#--`  next "#);
+        let scan = without_comments(r#"é "a\"//b" `#--`/**/next //tail"#, false);
+        assert_eq!(scan.code, r#"é "a\"//b" `#--`    next "#);
         assert!(!scan.in_block_comment);
-        let scan = without_comments("/*naïve\r", false, true, true);
-        assert_eq!(scan.code, " ".repeat(8));
+        let scan = without_comments("/*naïve\r", false);
+        assert_eq!(scan.code, " ".repeat(9));
         assert!(scan.in_block_comment);
-        let scan = without_comments("*/é\r", scan.in_block_comment, true, true);
-        assert_eq!(scan.code, " é\r");
+        let scan = without_comments("*/é\r", scan.in_block_comment);
+        assert_eq!(scan.code, "  é\r");
         assert!(!scan.in_block_comment);
-        assert_eq!(
-            without_comments("é -- hidden", false, false, true).code,
-            "é "
-        );
-        assert_eq!(
-            without_comments("é # hidden", false, true, false).code,
-            "é "
-        );
     }
 
     #[test]
@@ -836,7 +1008,7 @@ final validationEmail = RegExp('.*(a+)+|');"#;
             ("é)", false),
             ("(é", false),
         ] {
-            assert_eq!(is_valid_dart_pattern(pattern), valid, "{pattern}");
+            assert_eq!(balanced_delimiters(pattern), valid, "{pattern}");
         }
         assert_eq!(
             quantified_groups(r"(\(é\))+[()](a)+"),
@@ -946,6 +1118,37 @@ final literal = RegExp('x');"#;
             vec![
                 ("regex-catastrophic-backtracking-risk".to_owned(), 4),
                 ("regex-a-z-range".to_owned(), 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_invalid_constructor_regexes_across_non_dart_languages() {
+        let sources = BTreeMap::from([
+            (
+                "app.py".to_owned(),
+                "pattern = re.compile(r'[abc')\nvalid = re.compile(r'(?P<id>[0-9]+)')\n".to_owned(),
+            ),
+            (
+                "App.java".to_owned(),
+                "Pattern p = Pattern.compile(\"(unclosed\");\n".to_owned(),
+            ),
+            (
+                "app.ts".to_owned(),
+                "const rx = new RegExp('+leading');\n".to_owned(),
+            ),
+        ]);
+        let invalid = analyze(&sources)
+            .into_iter()
+            .filter(|finding| finding.code == "regex-invalid")
+            .map(|finding| (finding.path, finding.line))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invalid,
+            vec![
+                ("App.java".to_owned(), 1),
+                ("app.py".to_owned(), 1),
+                ("app.ts".to_owned(), 1),
             ]
         );
     }

@@ -60,6 +60,22 @@ Configuration is optional. Run `cb init` for a commented starter configuration,
 or choose an opinionated profile such as `cb init rust`, `cb init bevy`,
 `cb init python`, or `cb init typescript`.
 
+To keep selected GitHub Actions checks blocking, declare their workflow
+path and job ID in `code-buster.toml`. Use `step` to select an explicit step ID
+instead of the whole job:
+
+```toml
+[[github_actions.must_pass]]
+workflow = ".github/workflows/ci.yml"
+job = "build"
+step = "verify-artifacts"
+```
+
+`cb review --pr` reads these declarations from the merge base. It reports
+an existing gate that changes from unset or `false` to literal `true` for
+`continue-on-error`. New declarations take effect once they are on the
+base branch. The rule does not evaluate expressions or inspect branch protection.
+
 ## What it finds
 
 Code Buster combines file-level rules with repository-wide analysis:
@@ -87,6 +103,7 @@ for current coverage.
 
 Code Buster remains pre-1.0. Evaluate its findings and integrations before
 using it as a blocking production quality gate.
+See the proposed [1.x compatibility policy](CONTRIBUTING.md#compatibility-policy-for-1x).
 
 ## Documentation
 

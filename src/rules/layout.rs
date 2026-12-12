@@ -399,6 +399,14 @@ fn prettier_line_limit(source_path: &str, root: &Path) -> Option<usize> {
     None
 }
 
+pub(crate) fn editor_config_indent_style(source_path: &str, root: &Path) -> Option<String> {
+    editor_config_value(source_path, root, "indent_style")
+}
+
+pub(crate) fn editor_config_indent_size(source_path: &str, root: &Path) -> Option<usize> {
+    editor_config_value(source_path, root, "indent_size").and_then(|value| value.parse().ok())
+}
+
 fn editor_config_line_limit(source_path: &str, root: &Path) -> Option<usize> {
     editor_config_value(source_path, root, "max_line_length").and_then(|value| {
         if value.eq_ignore_ascii_case("off") {

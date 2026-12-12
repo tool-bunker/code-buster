@@ -125,7 +125,7 @@ pub fn usage(color: bool) -> String {
                 "--fail-on-issues",
                 "Return a failing status when actionable findings exist.",
             ),
-            ("--ci", "Use CI behavior and fail on actionable findings."),
+            ("--ci", "Fail on actionable findings or partial review."),
             (
                 "--allow-empty",
                 "Allow analysis with no selected source files.",
@@ -185,6 +185,15 @@ pub fn usage(color: bool) -> String {
          \x20 cb init rust\n\
          \x20 cb rules rust-unwrap\n",
     );
+
+    write_section(&mut output, color, "Contribute");
+    output.push_str(concat!(
+        "  Found a false positive or have a feature idea?\n",
+        "  Contributions are welcome, including AI-assisted changes.\n",
+        "  ",
+        env!("CARGO_PKG_REPOSITORY"),
+        "/blob/main/CONTRIBUTING.md\n",
+    ));
     output
 }
 
@@ -228,22 +237,27 @@ fn write_styled(output: &mut String, color: bool, ansi: &str, value: &str) {
 pub enum Command {
     Help,
     Version,
-    Summary(PreviewOptions),
+    Report(RepositoryViewOptions, ReportCommand),
     Update(PreviewOptions),
-    Quality(PreviewOptions, QualityView),
-    Review(PreviewOptions, ReviewView),
     Baseline(RepositoryViewOptions),
     Fix(PreviewOptions),
     Config(ConfigOptions),
-    ConfigFiles(PreviewOptions),
     Completions(String),
-    Dead(PreviewOptions),
-    Graph(PreviewOptions),
-    Rules(RepositoryViewOptions),
-    Inspect(RepositoryViewOptions, InspectView),
-    Doctor(PreviewOptions),
-    Duplication(PreviewOptions),
     Init(InitOptions),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportCommand {
+    Summary,
+    Quality(QualityView),
+    Review(ReviewView),
+    ConfigFiles,
+    Dead,
+    Graph,
+    Rules,
+    Inspect(InspectView),
+    Doctor,
+    Duplication,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -411,74 +425,90 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, S
             .map_err(|error| error.to_string().trim_end().to_owned())?;
     let cache_enabled = analysis_cache_enabled(&parsed)?;
     validate_view_options(&parsed)?;
-    let (format, review_view) = command_report_format(parsed.command.as_deref(), &parsed.format)?;
-    let quality_view = quality_view(&parsed);
-    let inspect_view = inspect_view(&parsed);
-    let config_files = parsed.files;
     let command = parsed.command.take();
+    let (format, review_view) = command_report_format(command.as_deref(), &parsed.format)?;
+    let name = command.as_deref().unwrap_or("summary");
+    let report = report_command(name, &parsed, review_view);
     let targets = std::mem::take(&mut parsed.targets);
-    let mut options = preview_options(parsed, format, cache_enabled)?;
+    let options = preview_options(parsed, format, cache_enabled)?;
     validate_analysis_options(&options, command.as_deref())?;
 
-    match command.as_deref() {
-        Some("version") => Ok(Command::Version),
-        Some("summary") | None => Ok(Command::Summary(options)),
-        Some("update") => Ok(Command::Update(options)),
-        Some("quality") => Ok(Command::Quality(options, quality_view)),
-        Some("review") => {
-            if options.changed_base.is_some() {
-                options.changed_lines = true;
-            }
-            Ok(Command::Review(options, review_view))
-        }
-        Some("baseline") => Ok(Command::Baseline(RepositoryViewOptions {
-            common: options,
-            targets,
-        })),
-        Some("fix") => Ok(Command::Fix(options)),
-        Some("completions") => Ok(Command::Completions(
-            targets
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "bash".to_owned()),
-        )),
-        Some("dead") => Ok(Command::Dead(options)),
-        Some("graph") => Ok(Command::Graph(options)),
-        Some("rules") => Ok(Command::Rules(RepositoryViewOptions {
-            common: options,
-            targets,
-        })),
-        Some("inspect") => Ok(Command::Inspect(
-            RepositoryViewOptions {
-                common: options,
-                targets,
-            },
-            inspect_view,
-        )),
-        Some("duplication") => Ok(Command::Duplication(options)),
-        Some("doctor") => Ok(Command::Doctor(options)),
-        Some("init") => Ok(Command::Init(init_options(
-            options.root,
-            targets,
-            options.force,
-        )?)),
-        Some("config") if config_files => Ok(Command::ConfigFiles(options)),
-        Some("config") => Ok(Command::Config(ConfigOptions {
-            root: options.root,
-            language: options.language,
-            languages: options.languages,
-            format: options.format,
-            target: targets.into_iter().next(),
-            only: options.only,
-            dry_run: options.dry_run,
-            changed_lines: options.changed_lines,
-            include_all: options.include_all,
-            include_tests: options.include_tests,
-            include_examples: options.include_examples,
-            include_vendored: options.include_vendored,
-        })),
-        Some(value) => Err(format!("Unknown Code Buster command: {value}")),
+    let options = RepositoryViewOptions {
+        common: options,
+        targets,
+    };
+    build_command(name, options, report)
+}
+
+fn report_command(
+    name: &str,
+    parsed: &ParsedArguments,
+    review_view: ReviewView,
+) -> Option<ReportCommand> {
+    const REPORTS: &[(&str, ReportCommand)] = &[
+        ("summary", ReportCommand::Summary),
+        ("dead", ReportCommand::Dead),
+        ("graph", ReportCommand::Graph),
+        ("rules", ReportCommand::Rules),
+        ("duplication", ReportCommand::Duplication),
+        ("doctor", ReportCommand::Doctor),
+    ];
+
+    match name {
+        "quality" => Some(ReportCommand::Quality(quality_view(parsed))),
+        "review" => Some(ReportCommand::Review(review_view)),
+        "inspect" => Some(ReportCommand::Inspect(inspect_view(parsed))),
+        "config" if parsed.files => Some(ReportCommand::ConfigFiles),
+        _ => REPORTS
+            .iter()
+            .find_map(|&(command, report)| (name == command).then_some(report)),
     }
+}
+
+fn build_command(
+    name: &str,
+    options: RepositoryViewOptions,
+    report: Option<ReportCommand>,
+) -> Result<Command, String> {
+    if let Some(report) = report {
+        return Ok(Command::Report(options, report));
+    }
+    Ok(match name {
+        "version" => Command::Version,
+        "update" => Command::Update(options.common),
+        "baseline" => Command::Baseline(options),
+        "fix" => Command::Fix(options.common),
+        "completions" => Command::Completions(
+            options
+                .targets
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "bash".to_owned()),
+        ),
+        "init" => Command::Init(init_options(
+            options.common.root,
+            options.targets,
+            options.common.force,
+        )?),
+        "config" => {
+            let RepositoryViewOptions { common, targets } = options;
+            Command::Config(ConfigOptions {
+                root: common.root,
+                language: common.language,
+                languages: common.languages,
+                format: common.format,
+                target: targets.into_iter().next(),
+                only: common.only,
+                dry_run: common.dry_run,
+                changed_lines: common.changed_lines,
+                include_all: common.include_all,
+                include_tests: common.include_tests,
+                include_examples: common.include_examples,
+                include_vendored: common.include_vendored,
+            })
+        }
+        _ => return Err(format!("Unknown Code Buster command: {name}")),
+    })
 }
 
 fn preview_options(
@@ -618,6 +648,9 @@ fn validate_view_options(parsed: &ParsedArguments) -> Result<(), String> {
     if parsed.pr && (parsed.changed || parsed.changed_base.is_some()) {
         return Err("--pr cannot be combined with --changed or --changed-base".to_owned());
     }
+    if parsed.changed && parsed.changed_base.is_some() {
+        return Err("--changed cannot be combined with --changed-base".to_owned());
+    }
     if parsed.files && !parsed.targets.is_empty() {
         return Err("cb config --files does not accept a config action".to_owned());
     }
@@ -673,56 +706,66 @@ fn validate_analysis_options(
 }
 
 fn resolve_pull_request_base(root: &Path) -> Result<String, String> {
-    for target in pull_request_base_candidates(root) {
-        if let Some(merge_base) = git_stdout(root, &["merge-base", "HEAD", &target]) {
+    let (targets, description) = pull_request_base_candidates(root)?;
+    for target in targets {
+        if let Some(merge_base) = git_stdout(root, &["merge-base", "--", "HEAD", &target]) {
             return Ok(merge_base);
         }
     }
-    Err(
-        "could not resolve the pull-request base; fetch the target branch or use --changed-base <revision>"
-            .to_owned(),
-    )
+    Err(format!(
+        "could not resolve the pull-request base{description}; fetch the target branch and its history or use --changed-base <revision>"
+    ))
 }
 
-fn pull_request_base_candidates(root: &Path) -> Vec<String> {
-    let mut candidates = Vec::new();
-    if let Some(base) = env::var_os("GITHUB_BASE_REF").and_then(|value| value.into_string().ok()) {
-        add_base_ref_candidates(&mut candidates, &base);
+fn pull_request_base_candidates(root: &Path) -> Result<(Vec<String>, String), String> {
+    match env::var("GITHUB_BASE_REF") {
+        Ok(base) if !base.is_empty() => {
+            let description = format!(" for GITHUB_BASE_REF {base:?}");
+            let branch = base
+                .trim()
+                .strip_prefix("refs/heads/")
+                .unwrap_or(base.trim());
+            if branch.is_empty() || branch.starts_with('-') {
+                return Err(format!(
+                    "invalid pull-request target{description}; use a branch name"
+                ));
+            }
+            let targets = if branch.starts_with("origin/") {
+                vec![
+                    format!("refs/remotes/{branch}"),
+                    format!("refs/heads/{branch}"),
+                ]
+            } else {
+                vec![
+                    format!("refs/remotes/origin/{branch}"),
+                    format!("refs/heads/{branch}"),
+                ]
+            };
+            return Ok((targets, description));
+        }
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err("GITHUB_BASE_REF must be a UTF-8 branch name".to_owned());
+        }
+        Ok(_) | Err(env::VarError::NotPresent) => {}
     }
+    let mut candidates = Vec::new();
     if let Some(remote_head) = git_stdout(
         root,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
     ) {
-        add_candidate(&mut candidates, remote_head);
+        candidates.push(remote_head);
     }
-    for fallback in ["origin/main", "origin/master", "main", "master"] {
-        add_candidate(&mut candidates, fallback.to_owned());
-    }
-    candidates
-}
-
-fn add_base_ref_candidates(candidates: &mut Vec<String>, base: &str) {
-    let base = base
-        .trim()
-        .strip_prefix("refs/heads/")
-        .unwrap_or(base.trim());
-    if base.starts_with("origin/") {
-        add_candidate(candidates, base.to_owned());
-    } else {
-        add_candidate(candidates, format!("origin/{base}"));
-        add_candidate(candidates, base.to_owned());
-    }
-}
-
-fn add_candidate(candidates: &mut Vec<String>, candidate: String) {
-    if !candidate.is_empty() && !candidate.starts_with('-') && !candidates.contains(&candidate) {
-        candidates.push(candidate);
-    }
+    candidates.extend(
+        [
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/master",
+            "refs/heads/main",
+            "refs/heads/master",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    Ok((candidates, String::new()))
 }
 
 fn git_stdout(root: &Path, arguments: &[&str]) -> Option<String> {

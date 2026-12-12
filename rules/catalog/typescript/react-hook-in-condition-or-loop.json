@@ -1,0 +1,36 @@
+{
+  "id": "react-hook-in-condition-or-loop",
+  "language": "typescript",
+  "group": "correctness",
+  "listingTitle": "Call React hooks unconditionally at the top level",
+  "title": "Call React hooks unconditionally at the top level",
+  "mvvm": false,
+  "defaultSeverity": "error",
+  "legacyGroup": "core",
+  "why": "React relies on a stable hook call order across renders; calling hooks inside conditions or loops corrupts component state alignment.",
+  "suggestion": "Hoist the hook call to the top level of the component or custom hook and move conditional logic inside the hook or after its return.",
+  "version": 1,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "correctness"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "react"
+  ],
+  "implementation": "src/rules/frameworks/react.rs",
+  "languages": [
+    "javascript",
+    "typescript"
+  ],
+  "frameworks": [
+    "react"
+  ],
+  "languageVersions": [],
+  "limitations": [
+    "Checks canonical use* calls nested inside lexical if, loop, and switch blocks; early returns before top-level hooks are not tracked."
+  ]
+}

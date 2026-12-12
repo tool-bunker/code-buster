@@ -21,60 +21,111 @@ pub struct FunctionSource {
 }
 
 pub fn extract(sources: &BTreeMap<String, String>) -> Vec<FunctionSource> {
-    let mut result = Vec::new();
-    let mut language_ranks = BTreeMap::new();
+    let mut groups: [Vec<FunctionSource>; SourceFamily::Rust as usize + 1] = Default::default();
     let cpp_stringifiers = cpp_stringifying_macros(sources.values().map(String::as_str));
     for (path, source) in sources {
         let extension = Path::new(path)
             .extension()
             .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        language_ranks.insert(path.as_str(), language_rank(&extension));
-        match extension.as_str() {
-            "py" | "mojo" | "nim" | "nims" => {
-                result.extend(indentation_functions(path, source, &extension));
-            }
-            "rs" => result.extend(rust_functions(path, source)),
-            "go" => result.extend(go_functions(path, source)),
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
-                result.extend(javascript_functions(path, source));
-            }
-            "dart" => result.extend(dart_functions(path, source)),
-            "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "m" | "mm" => {
-                result.extend(cpp_functions(path, source, &cpp_stringifiers));
-            }
-            "cs" => result.extend(csharp_functions(path, source)),
-            "java" => result.extend(java_functions(path, source)),
-            "wren" => result.extend(brace_functions(path, source, &[&BRACE_METHOD])),
-            _ => {}
-        }
+            .unwrap_or_default();
+        let folded;
+        let extension = if extension.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            folded = extension.to_ascii_lowercase();
+            &folded
+        } else {
+            extension
+        };
+        let Some(family) = SourceFamily::from_extension(extension) else {
+            continue;
+        };
+        let mut functions = family.extract(path, source, extension, &cpp_stringifiers);
+        functions.sort_by(|left, right| {
+            left.line
+                .cmp(&right.line)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        groups[family as usize].append(&mut functions);
     }
-    result.sort_by(|left, right| {
-        language_ranks
-            .get(left.path.as_str())
-            .cmp(&language_ranks.get(right.path.as_str()))
-            .then_with(|| left.path.cmp(&right.path))
-            .then_with(|| left.line.cmp(&right.line))
-            .then_with(|| left.name.cmp(&right.name))
-    });
+    let mut result = Vec::with_capacity(groups.iter().map(Vec::len).sum());
+    for group in groups {
+        result.extend(group);
+    }
     result
 }
 
-fn language_rank(extension: &str) -> usize {
-    match extension {
-        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "m" | "mm" => 0,
-        "cs" => 1,
-        "dart" => 2,
-        "go" => 3,
-        "java" => 4,
-        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => 5,
-        "nim" | "nims" => 6,
-        "mojo" => 7,
-        "wren" => 8,
-        "py" => 9,
-        "rs" => 10,
-        _ => usize::MAX,
+// Declaration order is the legacy sort order across language families.
+#[derive(Clone, Copy)]
+enum SourceFamily {
+    Cpp,
+    CSharp,
+    Dart,
+    Go,
+    Java,
+    JavaScript,
+    Nim,
+    Mojo,
+    Wren,
+    Python,
+    Rust,
+}
+
+impl SourceFamily {
+    fn from_extension(extension: &str) -> Option<Self> {
+        // Function extractors need not support every extension discovery knows.
+        // Keep this table sorted by extension for binary lookup.
+        const FAMILIES: &[(&str, SourceFamily)] = &[
+            ("c", SourceFamily::Cpp),
+            ("cc", SourceFamily::Cpp),
+            ("cjs", SourceFamily::JavaScript),
+            ("cpp", SourceFamily::Cpp),
+            ("cs", SourceFamily::CSharp),
+            ("cts", SourceFamily::JavaScript),
+            ("cxx", SourceFamily::Cpp),
+            ("dart", SourceFamily::Dart),
+            ("go", SourceFamily::Go),
+            ("h", SourceFamily::Cpp),
+            ("hh", SourceFamily::Cpp),
+            ("hpp", SourceFamily::Cpp),
+            ("java", SourceFamily::Java),
+            ("js", SourceFamily::JavaScript),
+            ("jsx", SourceFamily::JavaScript),
+            ("m", SourceFamily::Cpp),
+            ("mjs", SourceFamily::JavaScript),
+            ("mm", SourceFamily::Cpp),
+            ("mojo", SourceFamily::Mojo),
+            ("mts", SourceFamily::JavaScript),
+            ("nim", SourceFamily::Nim),
+            ("nims", SourceFamily::Nim),
+            ("py", SourceFamily::Python),
+            ("rs", SourceFamily::Rust),
+            ("ts", SourceFamily::JavaScript),
+            ("tsx", SourceFamily::JavaScript),
+            ("wren", SourceFamily::Wren),
+        ];
+        FAMILIES
+            .binary_search_by_key(&extension, |&(extension, _)| extension)
+            .ok()
+            .map(|index| FAMILIES[index].1)
+    }
+
+    fn extract(
+        self,
+        path: &str,
+        source: &str,
+        extension: &str,
+        cpp_stringifiers: &BTreeSet<String>,
+    ) -> Vec<FunctionSource> {
+        match self {
+            Self::Cpp => cpp_functions(path, source, cpp_stringifiers),
+            Self::CSharp => csharp_functions(path, source),
+            Self::Dart => dart_functions(path, source),
+            Self::Go => go_functions(path, source),
+            Self::Java => java_functions(path, source),
+            Self::JavaScript => javascript_functions(path, source),
+            Self::Nim | Self::Mojo | Self::Python => indentation_functions(path, source, extension),
+            Self::Wren => brace_functions(path, source, &[&BRACE_METHOD]),
+            Self::Rust => rust_functions(path, source),
+        }
     }
 }
 

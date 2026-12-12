@@ -12,12 +12,24 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["performance"],
-  "requirements": ["sourceText"],
-  "packs": ["css", "ui", "svelte"],
+  "taxonomy": [
+    "performance"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "css",
+    "svelte"
+  ],
   "implementation": "src/languages/css/rules.rs",
-  "languages": ["css", "html"],
-  "frameworks": ["svelte"],
+  "languages": [
+    "css",
+    "html"
+  ],
+  "frameworks": [
+    "svelte"
+  ],
   "languageVersions": [],
   "limitations": [
     "Only explicit `all` values in transition and transition-property declarations are reported; custom properties are not resolved. Plain CSS and CSS in Svelte style blocks are analyzed."

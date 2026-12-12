@@ -12,11 +12,19 @@
   "version": 2,
   "semanticMaturity": "token",
   "securityKind": "none",
-  "taxonomy": ["maintainability"],
-  "requirements": ["declarations"],
-  "packs": ["rust", "cargo"],
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "declarations"
+  ],
+  "packs": [
+    "cargo"
+  ],
   "implementation": "src/rules/cargo/public_api.rs",
-  "languages": ["rust"],
+  "languages": [
+    "rust"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

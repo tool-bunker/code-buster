@@ -20,12 +20,72 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
 
 fn analyze_file(path: &str, source: &str, findings: &mut Vec<Finding>) {
     let mut loop_depth = 0usize;
-    for (index, raw) in source.split('\n').enumerate() {
-        let code = DOUBLE_QUOTED.replace_all(raw, "");
+    let mut in_block_comment = false;
+    let lines = source.split('\n').collect::<Vec<_>>();
+    for (index, raw) in lines.iter().enumerate() {
+        let uncommented = strip_wren_comments(raw, &mut in_block_comment);
+        let code = DOUBLE_QUOTED.replace_all(&uncommented, "");
         let line = code.trim();
         update_loop_depth(line, &mut loop_depth);
-        analyze_line(path, raw, line, index + 1, loop_depth, findings);
+        analyze_line(path, raw, line, &lines, index, loop_depth, findings);
     }
+}
+
+fn strip_wren_comments(raw: &str, in_block_comment: &mut bool) -> String {
+    let bytes = raw.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut in_quote = false;
+    while index < bytes.len() {
+        if *in_block_comment {
+            index += advance_wren_block_comment(bytes, index, in_block_comment);
+            continue;
+        }
+        if in_quote {
+            index += advance_wren_quote(bytes, index, &mut output, &mut in_quote);
+            continue;
+        }
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            break;
+        }
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            *in_block_comment = true;
+            index += 2;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            in_quote = true;
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(output).unwrap_or_default()
+}
+
+fn advance_wren_block_comment(bytes: &[u8], index: usize, in_block_comment: &mut bool) -> usize {
+    if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
+        *in_block_comment = false;
+        2
+    } else {
+        1
+    }
+}
+
+fn advance_wren_quote(
+    bytes: &[u8],
+    index: usize,
+    output: &mut Vec<u8>,
+    in_quote: &mut bool,
+) -> usize {
+    output.push(bytes[index]);
+    if bytes[index] == b'\\' && index + 1 < bytes.len() {
+        output.push(bytes[index + 1]);
+        return 2;
+    }
+    if bytes[index] == b'"' {
+        *in_quote = false;
+    }
+    1
 }
 
 fn update_loop_depth(line: &str, loop_depth: &mut usize) {
@@ -41,10 +101,12 @@ fn analyze_line(
     path: &str,
     raw: &str,
     line: &str,
-    line_number: usize,
+    lines: &[&str],
+    index: usize,
     loop_depth: usize,
     findings: &mut Vec<Finding>,
 ) {
+    let line_number = index + 1;
     report_system_print(path, line, line_number, findings);
     report_loop_output(path, line, line_number, loop_depth, findings);
     report_fiber_abort(path, line, line_number, findings);
@@ -52,7 +114,7 @@ fn analyze_line(
     report_fiber_call(path, line, line_number, findings);
     report_broad_import(path, line, line_number, findings);
     report_inheritance(path, line, line_number, findings);
-    report_unchecked_number_parse(path, raw, line, line_number, findings);
+    report_unchecked_number_parse(path, raw, line, lines, index, line_number, findings);
 }
 
 fn report_system_print(path: &str, line: &str, line_number: usize, findings: &mut Vec<Finding>) {
@@ -147,10 +209,17 @@ fn report_unchecked_number_parse(
     path: &str,
     raw: &str,
     line: &str,
+    lines: &[&str],
+    index: usize,
     line_number: usize,
     findings: &mut Vec<Finding>,
 ) {
-    if line.contains("Num.fromString(") && !raw.to_ascii_lowercase().contains("null") {
+    let nearby_null_check = raw.to_ascii_lowercase().contains("null")
+        || lines[index + 1..]
+            .iter()
+            .take(3)
+            .any(|next| next.to_ascii_lowercase().contains("null"));
+    if line.contains("Num.fromString(") && !nearby_null_check {
         findings.push(finding(
             "wren-number-parse-unchecked",
             path,
@@ -250,6 +319,10 @@ class Main is Base {\n\
             "safe.wren".to_owned(),
             "var text = \"System.print( Fiber.abort( Num.fromString(\"\n\
 var parsed = Num.fromString(input) // null is handled by the caller\n\
+var nextParsed = Num.fromString(input)\n\
+if (nextParsed == null) return\n\
+// System.print(\"commented\")\n\
+/* Fiber.abort(\"block comment\") */\n\
 System.print(\"outside loop\")"
                 .to_owned(),
         )]);
@@ -259,6 +332,6 @@ System.print(\"outside loop\")"
 
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "wren-system-print");
-        assert_eq!(findings[0].line, 3);
+        assert_eq!(findings[0].line, 7);
     }
 }

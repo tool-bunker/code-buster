@@ -19,8 +19,7 @@
     "functions"
   ],
   "packs": [
-    "rust",
-    "cargo"
+    "rust"
   ],
   "implementation": "src/languages/rust/rules.rs",
   "languages": [

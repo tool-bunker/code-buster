@@ -58,9 +58,9 @@ static MARK_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
 static THROW_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*throw[ \t]+new\s+Error\s*\(").expect("message prefix error regex")
 });
-static TEMPLATE_PART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\\[\s\S]|[^\\`$]+|\$\{((?:[^{}'"`\\]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*)\}|\$"#)
-        .expect("message prefix template parts regex")
+static TEMPLATE_INTERPOLATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\A\{((?:[^{}'"`\\]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*)\}"#)
+        .expect("message prefix template interpolation regex")
 });
 static CAUSE_EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -69,7 +69,7 @@ static CAUSE_EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
     .expect("message prefix cause expression regex")
 });
 
-struct MessageProgress<'a> {
+struct ProgressLoop<'a> {
     source: &'a str,
     syntax: &'a str,
     header: &'a str,
@@ -85,23 +85,30 @@ pub(super) fn awaited_lines(
     if !syntax.contains("throw") || !(syntax.contains("+=") || syntax.contains("++")) {
         return Vec::new();
     }
-    let regions = FOR
+    let mut regions = FOR
         .find_iter(syntax)
         .filter_map(|candidate| progress_region(source, syntax, candidate, functions))
         .collect::<Vec<_>>();
     if regions.is_empty() {
         return Vec::new();
     }
+    regions.sort_unstable_by_key(|region| region.start);
+    let mut regions = regions.into_iter().peekable();
     let mut offset = 0;
     let mut lines = Vec::new();
     for (line, text) in syntax.split_inclusive('\n').enumerate() {
-        let start = offset + text.len() - text.trim_start().len();
-        if text.trim_start().starts_with("await ")
-            && regions.iter().any(|region| region.contains(&start))
-        {
+        let trimmed = text.trim_start();
+        let start = offset + text.len() - trimmed.len();
+        offset += text.len();
+        while regions.peek().is_some_and(|region| region.end <= start) {
+            regions.next();
+        }
+        let Some(region) = regions.peek() else {
+            break;
+        };
+        if trimmed.starts_with("await ") && region.contains(&start) {
             lines.push(line);
         }
-        offset += text.len();
     }
     lines
 }
@@ -120,8 +127,7 @@ fn progress_region(
     let declaration = COUNTER.captures(prefix)?;
     let counter = declaration.get(1)?.as_str();
     let header_end = super::super::matching_delimiter(syntax, candidate.end() - 1, b'(', b')')?;
-    let open = header_end + 1 + syntax[header_end + 1..].len()
-        - syntax[header_end + 1..].trim_start().len();
+    let open = syntax.len() - syntax[header_end + 1..].trim_start().len();
     let close = super::super::matching_delimiter(syntax, open, b'{', b'}')?;
     if close >= owner.body.end {
         return None;
@@ -144,55 +150,75 @@ fn progress_region(
     {
         return None;
     }
+    awaited_progress(
+        &ProgressLoop {
+            source,
+            syntax,
+            header: &syntax[candidate.end()..header_end],
+            counter,
+            owner,
+        },
+        candidate.start()..close + 1,
+        body,
+    )
+}
+
+fn awaited_progress(
+    progress: &ProgressLoop<'_>,
+    loop_region: Range<usize>,
+    body: &str,
+) -> Option<Range<usize>> {
+    let ProgressLoop {
+        source,
+        syntax,
+        counter,
+        owner,
+        ..
+    } = *progress;
     let (progress_body, flag) = if let Some(flag) = FAILURE_FLAG.captures(body) {
         (&body[flag.get(0)?.end()..], Some(flag.get(1)?.as_str()))
     } else {
         (body, None)
     };
     let (attempt, handler, error) = attempt_and_handler(progress_body)?;
-    let body_start = close - progress_body.len();
-    let attempt_source = &progress_body[attempt.clone()];
-    let increment = INCREMENT.captures_iter(attempt_source).find(|increment| {
-        increment
-            .get(1)
-            .is_some_and(|name| name.as_str() == counter)
-    })?;
-    let increment_start = increment.get(0)?.start();
-    let before_increment = &attempt_source[..increment_start];
+    let after_loop = loop_region.end;
+    let body_start = after_loop - 1 - progress_body.len();
+    let attempt = body_start + attempt.start..body_start + attempt.end;
+    let handler = body_start + handler.start..body_start + handler.end;
+    let attempt_source = &syntax[attempt.clone()];
+    let handler_source = &syntax[handler.clone()];
+    let increment = INCREMENT
+        .captures_iter(attempt_source)
+        .find(|increment| &increment[1] == counter)?;
+    let statement = increment.get(0)?;
+    let before_increment = &attempt_source[..statement.start()];
+    let awaited = attempt.start..attempt.start + statement.start();
     let structured = flag.is_none()
         && RETURN
-            .captures(&syntax[close + 1..owner.body.end])
+            .captures(&syntax[after_loop..owner.body.end])
             .is_some_and(|result| &result[1] == counter)
-        && uses(&syntax[candidate.start()..=close], counter) == 2
+        && uses(&syntax[loop_region], counter) == 2
         && top_level_statement(before_increment)
-        && publishes_progress(&progress_body[handler.clone()], counter, error);
-    let attempt_start = body_start + attempt.start;
-    if !(structured
-        || attempt_source[increment.get(1)?.end()..].trim() == "++;"
-            && attempt_source[increment.get(0)?.end()..].trim().is_empty()
-            && message_progress(
-                &MessageProgress {
-                    source,
-                    syntax,
-                    header: &syntax[candidate.end()..header_end],
-                    counter,
-                    owner,
-                },
-                before_increment,
-                &source[attempt_start..attempt_start + increment_start],
-                &progress_body[handler.clone()],
-                &source[body_start + handler.start..body_start + handler.end],
-                error,
-                flag,
-            ))
-    {
-        return None;
+        && publishes_progress(handler_source, counter, error);
+    if structured {
+        return Some(awaited);
     }
-    Some(attempt_start..attempt_start + increment_start)
+    (attempt_source[increment.get(1)?.end()..].trim() == "++;"
+        && attempt_source[statement.end()..].trim().is_empty()
+        && message_progress(
+            progress,
+            before_increment,
+            &source[awaited.clone()],
+            handler_source,
+            &source[handler],
+            error,
+            flag,
+        ))
+    .then_some(awaited)
 }
 
 fn message_progress(
-    progress: &MessageProgress<'_>,
+    progress: &ProgressLoop<'_>,
     attempt: &str,
     raw_attempt: &str,
     handler: &str,
@@ -291,46 +317,76 @@ fn reports_prefix(handler: &str, raw: &str, counter: &str, list: &str, error: &s
     template_reports_prefix(template, counter, list, error)
 }
 
-fn template_reports_prefix(template: &str, counter: &str, list: &str, error: &str) -> bool {
-    let mut end = 0;
-    let (mut committed, mut total, mut cause) = (false, false, false);
-    for part in TEMPLATE_PART.captures_iter(template) {
-        let whole = part.get(0).expect("template part match");
-        if whole.start() != end
-            || (whole.as_str() == "$" && template[whole.end()..].starts_with('{'))
-        {
-            return false;
-        }
-        end = whole.end();
-        let Some(expression) = part.get(1) else {
-            continue;
+fn template_reports_prefix(mut template: &str, counter: &str, list: &str, error: &str) -> bool {
+    let mut count_seen = false;
+    let mut total_after_count = false;
+    let mut cause_seen = false;
+    loop {
+        let expression = match next_template_interpolation(&mut template) {
+            Ok(Some(expression)) => expression.trim(),
+            Ok(None) => return total_after_count && cause_seen,
+            Err(()) => return false,
         };
-        let expression = expression.as_str().trim();
         if expression == counter {
-            if committed {
+            if std::mem::replace(&mut count_seen, true) {
                 return false;
             }
-            committed = true;
         } else if expression.split_once('.').is_some_and(|(target, field)| {
             target.trim_end() == list && field.trim_start() == "length"
         }) {
-            total = committed;
+            total_after_count |= count_seen;
         } else {
-            let code = super::super::without_string_literal_text(expression);
-            if forbidden_tokens(&code, &["await", "yield", "eval", "function"])
-                || code.contains("=>")
-            {
+            if !safe_message_interpolation(expression) {
                 return false;
             }
-            cause |= CAUSE_EXPRESSION.captures(expression).is_some_and(|cause| {
-                cause
-                    .get(2)
-                    .or_else(|| cause.get(1))
-                    .is_some_and(|value| value.as_str() == error)
-            });
+            cause_seen = cause_seen || renders_error(expression, error);
         }
     }
-    end == template.len() && committed && total && cause
+}
+
+// Prose does not require regex captures. Only `${…}` goes through the
+// deliberately narrow interpolation grammar; gaps and malformed escapes
+// cannot be ignored after enough evidence has already been found.
+fn next_template_interpolation<'a>(remaining: &mut &'a str) -> Result<Option<&'a str>, ()> {
+    while let Some((at, delimiter)) = remaining.match_indices(['\\', '`', '$']).next() {
+        *remaining = &remaining[at + 1..];
+        match delimiter {
+            "\\" => {
+                let escaped = remaining.chars().next().ok_or(())?;
+                *remaining = &remaining[escaped.len_utf8()..];
+            }
+            "`" => return Err(()),
+            "$" if remaining.starts_with('{') => {
+                let interpolation = TEMPLATE_INTERPOLATION.captures(remaining).ok_or(())?;
+                *remaining = &remaining[interpolation.get(0).ok_or(())?.end()..];
+                return Ok(Some(interpolation.get(1).ok_or(())?.as_str()));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+fn safe_message_interpolation(expression: &str) -> bool {
+    let masked;
+    let code = if expression.contains(['\'', '"', '`', '/']) {
+        masked = super::super::without_string_literal_text(expression);
+        masked.as_str()
+    } else {
+        expression
+    };
+    !forbidden_tokens(code, &["await", "yield", "eval", "function"]) && !code.contains("=>")
+}
+
+fn renders_error(expression: &str, error: &str) -> bool {
+    CAUSE_EXPRESSION
+        .captures(expression)
+        .is_some_and(|matched| {
+            matched
+                .get(2)
+                .or_else(|| matched.get(1))
+                .is_some_and(|value| value.as_str() == error)
+        })
 }
 
 fn attempt_and_handler(body: &str) -> Option<(Range<usize>, Range<usize>, &str)> {
@@ -475,6 +531,7 @@ try {
             ),
             MESSAGE.replace("${committed}", r"\${committed}: ${committed}"),
             MESSAGE.replace("Stopped at", "Stopped $ at"),
+            MESSAGE.replace("Stopped at", r"\é literal \` $ at"),
             r"async function run(items) {
 let processed = 0;
 for (const item of items) {
@@ -505,6 +562,10 @@ try {
             MESSAGE.replace("${formatCause(cause)}", "${await formatCause(cause)}"),
             MESSAGE.replace("${formatCause(cause)}", "${formatCause(other)}"),
             MESSAGE.replace("${formatCause(cause)}", "${details.cause}"),
+            MESSAGE.replace(
+                "${creating ? ' Item may be incomplete.' : ''}",
+                "${detail({ retry: false })}",
+            ),
             MESSAGE.replace("  committed++;", "  if (check()) committed++;"),
             MESSAGE.replace("  committed++;", "  committed += 1;"),
             MESSAGE.replace(
@@ -652,7 +713,7 @@ try {
     #[test]
     fn preserves_independent_neighboring_work() {
         let source = format!(
-            "{PREFIX}\nasync function all(items) {{\nfor (const item of items) {{\nawait store(item);\n}}\n}}"
+            "{PREFIX}\nasync function all(items) {{\nfor (const item of items) {{\nawait store(item);\n}}\n}}\n{MESSAGE}"
         );
         let found = findings(&source);
         assert_eq!(found.len(), 1);

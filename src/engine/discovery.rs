@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
-use std::process::Command;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -16,6 +15,9 @@ use crate::repository_defaults::{
     RepositoryDefaults, RepositoryDirectoryCache, RepositoryDirectoryEntry, RepositoryInspection,
     RepositoryMetadataFile,
 };
+
+mod git_scope;
+pub(crate) use git_scope::deleted_workflows;
 
 mod test_data;
 
@@ -74,6 +76,7 @@ pub struct PreparedPreview {
     pub generated_provenance: Vec<GeneratedProvenance>,
     pub changed_line_ranges: BTreeMap<String, Vec<ChangedLineRange>>,
     pub changed_paths: BTreeSet<String>,
+    pub(crate) changed_base_revision: Option<String>,
     pub diagnostics: Vec<ProcessingDiagnostic>,
     pub graph_cache_hit: bool,
     pub findings_cache_hit: bool,
@@ -84,10 +87,31 @@ pub struct PreparedPreview {
     pub(crate) metadata_files: Vec<RepositoryMetadataFile>,
 }
 
-// code-buster-ignore complex-function: one ordered discovery pipeline owns configuration and coverage state.
 pub fn prepare(options: &PreviewOptions) -> Result<PreparedPreview, String> {
+    prepare_with_scope(options, true)
+}
+
+pub(crate) fn prepare_full(options: &PreviewOptions) -> Result<PreparedPreview, String> {
+    prepare_with_scope(options, false)
+}
+
+// code-buster-ignore complex-function: one ordered discovery pipeline owns configuration and coverage state.
+fn prepare_with_scope(
+    options: &PreviewOptions,
+    use_git_scope: bool,
+) -> Result<PreparedPreview, String> {
     let root = absolute_root(&options.root)?;
     let mut config = Config::load(root.clone(), options)?;
+    if !use_git_scope {
+        config.changed_base = None;
+    }
+    let (changed_base_revision, changed, changed_line_ranges) = match &config.changed_base {
+        Some(base) => {
+            let scope = git_scope::read(&root, base)?;
+            (Some(scope.revision), scope.paths, scope.line_ranges)
+        }
+        None => (None, BTreeSet::new(), BTreeMap::new()),
+    };
     let complete_reference_scope = config.ignore_patterns.is_empty()
         && config.includes.is_empty()
         && config.excludes.is_empty()
@@ -121,10 +145,6 @@ pub fn prepare(options: &PreviewOptions) -> Result<PreparedPreview, String> {
             .any(|language| language.eq_ignore_ascii_case("auto"));
     let selected = languages::select(&config.language, &config.languages)?;
     let policy = RepositoryPolicy::infer(&root);
-    let changed = config
-        .changed_base
-        .as_deref()
-        .map_or_else(BTreeSet::new, |base| changed_files(&root, base));
     let mut discovery = Discovery::new(config, selected, policy, changed, directories)?;
     discovery.walk_root()?;
     if auto_requested && complete_reference_scope {
@@ -150,7 +170,6 @@ pub fn prepare(options: &PreviewOptions) -> Result<PreparedPreview, String> {
     let sources = discovery.sources;
     let diagnostics = discovery.diagnostics;
     let language_versions = languages::detect_versions(&metadata_files);
-    let changed_line_ranges = changed_line_ranges(&root, discovery.config.changed_base.as_deref());
     let root = root
         .to_str()
         .ok_or_else(|| "analysis root must be valid UTF-8".to_owned())?
@@ -167,6 +186,7 @@ pub fn prepare(options: &PreviewOptions) -> Result<PreparedPreview, String> {
         generated_provenance: discovery.generated_provenance,
         changed_line_ranges,
         changed_paths: discovery.changed,
+        changed_base_revision,
         diagnostics,
         graph_cache_hit: false,
         findings_cache_hit: false,
@@ -1454,166 +1474,16 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
     String::from_utf16_lossy(&code_units)
 }
 
-fn changed_files(root: &Path, base: &str) -> BTreeSet<String> {
-    if base.is_empty() || base.starts_with('-') {
-        return BTreeSet::new();
-    }
-    let mut changed = BTreeSet::new();
-    add_git_paths(
-        &mut changed,
-        root,
-        Command::new("git")
-            .args(["-C"])
-            .arg(root)
-            .args(["diff", "--name-only", base, "--"])
-            .output(),
-    );
-    if base == "HEAD" {
-        add_git_paths(
-            &mut changed,
-            root,
-            Command::new("git")
-                .args(["-C"])
-                .arg(root)
-                .args(["ls-files", "--others", "--exclude-standard"])
-                .output(),
-        );
-    }
-    changed
-}
-
-fn add_git_paths(
-    changed: &mut BTreeSet<String>,
-    root: &Path,
-    output: std::io::Result<std::process::Output>,
-) {
-    let Ok(output) = output else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let relative = line.trim().replace('\\', "/");
-        if !relative.is_empty() && root.join(&relative).is_file() {
-            changed.insert(relative);
-        }
-    }
-}
-
-fn changed_line_ranges(root: &Path, base: Option<&str>) -> BTreeMap<String, Vec<ChangedLineRange>> {
-    let Some(base) = base.filter(|base| !base.is_empty() && !base.starts_with('-')) else {
-        return BTreeMap::new();
-    };
-    let mut ranges = BTreeMap::new();
-    add_untracked_line_ranges(root, base, &mut ranges);
-    add_diff_line_ranges(root, base, &mut ranges);
-    ranges
-}
-
-fn add_untracked_line_ranges(
-    root: &Path,
-    base: &str,
-    ranges: &mut BTreeMap<String, Vec<ChangedLineRange>>,
-) {
-    if base != "HEAD" {
-        return;
-    }
-    let Ok(output) = Command::new("git")
-        .args(["-C"])
-        .arg(root)
-        .args(["ls-files", "--others", "--exclude-standard"])
-        .output()
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    for raw_path in String::from_utf8_lossy(&output.stdout).lines() {
-        add_untracked_line_range(root, raw_path, ranges);
-    }
-}
-
-fn add_untracked_line_range(
-    root: &Path,
-    raw_path: &str,
-    ranges: &mut BTreeMap<String, Vec<ChangedLineRange>>,
-) {
-    let relative = raw_path.trim().replace('\\', "/");
-    let path = root.join(&relative);
-    if relative.is_empty() || !path.is_file() {
-        return;
-    }
-    let line_count = fs::read_to_string(path)
-        .map(|source| source.lines().count().max(1))
-        .unwrap_or(1);
-    ranges.insert(
-        relative,
-        vec![ChangedLineRange {
-            start: 1,
-            end: line_count,
-        }],
-    );
-}
-
-fn add_diff_line_ranges(
-    root: &Path,
-    base: &str,
-    ranges: &mut BTreeMap<String, Vec<ChangedLineRange>>,
-) {
-    let Ok(output) = Command::new("git")
-        .args(["-C"])
-        .arg(root)
-        .args(["diff", "--unified=0", base, "--"])
-        .output()
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    parse_diff_line_ranges(&String::from_utf8_lossy(&output.stdout), ranges);
-}
-
-fn parse_diff_line_ranges(diff: &str, ranges: &mut BTreeMap<String, Vec<ChangedLineRange>>) {
-    let mut current = None;
-    for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("+++ b/") {
-            current = Some(path.trim());
-        } else if let (Some(path), Some(range)) = (current, parse_diff_hunk(line)) {
-            let normalized = path.replace('\\', "/");
-            if !normalized.is_empty() {
-                ranges.entry(normalized).or_default().push(range);
-            }
-        }
-    }
-}
-
-fn parse_diff_hunk(line: &str) -> Option<ChangedLineRange> {
-    let captures = DIFF_HUNK.captures(line)?;
-    let start = captures.get(1)?.as_str().parse::<usize>().ok()?;
-    let count = captures
-        .get(2)
-        .map(|value| value.as_str().parse::<usize>())
-        .transpose()
-        .ok()?
-        .unwrap_or(1);
-    if count == 0 {
-        return None;
-    }
-    Some(ChangedLineRange {
-        start,
-        end: start + count - 1,
-    })
-}
-
 fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
     path.strip_prefix(root)
         .map_err(|error| format!("failed to relativize {}: {error}", path.display()))?
         .to_str()
         .map(|value| {
-            let normalized = value.replace('\\', "/");
+            let normalized = if cfg!(windows) {
+                value.replace('\\', "/")
+            } else {
+                value.to_owned()
+            };
             if normalized.is_empty() {
                 ".".to_owned()
             } else {
@@ -1763,7 +1633,7 @@ fn is_generated_by_name(relative: &str) -> bool {
 }
 
 fn is_generated_web_name(name: &str) -> bool {
-    BACKUP_WEB_REGEX.is_match(name)
+    BACKUP_FILE_REGEX.is_match(name)
         || GENERATED_WEB_REGEX.is_match(name)
         || HASHED_WEB_REGEX.is_match(name)
 }
@@ -2042,10 +1912,6 @@ fn javascript_helper_count(source: &str) -> usize {
     .count()
 }
 
-static DIFF_HUNK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-        .expect("Git diff hunk regex must compile")
-});
 static TEST_FILE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:_tests?\.(?:dart|go|py|rs)|(?:^|_)tests?\.rs|_spec\.rb|\.(?:test|spec|e2e)\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)|[._-](?:fixture|testkit)\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)|tests?\.java|\.snap)$").unwrap()
 });
@@ -2062,8 +1928,6 @@ static SRC_TEST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 });
 static LUA_COMMAND_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:lua(?:5\.[1-4])?|luajit(?:2\.\d+)?|resty)$").unwrap());
-static BACKUP_WEB_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\.backup\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$").unwrap());
 static GENERATED_WEB_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\.gen\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$").unwrap());
 static HASHED_WEB_REGEX: LazyLock<Regex> =

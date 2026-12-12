@@ -1,0 +1,39 @@
+{
+  "id": "sql-inline-string-concat",
+  "language": "all",
+  "group": "security",
+  "listingTitle": "Avoid inline SQL string concatenation",
+  "title": "Avoid inline SQL string concatenation",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "sql",
+  "why": "String-built or interpolated SQL can introduce SQL injection and quoting bugs.",
+  "suggestion": "Use parameterized SQL queries with bound placeholders instead of string concatenation or interpolation.",
+  "version": 8,
+  "semanticMaturity": "text",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "sql-inline"
+  ],
+  "implementation": "src/rules/sql_inline.rs",
+  "languages": [
+    "csharp",
+    "dart",
+    "go",
+    "javascript",
+    "python",
+    "typescript"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Commented-out source is excluded; Java is handled by its dedicated database-aware rule.",
+    "JavaScript and TypeScript checks require a direct SQL-leading literal in a query assignment or recognized call. They do not trace arbitrary wrappers or evaluate tagged templates."
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "github-actions-excessive-permissions",
+  "language": "all",
+  "group": "security",
+  "listingTitle": "Restrict overly broad GitHub Actions token permissions",
+  "title": "Restrict overly broad GitHub Actions token permissions",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "Granting `permissions: write-all` or workflow-wide `contents: write` on pull-request workflows gives every job and third-party action repository-write credentials it rarely needs.",
+  "suggestion": "Set `permissions: { contents: read }` at the workflow top level and elevate narrow write scopes only on the specific release or publishing job that requires them.",
+  "version": 1,
+  "semanticMaturity": "project",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security",
+    "supply-chain"
+  ],
+  "requirements": [
+    "githubActionsWorkflow"
+  ],
+  "packs": [
+    "github-actions"
+  ],
+  "implementation": "src/rules/github_actions.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Flags `permissions: write-all` at workflow or job scope and top-level `contents: write` on workflows triggered by `pull_request` or `pull_request_target`."
+  ]
+}

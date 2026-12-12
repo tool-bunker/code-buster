@@ -1,0 +1,37 @@
+{
+  "id": "react-interval-without-cleanup",
+  "language": "typescript",
+  "group": "reliability",
+  "listingTitle": "Clear intervals started by React effects",
+  "title": "Clear intervals started by React effects",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "reliability",
+  "why": "A browser interval can keep running after an effect reruns or the component unmounts.",
+  "suggestion": "Save the handle from window.setInterval and clear that handle in the cleanup returned from useEffect.",
+  "version": 1,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "reliability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "react"
+  ],
+  "implementation": "src/rules/frameworks/react.rs",
+  "languages": [
+    "javascript",
+    "typescript"
+  ],
+  "frameworks": [
+    "react"
+  ],
+  "languageVersions": [],
+  "limitations": [
+    "Checks explicitly imported useEffect with a direct block callback and an unconditional, direct window.setInterval call that discards its handle or stores it in a simple const.",
+    "Returned cleanup is matched to the same local handle. Unresolved bindings, conditional ownership, reassignment, helpers, and handles passed or captured elsewhere are not inferred."
+  ]
+}

@@ -130,8 +130,11 @@ pub(crate) fn code_without_comments_and_strings(function: &FunctionSource) -> St
     if function.path.ends_with(".rs") {
         return function_lexical_facts(&function.source).0;
     }
+    if function.path.ends_with(".nim") || function.path.ends_with(".nims") {
+        return crate::languages::nim::mask_comments_and_literals(&function.source);
+    }
     let code = mask_comments_and_strings(&function.source);
-    if !function.path.ends_with(".py") {
+    if !function.path.ends_with(".py") && !function.path.ends_with(".mojo") {
         return code;
     }
     let mut bytes = code.into_bytes();

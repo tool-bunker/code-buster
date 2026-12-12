@@ -56,6 +56,7 @@ fn analyze_core(index: &YagniCallIndex<'_>, collect_timings: bool) -> YagniAnaly
         "unused-configuration-option",
         unused_configuration_options(index)
     );
+    run!("unused-generic-parameter", unused_generic_parameters(index));
     YagniAnalysisOutput {
         findings,
         rule_durations_microseconds: durations,
@@ -920,7 +921,8 @@ fn finding(code: &str, function: &FunctionSource, message: String) -> Finding {
     let metadata = rule_catalog::metadata(code).expect("YAGNI rule metadata must exist");
     Finding {
         code: code.to_owned(),
-        severity: Severity::Info,
+        severity: Severity::parse(metadata.default_severity)
+            .expect("YAGNI catalog severity must be valid"),
         path: function.path.clone(),
         line: function.line,
         end_line: legacy_end_line(function),
@@ -932,6 +934,135 @@ fn finding(code: &str, function: &FunctionSource, message: String) -> Finding {
         snippet: String::new(),
         code_flow: Vec::new(),
     }
+}
+
+fn unused_generic_parameters(index: &YagniCallIndex<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (function, code) in index.ordered.iter().zip(&index.stripped_sources) {
+        let Some(language @ ("rust" | "nim")) = source_language(&function.path) else {
+            continue;
+        };
+        if function.contract_signature {
+            continue;
+        }
+        let Some((binder_start, binders)) = unused_generic_binders(code, &function.name, language)
+        else {
+            continue;
+        };
+        if language == "nim"
+            && !binders.split(',').all(|binder| {
+                let (name, bound) = binder.split_once(':').unwrap_or((binder, "typedesc"));
+                IDENTIFIER
+                    .find(name.trim())
+                    .is_some_and(|token| token.as_str() == name.trim())
+                    && bound.trim() == "typedesc"
+            })
+        {
+            continue;
+        }
+        let unused = split_top_level(binders)
+            .into_iter()
+            .filter_map(unused_type_parameter)
+            .filter(|parameter| has_only_generic_declaration(code, parameter, language));
+        for parameter in unused {
+            let message = if language == "nim" {
+                // Legacy baseline identity includes the original declaration prefix.
+                let declaration = function.source[..binder_start].trim();
+                format!("generic parameter '{parameter}' is not used by type {declaration}")
+            } else {
+                format!(
+                    "`{}` declares generic parameter `{parameter}` without using it in its signature or body",
+                    function.name
+                )
+            };
+            findings.push(finding("unused-generic-parameter", function, message));
+        }
+    }
+    findings
+}
+
+fn unused_generic_binders<'a>(
+    code: &'a str,
+    name: &str,
+    language: &str,
+) -> Option<(usize, &'a str)> {
+    let mut header = code.trim_start();
+    if language == "rust" {
+        for qualifier in ["async", "unsafe"] {
+            if let Some(after) = header.strip_prefix(qualifier)
+                && after.starts_with(char::is_whitespace)
+            {
+                header = after.trim_start();
+            }
+        }
+    }
+    let (keyword, tail) = header.split_once(char::is_whitespace)?;
+    let after_name = tail.trim_start().strip_prefix(name)?.trim_start();
+    let close = match (language, keyword, after_name.as_bytes().first()?) {
+        ("rust", "fn", b'<') => matching_angle(after_name, 0)?,
+        ("nim", "proc" | "func", b'[') => matching_delimiter(after_name, 0, b'[', b']')?,
+        _ => return None,
+    };
+    let parameters = after_name[close + 1..].trim_start();
+    if !parameters.starts_with('(') {
+        return None;
+    }
+    let end = matching_delimiter(parameters, 0, b'(', b')')?;
+    let tail = &parameters[end + 1..];
+    has_generic_body(tail, language)
+        .then_some((code.len() - after_name.len(), &after_name[1..close]))
+}
+
+fn has_generic_body(tail: &str, language: &str) -> bool {
+    if language == "rust" {
+        // The lightweight extractor stops at the first brace, which can belong
+        // to an inline const in a return type or where bound.
+        return tail
+            .split_once('{')
+            .is_some_and(|(header, _)| !header.contains(['[', '<', '(']));
+    }
+    let Some((result_type, body)) = tail.split_once('=') else {
+        return false;
+    };
+    let result_type = result_type.trim();
+    (result_type.is_empty() || result_type.starts_with(':'))
+        && !result_type.contains(['{', '}'])
+        && !body.trim().is_empty()
+}
+
+fn unused_type_parameter(binder: &str) -> Option<&str> {
+    let binder = binder.trim();
+    let name = IDENTIFIER.find(binder)?;
+    let constraint = binder[name.end()..].trim_start();
+    (name.start() == 0
+        && !matches!(name.as_str(), "const" | "_" | "static")
+        && (constraint.is_empty()
+            || constraint
+                .strip_prefix(':')
+                .is_some_and(|bound| !bound.trim_start().starts_with("static"))))
+    .then_some(name.as_str())
+}
+
+fn has_only_generic_declaration(code: &str, parameter: &str, language: &str) -> bool {
+    if language != "nim" {
+        return identifier_count(code, parameter) == 1;
+    }
+    IDENTIFIER
+        .find_iter(code)
+        .filter(|token| nim_identifier_eq(token.as_str(), parameter))
+        .take(2)
+        .count()
+        == 1
+}
+
+fn nim_identifier_eq(left: &str, right: &str) -> bool {
+    fn tail(name: &str) -> impl Iterator<Item = u8> + '_ {
+        name.bytes()
+            .skip(1)
+            .filter(|byte| *byte != b'_')
+            .map(|byte| byte.to_ascii_lowercase())
+    }
+    left.as_bytes().first() == right.as_bytes().first() && tail(left).eq(tail(right))
 }
 
 fn legacy_end_line(function: &FunctionSource) -> usize {
@@ -1300,6 +1431,72 @@ example = '_save(*args)'
             assert!(
                 codes(path, source).contains("unused-configuration-option"),
                 "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_unused_generics_only_in_supported_declarations_with_bodies() {
+        let positives = [
+            (
+                "src/lib.rs",
+                "fn helper<T>(value: i32) -> i32 {\n    // T in comment\n    let text = \"T\";\n    value + 1\n}\n",
+            ),
+            (
+                "src/helper.nim",
+                "func helper[ItemType: typedesc](\n  value: int\n): int =\n  #[ ItemType ]#\n  value + 1\n",
+            ),
+            (
+                "src/helper.nim",
+                "proc helper[T](value: int): int =\n  # T is only in a comment\n  value + 1\n",
+            ),
+        ];
+        for (path, source) in positives {
+            assert!(
+                codes(path, source).contains("unused-generic-parameter"),
+                "expected positive in {path}"
+            );
+        }
+
+        let negatives = [
+            (
+                "src/lib.rs",
+                "fn used_in_body<T: Default>(count: usize) -> usize {\n    let _value = T::default();\n    count\n}\n",
+            ),
+            (
+                "src/helper.nim",
+                "proc multiline[T](\n  value: T\n): T =\n  value\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn _underscored<T>() {}\npub(crate) fn _visible<U>() {}\ntrait Handler {\n    fn handle<V>() {}\n}\n",
+            ),
+            ("src/lib.rs", "fn lifetime<'a, const N: usize>() {}\n"),
+            (
+                "src/helper.nim",
+                "proc usesType[ItemType](): int =\n  let value = (\n#[ a nested comment #[ … ]# ]#\n    default(Item_Type)\n  )\n  sizeof(value)\n",
+            ),
+            (
+                "src/helper.nim",
+                "proc exported[T]*(): int = 0\nproc forward[T](): int\nproc foreign[T](): int {.importc.}\nproc staticArgument[T: static[int]](): int = 0\n",
+            ),
+            (
+                "src/helper.nim",
+                "let sample = \"\"\"\nproc fake[T](): int = 0\n\"\"\"\n#[\nproc commented[T](): int = 0\n]#\n",
+            ),
+            (
+                "src/helper.ts",
+                "function _helper<T>(x: number): number { return x; }\n",
+            ),
+            (
+                "src/helper.ts",
+                "export function publicApi<T>(value: number): number {\n  return value;\n}\n",
+            ),
+        ];
+        for (path, source) in negatives {
+            assert!(
+                !codes(path, source).contains("unused-generic-parameter"),
+                "unexpected positive in {path}"
             );
         }
     }

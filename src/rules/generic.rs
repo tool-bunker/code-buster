@@ -11,7 +11,7 @@ use crate::findings::{Finding, Severity};
 use crate::languages::rust::rules::{function_lexical_facts, source_lexical_mask};
 use crate::rule_catalog;
 
-const RULE_ORDER: &[&str] = &[
+const RULE_ORDER: [&str; 7] = [
     "todo-comment",
     "fixme-comment",
     "operation-on-same-value",
@@ -22,62 +22,16 @@ const RULE_ORDER: &[&str] = &[
 ];
 
 pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
-    if !config.rule_groups.contains("suspicious")
-        && !RULE_ORDER
-            .iter()
-            .any(|code| config.severity_overrides.contains_key(*code))
-    {
+    let group_enabled = config.rule_groups.contains("suspicious");
+    let enabled =
+        RULE_ORDER.map(|code| group_enabled || config.severity_overrides.contains_key(code));
+    if !enabled.contains(&true) {
         return Vec::new();
     }
-
-    let todo_enabled = enabled(config, "todo-comment");
-    let fixme_enabled = enabled(config, "fixme-comment");
-    let same_value_enabled = enabled(config, "operation-on-same-value");
-    let command_enabled = enabled(config, "suspicious-command-arg-space");
-    let large_number_enabled = enabled(config, "large-number-ungrouped");
-    let inline_list_enabled = enabled(config, "large-inline-list");
-    let bool_branch_enabled = enabled(config, "needless-bool-branch");
     let mut buckets: [Vec<Finding>; 7] = Default::default();
-    let [
-        todo,
-        fixme,
-        same_value,
-        command,
-        large_number,
-        inline_list,
-        bool_branch,
-    ] = &mut buckets;
 
     for (path, source) in sources {
-        let lines = GenericLines::new(source);
-        let (style_free, collections) =
-            generic_syntax_sources(path, source, large_number_enabled, inline_list_enabled);
-        let style_lines = style_free.as_deref().map(GenericLines::new);
-        let source_lines = style_lines.as_ref().unwrap_or(&lines);
-        if todo_enabled || fixme_enabled {
-            append_comment_markers(todo, fixme, path, &lines.raw, todo_enabled, fixme_enabled);
-        }
-        if same_value_enabled && !path.ends_with(".css") {
-            append_same_value_operations(same_value, path, &lines);
-        }
-        if command_enabled {
-            append_suspicious_command_arguments(command, path, &lines.raw);
-        }
-        if large_number_enabled && !excludes_large_number_file(path, source) {
-            append_large_numbers(large_number, path, &source_lines.raw);
-        }
-        if inline_list_enabled {
-            let collection_lines = collections.as_deref().map(GenericLines::new);
-            append_large_inline_lists(
-                inline_list,
-                path,
-                source,
-                collection_lines.as_ref().unwrap_or(source_lines),
-            );
-        }
-        if bool_branch_enabled {
-            append_needless_bool_branches(bool_branch, path, &lines);
-        }
+        append_source_findings(path, source, enabled, &mut buckets);
     }
 
     let mut findings = Vec::with_capacity(buckets.iter().map(Vec::len).sum());
@@ -87,8 +41,80 @@ pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Findi
     findings
 }
 
-fn enabled(config: &Config, code: &str) -> bool {
-    config.rule_groups.contains("suspicious") || config.severity_overrides.contains_key(code)
+fn append_source_findings(
+    path: &str,
+    source: &str,
+    enabled: [bool; 7],
+    buckets: &mut [Vec<Finding>; 7],
+) {
+    let [
+        todo_enabled,
+        fixme_enabled,
+        same_value_enabled,
+        command_enabled,
+        large_number_enabled,
+        inline_list_enabled,
+        bool_branch_enabled,
+    ] = enabled;
+    let [
+        todo,
+        fixme,
+        same_value,
+        command,
+        large_number,
+        inline_list,
+        bool_branch,
+    ] = buckets;
+    let lines = GenericLines::new(source);
+    if todo_enabled || fixme_enabled {
+        append_comment_markers(todo, fixme, path, &lines.raw, todo_enabled, fixme_enabled);
+    }
+    if same_value_enabled && !path.ends_with(".css") {
+        append_same_value_operations(same_value, path, &lines);
+    }
+    if command_enabled {
+        append_suspicious_command_arguments(command, path, &lines.raw);
+    }
+    append_style_findings(
+        path,
+        source,
+        &lines,
+        large_number_enabled,
+        inline_list_enabled,
+        large_number,
+        inline_list,
+    );
+    if bool_branch_enabled {
+        append_needless_bool_branches(bool_branch, path, &lines);
+    }
+}
+
+fn append_style_findings(
+    path: &str,
+    source: &str,
+    lines: &GenericLines<'_>,
+    large_number_enabled: bool,
+    inline_list_enabled: bool,
+    large_number: &mut Vec<Finding>,
+    inline_list: &mut Vec<Finding>,
+) {
+    let (style_free, collections) =
+        generic_syntax_sources(path, source, large_number_enabled, inline_list_enabled);
+    let style_lines = style_free.as_deref().map(GenericLines::new);
+    if large_number_enabled && !excludes_large_number_file(path, source) {
+        let raw = style_lines
+            .as_ref()
+            .map_or(lines.raw.as_slice(), |styled| styled.raw.as_slice());
+        append_large_numbers(large_number, path, raw);
+    }
+    if inline_list_enabled {
+        let collection_lines = collections.as_deref().map(GenericLines::new);
+        if let Some(alternate) = collection_lines.as_ref().or(style_lines.as_ref()) {
+            append_large_inline_lists(inline_list, path, source, alternate);
+        } else {
+            append_large_inline_lists(inline_list, path, source, lines);
+        }
+    }
 }
 
 /// File-local legacy views: do not share these masks with language-specific scanners.

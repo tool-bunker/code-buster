@@ -48,6 +48,10 @@ pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     ));
     findings.extend(sql_rows_error(&functions));
     findings.extend(world_writable(&go_sources));
+    findings.extend(waitgroup_add_in_goroutine(&go_sources));
+    findings.extend(regexp_compiled_in_loop(&go_sources));
+    findings.extend(hardcoded_secrets(&go_sources));
+    findings.extend(math_rand_security(&go_sources));
     findings
 }
 
@@ -462,6 +466,178 @@ fn finding(
     }
 }
 
+fn waitgroup_add_in_goroutine(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (path, source) in sources {
+        let structure = go_structure(source);
+        for goroutine in GO_FUNC_START.find_iter(&structure) {
+            let Some(open_brace) = structure[goroutine.start()..]
+                .find('{')
+                .map(|rel| goroutine.start() + rel)
+            else {
+                continue;
+            };
+            let Some(close_brace) = go_matching_brace(&structure, open_brace) else {
+                continue;
+            };
+            let body = &structure[open_brace + 1..close_brace];
+            for wg_add in WAITGROUP_ADD.captures_iter(body) {
+                let receiver = &wg_add["receiver"];
+                let before = &structure[..goroutine.start()];
+                let declared_outside = Regex::new(&format!(
+                    r"\b{}\s*(?::=\s*&?\s*sync\.WaitGroup|var\s+{}\s+sync\.WaitGroup|\b{}\s+\*?sync\.WaitGroup)",
+                    regex::escape(receiver),
+                    regex::escape(receiver),
+                    regex::escape(receiver),
+                ))
+                .ok()
+                .is_some_and(|pattern| pattern.is_match(before))
+                    || before.contains(&format!("{receiver}.Wait("))
+                    || structure[close_brace..].contains(&format!("{receiver}.Wait("));
+                if !declared_outside {
+                    continue;
+                }
+                let matched = wg_add.get(0).unwrap();
+                let line = 1 + newline_count(&structure[..open_brace + 1 + matched.start()]);
+                findings.push(finding(
+                    "go-waitgroup-add-in-goroutine",
+                    path,
+                    line,
+                    format!("`{receiver}.Add(...)` is called inside a spawned goroutine instead of before `go func`"),
+                    Vec::new(),
+                ));
+            }
+        }
+    }
+    findings
+}
+
+fn regexp_compiled_in_loop(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (path, source) in sources {
+        let structure = go_structure(source);
+        let struct_lines = structure.split('\n').collect::<Vec<_>>();
+        let raw_lines = source.split('\n').collect::<Vec<_>>();
+        let mut scopes = Vec::<GoScope>::new();
+        for (index, struct_line) in struct_lines.iter().enumerate() {
+            let in_loop = scopes
+                .iter()
+                .rposition(|scope| *scope == GoScope::Loop)
+                .is_some_and(|loop_idx| {
+                    scopes
+                        .iter()
+                        .rposition(|scope| *scope == GoScope::Function)
+                        .is_none_or(|fn_idx| loop_idx > fn_idx)
+                });
+            if in_loop
+                && REGEXP_COMPILE_CALL.is_match(struct_line)
+                && CONSTANT_GO_REGEXP.is_match(raw_lines[index])
+            {
+                findings.push(finding(
+                    "go-regexp-compile-in-loop",
+                    path,
+                    index + 1,
+                    "constant regular expression is compiled inside a loop".to_owned(),
+                    Vec::new(),
+                ));
+            }
+            update_go_scopes(struct_line, &mut scopes);
+        }
+    }
+    findings
+}
+
+fn hardcoded_secrets(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (path, source) in sources {
+        let mut in_block_comment = false;
+        for (index, raw_line) in source.split('\n').enumerate() {
+            let masked = mask_non_code(raw_line, &mut in_block_comment);
+            if masked.trim().is_empty() {
+                continue;
+            }
+            let Some(captures) = GO_SECRET_ASSIGNMENT.captures(raw_line) else {
+                continue;
+            };
+            let identifier = &captures[1];
+            let literal = &captures[2];
+            if is_go_secret_candidate(identifier, literal) {
+                findings.push(finding(
+                    "go-hardcoded-secret",
+                    path,
+                    index + 1,
+                    "credential-like literal assigned in Go source".to_owned(),
+                    Vec::new(),
+                ));
+            }
+        }
+    }
+    findings
+}
+
+fn is_go_secret_candidate(identifier: &str, literal: &str) -> bool {
+    const NON_SECRET_ID_PARTS: &[&str] = &["header", "env", "name", "path", "url"];
+    const PLACEHOLDER_PARTS: &[&str] = &["example", "placeholder", "changeme", "test"];
+    let lower_id = identifier.to_ascii_lowercase();
+    let lower_val = literal.to_ascii_lowercase();
+    if literal.len() < 12 || literal.contains([' ', '/']) {
+        return false;
+    }
+    if NON_SECRET_ID_PARTS
+        .iter()
+        .any(|part| lower_id.contains(part))
+        || PLACEHOLDER_PARTS
+            .iter()
+            .any(|part| lower_val.contains(part))
+    {
+        return false;
+    }
+    let has_symbol_or_digit = literal
+        .bytes()
+        .any(|byte| byte.is_ascii_digit() || matches!(byte, b'-' | b'_'));
+    has_symbol_or_digit && literal.bytes().any(|byte| byte.is_ascii_alphabetic())
+}
+
+fn math_rand_security(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (path, source) in sources {
+        let structure = go_structure(source);
+        if !MATH_RAND_IMPORT.is_match(source) || CRYPTO_RAND_IMPORT.is_match(source) {
+            continue;
+        }
+        for (index, line) in structure.split('\n').enumerate() {
+            if MATH_RAND_CALL.is_match(line) && GO_SECURITY_IDENTIFIER.is_match(line) {
+                findings.push(finding(
+                    "go-math-rand-security",
+                    path,
+                    index + 1,
+                    "math/rand is used to generate a security-sensitive token, secret, or nonce"
+                        .to_owned(),
+                    Vec::new(),
+                ));
+            }
+        }
+    }
+    findings
+}
+
+fn go_matching_brace(source: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in source.as_bytes()[open..].iter().enumerate() {
+        match *byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn mask_non_code(line: &str, in_block_comment: &mut bool) -> String {
     let bytes = line.as_bytes();
     let mut result = Vec::with_capacity(bytes.len());
@@ -596,7 +772,7 @@ impl GoStructureState {
     }
 }
 
-fn go_structure(source: &str) -> String {
+pub(crate) fn go_structure(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut result = Vec::with_capacity(bytes.len());
     let mut state = GoStructureState::Code;
@@ -718,6 +894,34 @@ static PERMISSION_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"os\.(?:Chmod\s*\([^,\n]+|WriteFile\s*\([^,\n]+,[^,\n]+|OpenFile\s*\([^,\n]+,\s*(?P<flags>[^,\n]+))\s*,\s*(?:0[oO]|0)?[0-7]*[2367]\b").unwrap()
 });
 static CREATE_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bos\.O_CREATE\b").unwrap());
+static GO_FUNC_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgo\s+func\s*\(").unwrap());
+static WAITGROUP_ADD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?P<receiver>[A-Za-z_]\w*)\.Add\s*\(").unwrap());
+static REGEXP_COMPILE_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bregexp\.(?:Compile|CompilePOSIX|MustCompile|MustCompilePOSIX)\s*\(").unwrap()
+});
+static CONSTANT_GO_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"\bregexp\.(?:Compile|CompilePOSIX|MustCompile|MustCompilePOSIX)\s*\(\s*(?:`[^`]+`|"(?:\\.|[^"\\])+")\s*\)"#,
+    )
+    .unwrap()
+});
+static GO_SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([A-Za-z_]\w*(?:secret|apiKey|api_key|authToken|auth_token|accessToken|access_token|privateKey|private_key|password|passwd)\w*)\s*:?=\s*"([^"\\\r\n]{12,})""#,
+    )
+    .unwrap()
+});
+static MATH_RAND_IMPORT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""math/rand(?:/v2)?""#).unwrap());
+static CRYPTO_RAND_IMPORT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""crypto/rand""#).unwrap());
+static MATH_RAND_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\brand\.(?:Int|Intn|Int63|Int63n|Uint32|Uint64|Read|Seed|New)\b").unwrap()
+});
+static GO_SECURITY_IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b\w*(?:token|secret|nonce|salt|csrf|session|password|api_?key)\w*\b").unwrap()
+});
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_]\w*$").unwrap());
 
 #[cfg(test)]
@@ -1063,6 +1267,52 @@ func safe() error {
                 .map(|finding| finding.line)
                 .collect::<Vec<_>>(),
             vec![5]
+        );
+    }
+
+    #[test]
+    fn reports_waitgroup_add_in_goroutine_regexp_in_loop_secrets_and_math_rand() {
+        let findings = analyze(&sources(&[(
+            "service.go",
+            r#"package main
+
+import (
+    "math/rand"
+    "regexp"
+    "sync"
+)
+
+func run(items []string) {
+    apiSecret := "sk_live_9876543210abcdef"
+    _ = apiSecret
+    sessionToken := rand.Int63()
+    _ = sessionToken
+    var wg sync.WaitGroup
+    for _, item := range items {
+        rx := regexp.MustCompile(`^[a-z]+$`)
+        _ = rx.MatchString(item)
+        go func(v string) {
+            wg.Add(1)
+            defer wg.Done()
+        }(item)
+    }
+    wg.Wait()
+}
+"#,
+        )]));
+        let codes = findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.line))
+            .collect::<Vec<_>>();
+        assert!(codes.contains(&("go-hardcoded-secret", 10)), "{codes:?}");
+        assert!(codes.contains(&("go-math-rand-security", 12)), "{codes:?}");
+        assert!(
+            codes.contains(&("go-regexp-compile-in-loop", 16)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("go-waitgroup-add-in-goroutine", 19)),
+            "{codes:?}"
         );
     }
 

@@ -1,0 +1,32 @@
+{
+  "id": "github-actions-unverified-script-download",
+  "language": "all",
+  "group": "security",
+  "listingTitle": "Verify downloaded scripts before executing in GitHub Actions",
+  "title": "Verify downloaded scripts before executing in GitHub Actions",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "Piping `curl` or `wget` output directly into `sh` or `bash` inside CI `run:` steps executes unverified remote code with access to runner secrets, caches, and build outputs.",
+  "suggestion": "Download the installer or binary to a file, verify its SHA-256 checksum or cryptographic signature, and then execute it, or use a commit-SHA-pinned setup action.",
+  "version": 1,
+  "semanticMaturity": "project",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security",
+    "supply-chain"
+  ],
+  "requirements": [
+    "githubActionsWorkflow"
+  ],
+  "packs": [
+    "github-actions"
+  ],
+  "implementation": "src/rules/github_actions.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Matches single-line `curl`/`wget` HTTP(S) downloads piped directly to a POSIX shell inside workflow `run:` steps."
+  ]
+}

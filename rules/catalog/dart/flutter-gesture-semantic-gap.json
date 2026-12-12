@@ -2,13 +2,13 @@
   "id": "flutter-gesture-semantic-gap",
   "language": "dart",
   "group": "accessibility",
-  "listingTitle": "Review er gesture semantic gap",
-  "title": "Review er gesture semantic gap",
+  "listingTitle": "Provide accessibility semantics for custom gestures",
+  "title": "Provide accessibility semantics for custom gestures",
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "style",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
-  "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+  "suggestion": "Use an interactive button widget or wrap custom GestureDetector controls in Semantics with an actionable label.",
   "version": 4,
   "semanticMaturity": "text",
   "securityKind": "none",
@@ -19,7 +19,6 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
     "dart-flutter-build"
   ],
   "implementation": "src/languages/dart/flutter_build.rs",
@@ -30,5 +29,7 @@
     "flutter"
   ],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

@@ -5,6 +5,7 @@ use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
+mod agent_skills;
 mod codeowners;
 mod feature_flags;
 mod toolchains;
@@ -18,6 +19,7 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     findings.extend(codeowners::analyze(auxiliary));
     findings.extend(workspaces::analyze(auxiliary));
     findings.extend(toolchains::analyze(auxiliary));
+    findings.extend(agent_skills::analyze(auxiliary));
     findings
 }
 

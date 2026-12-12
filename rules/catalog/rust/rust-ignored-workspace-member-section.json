@@ -12,11 +12,19 @@
   "version": 1,
   "semanticMaturity": "project",
   "securityKind": "none",
-  "taxonomy": ["correctness"],
-  "requirements": ["declarations"],
-  "packs": ["rust", "cargo"],
+  "taxonomy": [
+    "correctness"
+  ],
+  "requirements": [
+    "declarations"
+  ],
+  "packs": [
+    "cargo"
+  ],
   "implementation": "src/rules/cargo/workspace.rs",
-  "languages": ["rust"],
+  "languages": [
+    "rust"
+  ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [

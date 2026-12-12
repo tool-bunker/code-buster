@@ -1307,4 +1307,58 @@ mod tests {
         assert_eq!(graph.shortest_path("a.ts", "c.ts"), ["a.ts", "c.ts"]);
         assert!(cycle_findings(&graph).is_empty());
     }
+
+    #[test]
+    fn keeps_rust_and_typescript_edges_without_claiming_unresolved_files_are_dead() {
+        let root = tempfile::tempdir().expect("temporary repository");
+        fs::create_dir_all(root.path().join("src")).expect("src directory");
+        for (path, contents) in [
+            (
+                "code-buster.toml",
+                "languages = [\"rust\", \"typescript\"]\n",
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"graph-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            (
+                "build.rs",
+                "mod build_support;\nfn main() { build_support::run(); }\n",
+            ),
+            ("build_support.rs", "pub fn run() {}\n"),
+            ("src/lib.rs", "pub mod active;\n"),
+            ("src/active.rs", "pub fn work() {}\n"),
+            (
+                "package.json",
+                r#"{"exports":{"./public":"./src/public.ts"}}"#,
+            ),
+            ("src/index.ts", "import './live.ts';\n"),
+            ("src/live.ts", "export const live = 1;\n"),
+            ("src/public.ts", "export const published = 2;\n"),
+        ] {
+            fs::write(root.path().join(path), contents).expect("write project fixture");
+        }
+
+        let prepared = crate::discovery::prepare(&crate::options::PreviewOptions {
+            root: root.path().to_path_buf(),
+            ..crate::options::PreviewOptions::default()
+        })
+        .expect("prepared repository");
+        let graph = DependencyGraph::build(&prepared);
+        assert!(graph.contains("build_support.rs"));
+        assert!(graph.contains("src/public.ts"));
+        assert_eq!(
+            graph.shortest_path("src/lib.rs", "src/active.rs"),
+            ["src/lib.rs", "src/active.rs"]
+        );
+        assert_eq!(
+            graph.shortest_path("src/index.ts", "src/live.ts"),
+            ["src/index.ts", "src/live.ts"]
+        );
+        assert!(
+            analyze(&prepared, &graph)
+                .iter()
+                .all(|finding| finding.code != "dead-file")
+        );
+    }
 }

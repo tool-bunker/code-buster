@@ -1014,6 +1014,57 @@ fn dead_reports_architecture_boundaries_and_clean_graphs() {
 }
 
 #[test]
+fn dead_gates_electron_renderer_runtime_imports_with_architecture_policy() {
+    let root = TempDirectory::new("cb-electron-boundary");
+    root.write(
+        "code-buster.toml",
+        b"languages = [\"typescript\"]\n\
+          [architecture]\n\
+          layers = [\"src/main\", \"src/renderer\", \"src/shared\"]\n\
+          allowed_dependencies = [\"src/main -> src/shared\", \"src/renderer -> src/shared\"]\n",
+    );
+    root.write(
+        "src/main/worker.ts",
+        b"export interface Request { id: string }\nexport function load() {}\n",
+    );
+    root.write("src/shared/format.ts", b"export function format() {}\n");
+    root.write(
+        "src/renderer/app.ts",
+        b"import { load } from '../main/worker.ts';\n\
+          import { format } from '../shared/format.ts';\n\
+          load(); format();\n",
+    );
+    let args = [
+        "--only",
+        "architecture-forbidden-dependency",
+        "--fail-on-issues",
+        "--format",
+        "json",
+        "--no-cache",
+    ];
+    let blocked = run_dead(&root.path, &args);
+    assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(report["actionableFindingCount"], 1);
+    assert_eq!(report["findings"][0]["path"], "src/renderer/app.ts");
+    assert_eq!(
+        report["findings"][0]["related_files"],
+        serde_json::json!(["src/main/worker.ts"])
+    );
+
+    root.write(
+        "src/renderer/app.ts",
+        b"import type { Request } from '../main/worker.ts';\n\
+          import { format } from '../shared/format.ts';\n\
+          export function render(request: Request) { format(); return request.id; }\n",
+    );
+    let clean = run_dead(&root.path, &args);
+    assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+    let report: serde_json::Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert_eq!(report["findings"], serde_json::json!([]));
+}
+
+#[test]
 fn hotspots_rank_discovered_files_from_git_history_and_honor_top() {
     let root = TempDirectory::new("cbr-hotspots");
     git(&root.path, &["init"]);
@@ -1198,6 +1249,120 @@ fn repository_views_preserve_usage_and_unreachable_exits() {
     );
 }
 
+
+#[test]
+fn repository_policy_validates_skill_frontmatter_and_invalidates_cached_findings() {
+    let root = TempDirectory::new("cb-agent-skill-metadata");
+    let valid = b"\xef\xbb\xbf---\r\nname: review\r\ndescription: >-\r\n  Review a pull request.\r\nmetadata: {owner: tooling}\r\n---\r\n# Review\r\n";
+    root.write(".claude/skills/review/SKILL.md", valid);
+    root.write("fixtures/skills/example/SKILL.md", b"# Not a shipped skill\n");
+    let invalid = "skills/broken/SKILL.md";
+    root.write(
+        invalid,
+        b"---\nname: incorrect\ndescription: false\n---\n# Broken\n",
+    );
+    let args = ["--format", "json", "--only", "invalid-agent-skill-metadata"];
+    let output = run_summary(&root.path, &args);
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("skill-only scan must emit JSON");
+    let findings = report["findings"]
+        .as_array()
+        .expect("findings must be an array");
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0]["path"], invalid);
+    assert_eq!(findings[0]["line"], 2);
+    assert!(findings[0]["message"].as_str().unwrap().contains("must match"));
+    assert_eq!(findings[1]["path"], invalid);
+    assert_eq!(findings[1]["line"], 3);
+    assert!(
+        findings[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("description")
+    );
+
+    root.write(
+        invalid,
+        b"---\nname: broken\ndescription: Fixed metadata.\n---\n",
+    );
+    let output = run_summary(&root.path, &args);
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("fixed skill-only scan must emit JSON");
+    assert_eq!(report["findings"], serde_json::json!([]));
+}
+
+#[test]
+fn inline_suppression_audit_reports_unknown_ids_not_literals_or_reasons() {
+    let root = TempDirectory::new("cb-inline-suppression-audit");
+    root.write(
+        "code-buster.toml",
+        br#"languages = ["rust", "typescript", "python"]
+[rules]
+patterns = ['project-debug|warn|debugCall\(|debug call committed|Remove it.']
+"#,
+    );
+    root.write(
+        "src/lib.rs",
+        br###"// code-buster-ignore-file
+const EXAMPLE: &str = r#"
+// code-buster-ignore ignored-in-rust-string
+"#;
+// code-buster-ignore rust-unwrap,project-debug,rust-unwarp,rust-unwarp: do not audit this-reason
+pub fn main() {}
+"###,
+    );
+    root.write(
+        "src/main.ts",
+        b"const sample = `\n// code-buster-ignore ignored-in-template\n`;\n\
+          /* code-buster-ignore-file unknown-ts */\n",
+    );
+    root.write(
+        "src/main.py",
+        b"EXAMPLE = \"\"\"\n# code-buster-ignore ignored-in-docstring\n\"\"\"\n\
+          # code-buster-ignore-file: blanket exception\n# code-buster-ignore unknown-py\n",
+    );
+    let output = run_summary(
+        &root.path,
+        &["--format", "json", "--only", "unknown-inline-suppression"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("suppression audit must emit JSON");
+    let actual = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["path"].as_str().unwrap(),
+                finding["line"].as_u64().unwrap(),
+                finding["message"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            (
+                "src/lib.rs",
+                5,
+                "Inline suppression names unknown rule `rust-unwarp`"
+            ),
+            (
+                "src/main.py",
+                5,
+                "Inline suppression names unknown rule `unknown-py`"
+            ),
+            (
+                "src/main.ts",
+                4,
+                "Inline suppression names unknown rule `unknown-ts`"
+            ),
+        ]
+    );
+}
 
 #[test]
 fn repository_policy_rules_run_through_native_metadata_discovery() {

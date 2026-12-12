@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "sql",
-    "sql-inline"
+    "sql"
   ],
   "implementation": "src/languages/sql/rules.rs",
   "languages": [

@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "html",
-    "ui"
+    "html"
   ],
   "implementation": "src/languages/html/rules.rs",
   "languages": [
@@ -28,5 +27,7 @@
   ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+  ]
 }

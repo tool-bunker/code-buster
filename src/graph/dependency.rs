@@ -750,39 +750,56 @@ fn javascript_graph(
     BTreeMap<String, BTreeSet<String>>,
     BTreeMap<String, BTreeSet<String>>,
 ) {
-    let known = sources.keys().cloned().collect::<BTreeSet<_>>();
     let mut edges = BTreeMap::new();
     let mut cycle_edges = BTreeMap::new();
     for (path, source) in sources {
+        let directory = dirname(path);
         let mut dependencies = BTreeSet::new();
         let mut eager_dependencies = BTreeSet::new();
         for (specifier, eager) in javascript_module_specifiers(source) {
-            if !specifier.starts_with('.') {
+            let Some(target) = resolve_javascript_import(sources, directory, specifier) else {
+                continue;
+            };
+            if target == path.as_str() {
                 continue;
             }
-            let base = normalize_join(dirname(path), specifier);
-            let mut candidates = vec![base.clone()];
-            for suffix in JS_EXTENSIONS {
-                candidates.push(format!("{base}{suffix}"));
+            if eager {
+                eager_dependencies.insert(target.to_owned());
             }
-            for suffix in JS_EXTENSIONS {
-                candidates.push(format!("{base}/index{suffix}"));
-            }
-            if let Some(target) = candidates
-                .into_iter()
-                .find(|candidate| known.contains(candidate))
-                && target != *path
-            {
-                if eager {
-                    eager_dependencies.insert(target.clone());
-                }
-                dependencies.insert(target);
-            }
+            dependencies.insert(target.to_owned());
         }
         edges.insert(path.clone(), dependencies);
         cycle_edges.insert(path.clone(), eager_dependencies);
     }
     (edges, cycle_edges)
+}
+
+fn resolve_javascript_import<'a>(
+    sources: &'a BTreeMap<String, String>,
+    directory: &str,
+    specifier: &str,
+) -> Option<&'a str> {
+    if !specifier.starts_with('.') {
+        return None;
+    }
+
+    let mut candidate = normalize_join(directory, specifier);
+    if let Some((path, _)) = sources.get_key_value(candidate.as_str()) {
+        return Some(path);
+    }
+    // Keep exact, extension and index lookups in that order, reusing one path buffer.
+    for infix in ["", "/index"] {
+        candidate.push_str(infix);
+        let prefix_len = candidate.len();
+        for suffix in JS_EXTENSIONS {
+            candidate.push_str(suffix);
+            if let Some((path, _)) = sources.get_key_value(candidate.as_str()) {
+                return Some(path);
+            }
+            candidate.truncate(prefix_len);
+        }
+    }
+    None
 }
 
 pub(crate) fn javascript_specifiers(source: &str) -> Vec<String> {
@@ -1152,6 +1169,7 @@ struct PythonSourceMasker<'a> {
     masked: Vec<u8>,
     state: PythonMaskState,
     index: usize,
+    preserve_comment_markers: bool,
 }
 
 impl<'a> PythonSourceMasker<'a> {
@@ -1161,6 +1179,7 @@ impl<'a> PythonSourceMasker<'a> {
             masked: source.as_bytes().to_vec(),
             state: PythonMaskState::Code,
             index: 0,
+            preserve_comment_markers: false,
         }
     }
 
@@ -1183,7 +1202,9 @@ impl<'a> PythonSourceMasker<'a> {
     fn advance_code(&mut self) {
         match self.bytes[self.index] {
             b'#' => {
-                self.masked[self.index] = b' ';
+                if !self.preserve_comment_markers {
+                    self.masked[self.index] = b' ';
+                }
                 self.state = PythonMaskState::Comment;
                 self.index += 1;
             }
@@ -1231,6 +1252,15 @@ impl<'a> PythonSourceMasker<'a> {
     }
 
     fn advance_triple_quoted(&mut self, delimiter: u8) {
+        if self.bytes[self.index] == b'\\' {
+            self.mask_current_unless_line_break();
+            self.index += 1;
+            if self.index < self.bytes.len() {
+                self.mask_current_unless_line_break();
+                self.index += 1;
+            }
+            return;
+        }
         if self.bytes[self.index..].starts_with(&[delimiter; 3]) {
             self.masked[self.index..self.index + 3].fill(b' ');
             self.state = PythonMaskState::Code;
@@ -1248,8 +1278,14 @@ impl<'a> PythonSourceMasker<'a> {
     }
 }
 
-fn mask_python_strings_and_comments(source: &str) -> String {
+pub(crate) fn mask_python_strings_and_comments(source: &str) -> String {
     PythonSourceMasker::new(source).mask()
+}
+
+pub(crate) fn python_source_with_comment_markers(source: &str) -> String {
+    let mut masker = PythonSourceMasker::new(source);
+    masker.preserve_comment_markers = true;
+    masker.mask()
 }
 
 fn code_positions(source: &str) -> Vec<bool> {
@@ -1488,8 +1524,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        CSHARP_TYPE, code_positions, dart_directive_uris, go_graph, javascript_specifiers,
-        nim_modules, odin_graph, owner_graph, python_graph, rust_graph, wren_graph,
+        CSHARP_TYPE, code_positions, dart_directive_uris, go_graph, javascript_graph,
+        javascript_specifiers, nim_modules, odin_graph, owner_graph, python_graph, rust_graph,
+        wren_graph,
     };
 
     #[test]
@@ -1650,6 +1687,39 @@ mod tests {
             ("dependency.wren".to_owned(), String::new()),
         ]);
         assert!(wren_graph(Some(&wren))["main.wren"].is_empty());
+    }
+
+    #[test]
+    fn javascript_resolution_preserves_target_priority_and_eager_edges() {
+        let sources = BTreeMap::from([
+            (
+                "src/main.js".to_owned(),
+                "import './main'; import './direct'; export * from './ordered'; import('./indexed');"
+                    .to_owned(),
+            ),
+            ("src/main.ts".to_owned(), String::new()),
+            ("src/direct".to_owned(), String::new()),
+            ("src/direct.js".to_owned(), String::new()),
+            ("src/ordered.js".to_owned(), String::new()),
+            ("src/ordered.jsx".to_owned(), String::new()),
+            ("src/ordered/index.js".to_owned(), String::new()),
+            ("src/indexed/index.ts".to_owned(), String::new()),
+        ]);
+        let (all, eager) = javascript_graph(&sources);
+        assert_eq!(
+            all["src/main.js"],
+            ["src/direct", "src/indexed/index.ts", "src/ordered.js"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(
+            eager["src/main.js"],
+            ["src/direct", "src/ordered.js"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]

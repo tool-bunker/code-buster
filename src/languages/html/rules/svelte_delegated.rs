@@ -5,15 +5,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::dependency_graph::javascript_specifiers;
 use crate::trivial_wrappers::matching_delimiter;
 
 use super::super::{mask_escaped_markup, mask_html_comments, mask_html_raw_text};
-use super::imports::{ComponentResolver, all_default_imports, default_imports};
+use super::imports::{ComponentResolver, component_imports};
 use super::wrappers::{ProjectLabels, identifier, interpolation, update_blocks};
 use super::{
-    MarkupTag, MarkupTagScanner, SCRIPT_BINDING, SCRIPT_CLOSE, SvelteAttribute, TemplateScopes,
+    HiddenAncestors, MarkupTag, MarkupTagScanner, SCRIPT_BINDING, SvelteAttribute, TemplateScopes,
     attributes, contains_identifier, expression_end, label_has_text, label_is_hidden,
-    mask_javascript_strings_and_comments, native_void, overrides,
+    mask_javascript_strings_and_comments, module_script, script_body, template_expressions,
 };
 
 #[derive(PartialEq, Eq)]
@@ -85,17 +86,7 @@ struct Contract {
 
 impl Contract {
     fn at_call(&self, tag: &MarkupTag<'_>) -> Option<Target> {
-        if overrides(tag.raw, &["render", "slot", "bind:this"])
-            || attributes(tag.raw)
-                .filter(|attr| attr.name == self.prop)
-                .count()
-                > 1
-            || attributes(tag.raw)
-                .any(|attribute| attribute.name.strip_prefix("bind:") == Some(self.prop.as_str()))
-        {
-            return None;
-        }
-        let mut target = match attributes(tag.raw).find(|attr| attr.name == self.prop) {
+        let mut target = match call_prop(tag, &self.prop)? {
             Some(attribute) => Target::from_attribute(&attribute)?,
             None => Target::literal(self.default.as_deref()?)?,
         };
@@ -109,11 +100,73 @@ impl Contract {
     }
 }
 
+fn call_prop<'a>(tag: &MarkupTag<'a>, prop: &str) -> Option<Option<SvelteAttribute<'a>>> {
+    let mut value = None;
+    for attr in attributes(tag.raw) {
+        if matches!(attr.name, "..." | "render" | "slot" | "bind:this")
+            || attr.name.strip_prefix("bind:") == Some(prop)
+        {
+            return None;
+        }
+        if attr.name == prop && value.replace(attr).is_some() {
+            return None;
+        }
+    }
+    Some(value)
+}
+
 #[derive(Default)]
 struct Consumers<'a> {
     direct: BTreeMap<String, Vec<(&'a str, &'a str, bool)>>,
     opaque: BTreeSet<String>,
     bindings: BTreeMap<&'a str, BTreeMap<&'a str, String>>,
+}
+
+impl<'a> Consumers<'a> {
+    fn index_component(
+        &mut self,
+        path: &'a str,
+        source: &'a str,
+        markup: &str,
+        resolver: &ComponentResolver,
+    ) {
+        let mut references = Vec::new();
+        let scripts = MarkupTagScanner::svelte(markup)
+            .filter(|tag| !tag.closing && tag.name == "script")
+            .filter_map(|tag| script_body(source, &tag));
+        for script in scripts {
+            references.extend(javascript_specifiers(script));
+        }
+        let mut local = BTreeMap::new();
+        for import in component_imports(source) {
+            let Some(target) = resolver.resolve(path, import.specifier) else {
+                continue;
+            };
+            if let Some(index) = references
+                .iter()
+                .position(|reference| reference == import.specifier)
+            {
+                references.swap_remove(index);
+            }
+            if import.stable {
+                local.insert(import.name, target.clone());
+            }
+            self.direct
+                .entry(target)
+                .or_default()
+                .push((path, import.name, import.stable));
+        }
+        self.index_opaque(path, references, resolver);
+        self.bindings.insert(path, local);
+    }
+
+    fn index_opaque(&mut self, path: &str, references: Vec<String>, resolver: &ComponentResolver) {
+        self.opaque.extend(
+            references
+                .into_iter()
+                .filter_map(|specifier| resolver.resolve(path, &specifier)),
+        );
+    }
 }
 
 struct Condition<'a> {
@@ -148,17 +201,10 @@ impl<'a> Condition<'a> {
     }
 
     fn excludes(&self, call: &MarkupTag<'_>) -> bool {
-        if overrides(call.raw, &["render", "slot", "bind:this"])
-            || attributes(call.raw)
-                .filter(|attribute| attribute.name == self.prop)
-                .count()
-                > 1
-            || attributes(call.raw)
-                .any(|attribute| attribute.name.strip_prefix("bind:") == Some(self.prop))
-        {
+        let Some(attribute) = call_prop(call, self.prop) else {
             return false;
-        }
-        let value = match attributes(call.raw).find(|attribute| attribute.name == self.prop) {
+        };
+        let value = match attribute {
             Some(attribute) if attribute.dynamic => string_literal(attribute.value),
             Some(attribute) => (!attribute.value.is_empty()
                 && !attribute.value.contains(['{', '}', '&', '\\']))
@@ -214,36 +260,19 @@ pub(super) fn labelled_inputs<'a>(
     let mut native = BTreeMap::new();
     let mut components = BTreeMap::new();
     for (&path, markup) in &markups {
-        let mut inputs =
-            MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "input");
-        let Some(input) = inputs.next() else { continue };
-        if inputs.next().is_some()
-            || overrides(input.raw, &[])
-            || attributes(input.raw)
-                .filter(|attribute| attribute.name == "id")
-                .count()
-                != 1
-        {
-            continue;
-        }
-        let Some(target) = attributes(input.raw)
-            .find(|attribute| attribute.name == "id")
-            .and_then(|attribute| Target::from_attribute(&attribute))
-        else {
+        let Some((offset, target)) = native_input_target(markup) else {
             continue;
         };
         let scopes = &components
             .entry(path)
             .or_insert_with(|| ComponentFacts::new(markup))
             .scopes;
-        if target.shadowed(scopes, input.start)
-            || !scopes.rendered_together(input.start, input.start)
-        {
+        if target.shadowed(scopes, offset) || !scopes.rendered_together(offset, offset) {
             continue;
         }
         if let Some(contract) = contract(&sources[path], markup, &target) {
             contracts.insert(path, contract);
-            native.insert(path, input.start);
+            native.insert(path, offset);
         }
     }
     if native.is_empty() {
@@ -268,7 +297,6 @@ pub(super) fn labelled_inputs<'a>(
     };
     let mut result = BTreeMap::new();
     for (path, offset) in native {
-        proof.visiting.clear();
         if proof.all_consumers_named((path, offset)) {
             result
                 .entry(path)
@@ -279,6 +307,28 @@ pub(super) fn labelled_inputs<'a>(
     result
 }
 
+fn native_input_target(markup: &str) -> Option<(usize, Target)> {
+    let mut inputs =
+        MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "input");
+    let input = inputs.next()?;
+    if inputs.next().is_some() {
+        return None;
+    }
+    let mut id = None;
+    for attribute in attributes(input.raw) {
+        match attribute.name {
+            "..." => return None,
+            "id" => {
+                if id.replace(attribute).is_some() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((input.start, Target::from_attribute(&id?)?))
+}
+
 fn index_consumers<'a>(
     sources: &'a BTreeMap<String, String>,
     markups: &BTreeMap<&str, String>,
@@ -286,56 +336,14 @@ fn index_consumers<'a>(
 ) -> Consumers<'a> {
     let mut consumers = Consumers::default();
     for (path, source) in sources {
-        let Some(markup) = markups.get(path.as_str()) else {
-            if matches!(
-                path.rsplit('.').next(),
-                Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")
-            ) {
-                consumers.opaque.extend(
-                    crate::dependency_graph::javascript_specifiers(source)
-                        .into_iter()
-                        .filter_map(|specifier| resolver.resolve(path, &specifier)),
-                );
-            }
-            continue;
-        };
-        let mut references = Vec::new();
-        for script in
-            MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "script")
-        {
-            if let Some(close) = SCRIPT_CLOSE.find(&source[script.end..]) {
-                references.extend(crate::dependency_graph::javascript_specifiers(
-                    &source[script.end..script.end + close.start()],
-                ));
-            }
+        if let Some(markup) = markups.get(path.as_str()) {
+            consumers.index_component(path, source, markup, resolver);
+        } else if matches!(
+            path.rsplit('.').next(),
+            Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")
+        ) {
+            consumers.index_opaque(path, javascript_specifiers(source), resolver);
         }
-        let stable = default_imports(source);
-        let mut local = BTreeMap::new();
-        for (name, specifier) in all_default_imports(source) {
-            if let Some(target) = resolver.resolve(path, specifier) {
-                if let Some(index) = references
-                    .iter()
-                    .position(|reference| reference == specifier)
-                {
-                    references.swap_remove(index);
-                }
-                let stable = stable.contains(&(name, specifier));
-                if stable {
-                    local.insert(name, target.clone());
-                }
-                consumers
-                    .direct
-                    .entry(target)
-                    .or_default()
-                    .push((path.as_str(), name, stable));
-            }
-        }
-        consumers.opaque.extend(
-            references
-                .into_iter()
-                .filter_map(|specifier| resolver.resolve(path, &specifier)),
-        );
-        consumers.bindings.insert(path.as_str(), local);
     }
     consumers
 }
@@ -349,56 +357,49 @@ fn extend_forwarding_contracts<'a, 'markup>(
 ) {
     // A single, non-repeated control can carry ownership through conditional rendering.
     loop {
-        let mut added = Vec::new();
-        for (&path, markup) in markups {
-            if contracts.contains_key(path) {
-                continue;
-            }
-            if update_blocks(markup, &mut Vec::new()).is_none()
-                || MarkupTagScanner::svelte(markup).any(|tag| {
-                    !tag.closing
-                        && matches!(tag.name, "input" | "slot" | "template" | "svelte:component")
-                })
-            {
-                continue;
-            }
-            let mut controls = MarkupTagScanner::svelte(markup).filter(|tag| {
-                !tag.closing && tag.name.bytes().any(|byte| byte.is_ascii_uppercase())
-            });
-            let Some(control) = controls.next() else {
-                continue;
-            };
-            if controls.next().is_some() {
-                continue;
-            }
-            let Some(child) = consumers.bindings[path]
-                .get(control.name)
-                .and_then(|target| contracts.get(target.as_str()))
-            else {
-                continue;
-            };
-            let Some(target) = child.at_call(&control) else {
-                continue;
-            };
-            let scopes = &components
-                .entry(path)
-                .or_insert_with(|| ComponentFacts::new(markup))
-                .scopes;
-            if scopes.shadows(control.name, control.start)
-                || !scopes.rendered_together(control.start, control.start)
-                || target.shadowed(scopes, control.start)
-            {
-                continue;
-            }
-            if let Some(contract) = contract(&sources[path], markup, &target) {
-                added.push((path, contract));
-            }
-        }
+        // A wrapper can use only contracts established by the previous round.
+        let added: Vec<_> = markups
+            .iter()
+            .filter_map(|(&path, markup)| {
+                if contracts.contains_key(path) {
+                    return None;
+                }
+                let control = forwarding_control(markup)?;
+                let child = consumers.bindings[path].get(control.name)?;
+                let target = contracts.get(child.as_str())?.at_call(&control)?;
+                let scopes = &components
+                    .entry(path)
+                    .or_insert_with(|| ComponentFacts::new(markup))
+                    .scopes;
+                if scopes.shadows(control.name, control.start)
+                    || !scopes.rendered_together(control.start, control.start)
+                    || target.shadowed(scopes, control.start)
+                {
+                    return None;
+                }
+                contract(&sources[path], markup, &target).map(|contract| (path, contract))
+            })
+            .collect();
         if added.is_empty() {
             break;
         }
         contracts.extend(added);
     }
+}
+
+fn forwarding_control(markup: &str) -> Option<MarkupTag<'_>> {
+    update_blocks(markup, &mut Vec::new())?;
+    let mut control = None;
+    for tag in MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing) {
+        if matches!(tag.name, "input" | "slot" | "template" | "svelte:component") {
+            return None;
+        }
+        if tag.name.bytes().any(|byte| byte.is_ascii_uppercase()) && control.replace(tag).is_some()
+        {
+            return None;
+        }
+    }
+    control
 }
 
 impl<'a> NamingProof<'a> {
@@ -431,15 +432,12 @@ impl<'a> NamingProof<'a> {
                 (!scopes.shadows(condition.prop, offset)).then_some(condition)
             })
             .collect();
-        let mut observed = false;
-        for &use_site in uses {
-            let Some(seen) = self.consumer_named(use_site, contract, &conditions) else {
-                return false;
-            };
-            observed |= seen;
-        }
+        let observed = uses.iter().try_fold(false, |observed, &use_site| {
+            let seen = self.consumer_named(use_site, contract, &conditions)?;
+            Some(observed || seen)
+        });
         self.visiting.pop();
-        observed
+        observed.unwrap_or(false)
     }
 
     fn consumer_named(
@@ -505,22 +503,10 @@ impl<'a> NamingProof<'a> {
             return None;
         }
         let labels = component.labels.get_or_init(|| native_labels(markup));
-        if native_target_is_named(call, &target, labels, scopes) {
+        if native_target_is_named(call, &target, labels, scopes)
+            || self.projected_target_is_named(path, markup, call.start, &target, scopes)
+        {
             return Some(CallEvidence::Named);
-        }
-        if self.labels.has_bindings(path) {
-            let expression = target.expression();
-            let id = SvelteAttribute {
-                name: "id",
-                value: &expression,
-                dynamic: target.binding.is_some(),
-            };
-            if self
-                .labels
-                .projected_target(path, markup, call.start, &id, scopes)
-            {
-                return Some(CallEvidence::Named);
-            }
         }
         self.contracts
             .get(path)
@@ -530,6 +516,27 @@ impl<'a> NamingProof<'a> {
                     && target.suffix == forwarded.suffix
             })
             .then_some(CallEvidence::Forwarded)
+    }
+
+    fn projected_target_is_named(
+        &self,
+        path: &str,
+        markup: &str,
+        offset: usize,
+        target: &Target,
+        scopes: &TemplateScopes<'_>,
+    ) -> bool {
+        if !self.labels.has_bindings(path) {
+            return false;
+        }
+        let expression = target.expression();
+        let id = SvelteAttribute {
+            name: "id",
+            value: &expression,
+            dynamic: target.binding.is_some(),
+        };
+        self.labels
+            .projected_target(path, markup, offset, &id, scopes)
     }
 }
 
@@ -601,17 +608,11 @@ fn possibly_hidden(tag: &str) -> bool {
 }
 
 fn hidden_ancestor(markup: &str, offset: usize) -> bool {
-    let mut ancestors = Vec::new();
+    let mut ancestors = HiddenAncestors::default();
     for tag in MarkupTagScanner::svelte(markup).take_while(|tag| tag.start < offset) {
-        if tag.closing {
-            if let Some(index) = ancestors.iter().rposition(|(name, _)| *name == tag.name) {
-                ancestors.truncate(index);
-            }
-        } else if !tag.self_closing && !native_void(tag.name) {
-            ancestors.push((tag.name, possibly_hidden(tag.raw)));
-        }
+        ancestors.visit(&tag, possibly_hidden);
     }
-    ancestors.iter().any(|(_, hidden)| *hidden)
+    ancestors.hidden()
 }
 
 fn native_target_is_named(
@@ -645,11 +646,12 @@ fn component_escapes(source: &str, markup: &str, name: &str) -> bool {
     }) {
         return true;
     }
-    scripts(source, markup).is_none_or(|scripts| {
-        scripts.into_iter().any(|script| {
-            let active = mask_javascript_strings_and_comments(script);
-            identifier_ranges(&active, name).count() > 1
-        })
+    let Ok(script) = instance_script(source, markup) else {
+        return true;
+    };
+    script.is_some_and(|script| {
+        let active = mask_javascript_strings_and_comments(script);
+        identifier_ranges(&active, name).nth(1).is_some()
     })
 }
 
@@ -679,33 +681,6 @@ fn stable_template_binding(markup: &str, binding: &str) -> bool {
         })
 }
 
-fn template_expressions(markup: &str) -> impl Iterator<Item = Result<&str, ()>> {
-    let mut cursor = 0;
-    std::iter::from_fn(move || {
-        while cursor < markup.len() {
-            if markup.as_bytes()[cursor] == b'<' {
-                let mut tags = MarkupTagScanner::svelte(markup);
-                tags.cursor = cursor;
-                if let Some(tag) = tags.next().filter(|tag| tag.start == cursor) {
-                    cursor = tag.end;
-                    continue;
-                }
-            }
-            if markup.as_bytes()[cursor] == b'{' {
-                let start = cursor;
-                let Some(end) = expression_end(markup, start) else {
-                    cursor = markup.len();
-                    return Some(Err(()));
-                };
-                cursor = end;
-                return Some(Ok(&markup[start + 1..end - 1]));
-            }
-            cursor += 1;
-        }
-        None
-    })
-}
-
 fn contract(source: &str, markup: &str, target: &Target) -> Option<Contract> {
     let binding = target.binding.as_deref()?;
     Some(Contract {
@@ -724,53 +699,61 @@ pub(super) fn public_default<'a>(
     if !stable_template_binding(markup, binding) {
         return None;
     }
+    let script = instance_script(source, markup).ok()??;
+    let active = mask_javascript_strings_and_comments(script);
     let mut declaration = None;
-    for script in scripts(source, markup)? {
-        let active = mask_javascript_strings_and_comments(script);
-        for capture in EXPORTED_PROP.captures_iter(script) {
-            let keyword = capture.get(1)?;
-            if &active[keyword.range()] != "export" || capture.get(2)?.as_str() != binding {
-                continue;
-            }
-            let matched = capture.get(0)?;
-            let default = literal_default(capture.get(3).map(|value| value.as_str()))?;
-            if declaration.is_some() || !stable_binding(&active, binding, matched.range()) {
-                return None;
-            }
-            declaration = Some(default);
+    let mut record = |value: Option<&'a str>, range: Range<usize>| {
+        let default = literal_default(value)?;
+        if declaration.is_some() {
+            return None;
         }
-        for capture in PROPS_BINDING.captures_iter(&active) {
-            let matched = capture.get(0)?;
-            let start = matched.end() - 1;
-            let end = expression_end(script, start)?;
-            let tail = &active[end..];
-            let Some((annotation, initializer)) = tail.split_once('=') else {
-                continue;
-            };
-            if !(annotation.trim().is_empty() || annotation.trim_start().starts_with(':'))
-                || !initializer.trim_start().starts_with("$props()")
-            {
-                continue;
-            }
-            for field in script[start + 1..end - 1].split(',').map(str::trim) {
-                let (name, default) = field
-                    .split_once('=')
-                    .map_or((field, None), |(name, value)| {
-                        (name.trim(), Some(value.trim()))
-                    });
-                if name != binding {
-                    continue;
-                }
-                let default = literal_default(default)?;
-                if declaration.is_some() || !stable_binding(&active, binding, matched.start()..end)
-                {
-                    return None;
-                }
-                declaration = Some(default);
+        declaration = Some((default, range));
+        Some(())
+    };
+    for capture in EXPORTED_PROP.captures_iter(script) {
+        let keyword = capture.get(1)?;
+        if &active[keyword.range()] == "export" && capture.get(2)?.as_str() == binding {
+            record(
+                capture.get(3).map(|value| value.as_str()),
+                capture.get(0)?.range(),
+            )?;
+        }
+    }
+    record_destructured_props(script, &active, binding, record)?;
+    let (default, declaration) = declaration?;
+    stable_binding(&active, binding, declaration).then_some(default)
+}
+
+fn record_destructured_props<'a>(
+    script: &'a str,
+    active: &str,
+    binding: &str,
+    mut record: impl FnMut(Option<&'a str>, Range<usize>) -> Option<()>,
+) -> Option<()> {
+    for matched in PROPS_BINDING.find_iter(active) {
+        let start = matched.end() - 1;
+        let end = expression_end(script, start)?;
+        let Some((annotation, initializer)) = active[end..].split_once('=') else {
+            continue;
+        };
+        let annotation = annotation.trim();
+        if !(annotation.is_empty() || annotation.starts_with(':'))
+            || !initializer.trim_start().starts_with("$props()")
+        {
+            continue;
+        }
+        for field in script[start + 1..end - 1].split(',').map(str::trim) {
+            let (name, value) = field
+                .split_once('=')
+                .map_or((field, None), |(name, value)| {
+                    (name.trim(), Some(value.trim()))
+                });
+            if name == binding {
+                record(value, matched.start()..end)?;
             }
         }
     }
-    declaration
+    Some(())
 }
 
 fn literal_default(value: Option<&str>) -> Option<Option<&str>> {
@@ -780,61 +763,22 @@ fn literal_default(value: Option<&str>) -> Option<Option<&str>> {
     }
 }
 
-fn scripts<'a>(source: &'a str, markup: &str) -> Option<Vec<&'a str>> {
-    let mut scripts = Vec::new();
-    for tag in MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "script") {
-        if attributes(tag.raw)
-            .any(|attr| attr.name == "module" || attr.name == "context" && attr.value == "module")
-        {
-            return None;
-        }
-        let close = SCRIPT_CLOSE.find(&source[tag.end..])?;
-        scripts.push(&source[tag.end..tag.end + close.start()]);
-        if scripts.len() > 1 {
-            return None;
-        }
+fn instance_script<'a>(source: &'a str, markup: &str) -> Result<Option<&'a str>, ()> {
+    let mut scripts =
+        MarkupTagScanner::svelte(markup).filter(|tag| !tag.closing && tag.name == "script");
+    let Some(tag) = scripts.next() else {
+        return Ok(None);
+    };
+    if module_script(&tag) || scripts.next().is_some() {
+        return Err(());
     }
-    Some(scripts)
+    script_body(source, &tag).map(Some).ok_or(())
 }
 
 fn stable_binding(active: &str, binding: &str, declaration: Range<usize>) -> bool {
-    let mut shadows = Vec::new();
-    for capture in SCRIPT_BINDING.captures_iter(active) {
-        let Some(names) = capture.get(1) else {
-            continue;
-        };
-        let binds =
-            if let Some(opening @ (b'[' | b'{')) = active.as_bytes().get(names.start()).copied() {
-                let closing = if opening == b'[' { b']' } else { b'}' };
-                let Some(end) = matching_delimiter(active, names.start(), opening, closing) else {
-                    return false;
-                };
-                pattern_binds(&active[names.start()..=end], binding)
-            } else {
-                contains_identifier(names.as_str(), binding)
-            };
-        if !binds {
-            continue;
-        }
-        if declaration.contains(&capture.get(0).unwrap().start()) {
-            continue;
-        }
-        let mut ancestors = Vec::new();
-        for (offset, byte) in active.bytes().enumerate().take(names.start()) {
-            if byte == b'{' {
-                ancestors.push(offset);
-            } else if byte == b'}' {
-                ancestors.pop();
-            }
-        }
-        let Some(start) = ancestors.last().copied() else {
-            return false;
-        };
-        let Some(end) = expression_end(active, start) else {
-            return false;
-        };
-        shadows.push(start..end);
-    }
+    let Some(shadows) = binding_shadows(active, binding, &declaration) else {
+        return false;
+    };
     identifier_ranges(active, binding).all(|range| {
         if declaration.contains(&range.start)
             || shadows.iter().any(|scope| scope.contains(&range.start))
@@ -846,10 +790,10 @@ fn stable_binding(active: &str, binding: &str, declaration: Range<usize>) -> boo
             return true;
         }
         let after = active[range.end..].trim_start();
-        !(after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
+        !(assigns(after)
             || [
                 "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**=", "<<=", ">>=", ">>>=", "&&=",
-                "||=", "??=", "++", "--", "of ", "in ",
+                "||=", "??=", "++", "--",
             ]
             .iter()
             .any(|operator| after.starts_with(operator))
@@ -859,6 +803,47 @@ fn stable_binding(active: &str, binding: &str, declaration: Range<usize>) -> boo
     })
 }
 
+fn binding_shadows(
+    active: &str,
+    binding: &str,
+    declaration: &Range<usize>,
+) -> Option<Vec<Range<usize>>> {
+    let mut shadows: Vec<Range<usize>> = Vec::new();
+    let mut braces = Vec::new();
+    let mut cursor = 0;
+    for capture in SCRIPT_BINDING.captures_iter(active) {
+        let Some(names) = capture.get(1) else {
+            continue;
+        };
+        let binds =
+            if let Some(opening @ (b'[' | b'{')) = active.as_bytes().get(names.start()).copied() {
+                let end = pattern_end(active, names.start(), opening)?;
+                pattern_binds(&active[names.start()..=end], binding)
+            } else {
+                contains_identifier(names.as_str(), binding)
+            };
+        if !binds || declaration.contains(&capture.get(0).unwrap().start()) {
+            continue;
+        }
+        // Declarations arrive in source order; keep the prefix's enclosing braces.
+        for (offset, &byte) in active.as_bytes()[cursor..names.start()].iter().enumerate() {
+            match byte {
+                b'{' => braces.push(cursor + offset),
+                b'}' => {
+                    braces.pop();
+                }
+                _ => {}
+            }
+        }
+        cursor = names.start();
+        let start = *braces.last()?;
+        if shadows.last().is_none_or(|scope| scope.start != start) {
+            shadows.push(start..expression_end(active, start)?);
+        }
+    }
+    Some(shadows)
+}
+
 fn destructuring_writes(active: &str, binding: &str, offset: usize) -> bool {
     let mut depth = 0usize;
     for (start, &byte) in active.as_bytes()[..offset].iter().enumerate().rev() {
@@ -866,16 +851,11 @@ fn destructuring_writes(active: &str, binding: &str, offset: usize) -> bool {
             b')' | b']' | b'}' => depth += 1,
             b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
             opening @ (b'[' | b'{') => {
-                let closing = if opening == b'[' { b']' } else { b'}' };
-                let Some(end) = matching_delimiter(active, start, opening, closing) else {
+                let Some(end) = pattern_end(active, start, opening) else {
                     return true;
                 };
                 let after = active[end + 1..].trim_start();
-                if (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
-                    || after.starts_with("of ")
-                    || after.starts_with("in "))
-                    && pattern_binds(&active[start..=end], binding)
-                {
+                if assigns(after) && pattern_binds(&active[start..=end], binding) {
                     return true;
                 }
             }
@@ -883,6 +863,12 @@ fn destructuring_writes(active: &str, binding: &str, offset: usize) -> bool {
         }
     }
     false
+}
+
+fn assigns(after: &str) -> bool {
+    after.starts_with("of ")
+        || after.starts_with("in ")
+        || after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
 }
 
 fn pattern_binds(pattern: &str, binding: &str) -> bool {
@@ -902,8 +888,7 @@ fn pattern_binds(pattern: &str, binding: &str) -> bool {
             // Member targets write their object, not the public binding used as a key.
             continue;
         };
-        let closing = if opening == b'[' { b']' } else { b'}' };
-        if matching_delimiter(pattern, 0, opening, closing) != Some(pattern.len() - 1) {
+        if pattern_end(pattern, 0, opening) != Some(pattern.len() - 1) {
             continue;
         }
         let mut fields = &pattern[1..pattern.len() - 1];
@@ -923,6 +908,11 @@ fn pattern_binds(pattern: &str, binding: &str) -> bool {
         }
     }
     false
+}
+
+fn pattern_end(active: &str, start: usize, opening: u8) -> Option<usize> {
+    let closing = if opening == b'[' { b']' } else { b'}' };
+    matching_delimiter(active, start, opening, closing)
 }
 
 fn top_level_separator(source: &str, separator: u8) -> Option<usize> {

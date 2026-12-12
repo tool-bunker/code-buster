@@ -200,6 +200,12 @@ const fake = "import Fake from '../Field.svelte'";
 <script>const Field = other;</script>
 <Field label="Name" forId="name"><input id="name" /></Field>"#;
     assert_eq!(lines(module_shadow, FIELD), vec![3]);
+    for late_script in ["import Field from '../Field.svelte';", "Field = other;"] {
+        let caller = format!(
+            "<script>import Field from '../Field.svelte';</script>\n<script module>{late_script}</script>\n<Field label=\"Name\" forId=\"name\"><input id=\"name\" /></Field>"
+        );
+        assert_eq!(lines(&caller, FIELD), vec![3], "{late_script}");
+    }
 }
 
 #[test]
@@ -372,4 +378,22 @@ fn svelte_project_labels_keep_unproven_component_content_opaque() {
             "{icon}",
         );
     }
+}
+
+#[test]
+fn svelte_project_labels_keep_expression_boundaries_and_forward_native_targets() {
+    let caller = r#"<script>import Field from '../Field.svelte';</script>
+<Field label="Åssociate" forId="one">
+  {#if enabled}<input data-check={count++ / 2 + (/[}>]/.test(value) ? count : 0)}
+    data-template={`π ${`nested ${flag ? '}' : /* } */ /}/.test(value)}`}`} id="one" />{/if}
+</Field>
+<input {id} />
+<input id="{id}" />
+<input id=static />
+<input id="id" />
+<input title="Name" title="Other name" />
+<label for={id}>Dynamic name</label>
+<label for="static">Static name</label>
+<input />"#;
+    assert_eq!(lines(caller, FIELD), vec![9, 10, 13]);
 }

@@ -2,6 +2,10 @@
 
 Contributions should keep rule behavior precise, deterministic, and easy to review.
 
+AI-assisted contributions are welcome. You are responsible for the changes you
+submit: review the diff, explain why the change is needed, and verify it before
+opening a pull request.
+
 ## Development setup
 
 Code Buster requires Rust 1.88 or newer.
@@ -299,8 +303,10 @@ so an unchanged total does not mean the false evidence remains.
 
 Rust complexity excludes recognized quoted syntax, not evaluated span expressions
 or ordinary runtime macro bodies. `match` alternatives remain measured. A function
-containing only one unguarded literal/constant lookup map can be excluded from
-refactoring advice without changing its metrics. Single-arm macro forwarding is
+containing only one unguarded literal/constant lookup map, including a flat
+tuple map with simple key passthrough, can be excluded from refactoring advice
+without changing its metrics. Higher-ranked Rust lifetime binders are type
+syntax, not runtime loops. Single-arm macro forwarding is
 recognized only when one captured token tree goes exclusively to a proven quote
 macro, with no branching setup or runtime reuse. Explicit declared-sibling imports
 and aliases require a matching provider export. Other forwarding, ambiguous modules,
@@ -313,13 +319,30 @@ state, or contract invariants and relevant behavioral coverage; “it is a parse
 is not enough. Record the reason when retaining contextual advice or an intentional
 invariant panic.
 
-Report rendering retains some contextual complexity: inspection keeps scope
-classification and format-specific evidence together, while review plans keep
-first-seen grouping, stable priority ordering, and bounded evidence in one flow.
-The report-sink closure adds lexical nesting without another analysis pass or
-an intermediate report buffer. Preserve flush-before-policy-exit behavior;
-`tests/cli/output.rs` covers both formats, excluded inspections, plan ordering
-parity, write errors, and reports saved on finding/quality-gate failure.
+Inspection keeps explicit source-role decisions ahead of format-specific
+rendering. Review plans preserve first-seen group order before priority sorting
+and bound the printed evidence per group. Preserve flush-before-policy-exit
+behavior; `tests/cli/output.rs` covers both formats, excluded inspections, plan
+ordering parity, write errors, and reports saved on finding/quality-gate failure.
+CLI dispatchers deliberately keep exhaustive command and outcome matches:
+an empty scan, a finding-policy failure, and command misuse have distinct exits.
+
+JavaScript masking and Svelte expression scanning share a byte-span lexer. The
+lexer stacks active interpolation depths instead of recursing. Keep the opaque
+template mask's legacy regex context, and let Svelte identify its own closing
+directives. Preserve UTF-8 byte offsets, CRLF and comment spans without
+allocating a mask when the caller only needs an expression end or comments.
+Shell pipeline parsing carries group depth across logical commands and carries
+a pipe only until its receiving statement. Later evidence still respects
+read-before-overwrite precedence and ignores reads in a subshell. Svelte label
+analysis preserves lexical shadowing, render activation and target ownership;
+an ID match alone does not prove an accessible name.
+
+ASP.NET field writes must target the current instance; an explicit `this`
+target bypasses only target-name shadowing, not origin checks. TypeScript
+progress messages must show the committed count before the list length and
+include the caught error. Unsupported interpolations keep the await advice,
+even when the rest of the message supports the committed-prefix contract.
 
 ### Declaration status and resource ownership
 
@@ -327,6 +350,11 @@ parity, write errors, and reports saved on finding/quality-gate failure.
 declarations, not literal or arithmetic-only assignments. It groups repeated
 occurrences per file. Keep statement boundaries, quoting, escapes and heredocs
 distinct, and preserve UTF-8 byte offsets in the shared quote mask.
+Declaration boundary matching skips escaped bytes and parameter-expansion
+data before accepting a separator. An opening brace must be a standalone
+shell word, not part of an argument. The shared word cursor ignores expansion
+contents for word splitting but still visits them when checking for executable
+command substitutions.
 
 `go-copy-lock-receiver` requires a local nongeneric struct with a direct standard
 `sync.Mutex` or `sync.RWMutex` value field. Import bindings are file-local; receiver
@@ -346,6 +374,9 @@ continuation facts; files without open/with candidates need no ownership index.
 Scope indexing gathers all local `open` bindings before checking visibility,
 including bindings textually below a return. Keep raw indentation and original
 line locations while joining multiline statements.
+Advance the active scope by indentation before assigning a declaration to its
+owner. Record escaped bindings separately from indentation changes and
+propagate `open` shadowing from parents only after all statements are indexed.
 
 Python return evidence remains provisional until the context suite ends: a later
 loop iteration may reach an earlier return after rebinding below it. Binding
@@ -364,6 +395,9 @@ across physical lines. Nested-loop matching and subsequent reads share original
 line evidence; one loop groups its affected bindings. Bash `lastpipe` launch or
 runtime configuration, including unresolved dynamic configuration, prevents a
 claim that the final pipeline command necessarily runs in a subshell.
+Variable reads reuse the declaration word cursor for quotes and escapes. Walk
+command substitutions with their own quote state, then resume at the closing
+delimiter in the caller's original quote state.
 
 `py-loop-closure-capture` reuses the resource rule's logical statements, scope
 index and binding predicates. A fresh local list must escape by a direct return
@@ -390,9 +424,9 @@ inside a deferred closure does not establish an iteration boundary. Keep these
 effects tied to the same resolved writer and enclosing function. Fixed-array
 element count must not depend on value-expression syntax or quoted punctuation.
 Unknown bulk sizes, buffered writers and explicit streaming/durability boundaries
-remain excluded. The focused tests cover these coupled state transitions;
-remaining threshold advice is retained rather than weakening the checks or
-fragmenting their ordered ownership and scope decisions.
+remain excluded. Identify the innermost loop and resolve the local writer before
+inspecting the payload. Group on the first small write per loop and binding;
+earlier bulk writes must not reserve the group.
 
 ### JavaScript and TypeScript parser boundaries
 
@@ -420,6 +454,11 @@ of a visible label do not alone supply text. Keep example strings out of markup,
 and keep unknown render/spread contracts opaque. Numeric const-table recognition
 uses comment-free text with literals preserved, so comments cannot defeat data
 recognition or turn a quoted value into a numeric one.
+
+Distinguish native inputs from SDK-owned controls before evaluating their name
+evidence. Custom rendering and spreads are opaque, not proven names. Defer
+only unresolved explicit targets until the label scan finishes; a later label
+can satisfy a matching ID, but cannot erase advice for another control.
 
 Cross-component Svelte label evidence comes only from selected provider source,
 resolved default imports, native label/text/target props and an unconditional
@@ -479,6 +518,9 @@ Expression-bodied callback awaits belong to that callback, not an outer loop
 that registers it. Preserve neighboring loop work, directly awaited wrappers
 and immediately invoked arrows, and finite loops inside nested block callbacks.
 Keep delimiter, expression-line-boundary, comment and CRLF cases covered.
+Arrow scope transitions consume masked syntax while the await scanner tracks
+source lines. Skipped multiline return annotations must still advance the line
+counter before scanning subsequent loop work.
 
 Keep cooperative yields and deliberate timer waits out of parallelization advice.
 Recognize simple awaited Promise executors only when their single action schedules
@@ -741,6 +783,32 @@ reuse code/stripped byte-length equality only while both are untrimmed and
 `strip_quoted_strings` removes nonempty matches with the same `QUOTED_STRING` regex.
 Keep complete archive matching (including spaced calls), receiver provenance and
 safe filters; retain the string-preserving code view for f-string logging.
+
+## Compatibility policy for 1.x
+
+The following are stable within the 1.x series:
+
+- Documented command and option names, config keys and their meanings, and
+  exit-status semantics. New commands, options, and config keys may be added.
+- Documented machine-report schemas and field semantics, including JSON and
+  NDJSON schema 3, source metrics schema 1, and the run manifest. Consumers
+  should tolerate additive fields and reject unsupported schema versions.
+- Existing rule IDs, their use in configuration and suppressions, and the
+  ledger schema used by `cb baseline`. Preserve the fingerprint of the same
+  finding at the same path, or provide an explicit, reviewed migration.
+  Canonical finding messages currently form part of that identity; change
+  display-only wording in the formatter instead.
+- Documented GitHub Action input and output contracts, and the exported
+  `code_buster::run` Rust entry point. Analyzer internals are not a library API.
+
+Finding counts, evidence locations, and human-readable output can change as
+detection improves. Explain material changes to default actionable results in
+release notes. Local analysis caches are disposable and may be invalidated.
+
+Before the first 1.x release, rehearse upgrading a published 0.x CLI config
+and triage ledger against the candidate. Verify the Action, supported native
+installation paths, and downstream report consumers against the exact release
+artifacts before claiming compatibility.
 
 ## Preparing a release
 

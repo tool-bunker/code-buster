@@ -9,21 +9,29 @@
   "legacyGroup": "core",
   "why": "A source file is not reachable from configured entry points.",
   "suggestion": "Remove the file, add an entry point, or add the missing dependency edge.",
-  "version": 10,
-  "semanticMaturity": "text",
+  "version": 12,
+  "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
     "maintainability"
   ],
   "requirements": [
-    "sourceText"
+    "graph"
   ],
   "packs": [
     "dead"
   ],
   "implementation": "src/graph/dead_analysis.rs",
-  "languages": [],
+  "languages": [
+    "csharp",
+    "dart",
+    "lua",
+    "python"
+  ],
   "frameworks": [],
   "languageVersions": [],
-  "limitations": []
+  "limitations": [
+    "Checks Dart, Python, Lua, and C# when csharp_dead_code is enabled.",
+    "Rust and JavaScript/TypeScript dependency edges do not establish that an unreferenced file is unused. Those languages remain available for dependency graph analysis, not dead-file findings."
+  ]
 }

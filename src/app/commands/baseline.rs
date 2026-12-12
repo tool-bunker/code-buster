@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use crate::cli::RepositoryViewOptions;
-use crate::findings::{Finding, Severity, read_baseline};
+use crate::findings::{Finding, read_baseline};
 use crate::rule_catalog;
 use crate::summary_command;
+use crate::write_target::WriteTarget;
 
 pub enum BaselineOutcome {
     Success,
@@ -15,22 +17,26 @@ pub enum BaselineOutcome {
 }
 
 pub fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, String> {
+    let target = options.targets.first().map(String::as_str);
+    let default_root = (target != Some("stats") && options.common.output.is_none())
+        .then(|| options.common.root.canonicalize());
     let run = summary_command::analyze(&options.common)?;
     if run.prepared.files.is_empty() && !options.common.allow_empty {
         eprintln!("no source files found (use --allow-empty to allow this)");
         return Ok(BaselineOutcome::Empty);
     }
-    let output = options
-        .common
-        .output
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(&run.prepared.root).join(".code-buster-baseline"));
-    let mut findings = nim_generic_findings(&run.prepared.files, &run.prepared.sources);
-    findings.extend(run.findings);
-    let existing = read_baseline(Some(&output))?;
-    let current = finding_keys(&findings);
-    match options.targets.first().map(String::as_str) {
+    let default_output;
+    let output = if let Some(output) = &options.common.output {
+        output.as_path()
+    } else {
+        default_output = PathBuf::from(&run.prepared.root).join(".code-buster-baseline");
+        &default_output
+    };
+    let mut findings = run.findings;
+    match target {
         Some("stats") => {
+            let existing = read_baseline(Some(output))?;
+            let current = finding_keys(&findings);
             let matched = existing.intersection(&current).count();
             println!(
                 "{}",
@@ -46,12 +52,18 @@ pub fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, Strin
             );
         }
         target => {
+            let write_error =
+                |error| format!("failed to write baseline {}: {error}", output.display());
+            let default_root = default_root.transpose().map_err(write_error)?;
+            let destination =
+                WriteTarget::new(output, default_root.as_deref()).map_err(write_error)?;
             if target == Some("prune") {
+                let existing = read_baseline(Some(destination.path()))?;
                 findings.retain(|finding| {
                     existing.contains(&finding.key()) || existing.contains(&finding.fingerprint())
                 });
             }
-            write_baseline(&output, &findings)?;
+            write_baseline(output, destination, &findings)?;
             let action = match target {
                 Some("prune") => "pruned baseline",
                 Some("update") => "updated baseline",
@@ -70,8 +82,12 @@ fn finding_keys(findings: &[Finding]) -> BTreeSet<String> {
         .collect()
 }
 
-fn write_baseline(path: &Path, findings: &[Finding]) -> Result<(), String> {
-    let existing = baseline_metadata(path)?;
+fn write_baseline(
+    path: &Path,
+    destination: WriteTarget<'_>,
+    findings: &[Finding],
+) -> Result<(), String> {
+    let existing = baseline_metadata(destination.path(), path)?;
     let entries = findings
         .iter()
         .map(|finding| {
@@ -111,16 +127,25 @@ fn write_baseline(path: &Path, findings: &[Finding]) -> Result<(), String> {
         "entries": entries,
     }))
     .map_err(|error| format!("failed to encode baseline {}: {error}", path.display()))?;
-    fs::write(path, encoded)
+    destination
+        .publish(|file| file.write_all(encoded.as_bytes()))
         .map_err(|error| format!("failed to write baseline {}: {error}", path.display()))
 }
 
-fn baseline_metadata(path: &Path) -> Result<BTreeMap<String, Map<String, Value>>, String> {
-    if !path.is_file() {
-        return Ok(BTreeMap::new());
-    }
-    let source = fs::read_to_string(path)
-        .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
+fn baseline_metadata(
+    path: &Path,
+    displayed_path: &Path,
+) -> Result<BTreeMap<String, Map<String, Value>>, String> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => {
+            return Err(format!(
+                "failed to read baseline {}: {error}",
+                displayed_path.display()
+            ));
+        }
+    };
     let Ok(decoded) = serde_json::from_str::<Value>(&source) else {
         return Ok(BTreeMap::new());
     };
@@ -143,87 +168,4 @@ fn baseline_metadata(path: &Path) -> Result<BTreeMap<String, Map<String, Value>>
         metadata.insert(fingerprint.to_owned(), entry.clone());
     }
     Ok(metadata)
-}
-
-fn nim_generic_findings(
-    files: &[crate::discovery::SourceFile],
-    sources: &BTreeMap<String, String>,
-) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    for file in files.iter().filter(|file| file.language == "nim") {
-        let Some(source) = sources.get(&file.path) else {
-            continue;
-        };
-        for (index, raw_line) in source.split('\n').enumerate() {
-            let declaration = raw_line.trim();
-            if declaration.starts_with("import ") || declaration.starts_with("from ") {
-                continue;
-            }
-            let Some(open) = declaration.find('[').filter(|open| *open > 0) else {
-                continue;
-            };
-            let Some(relative_close) = declaration[open + 1..].find(']') else {
-                continue;
-            };
-            let close = open + 1 + relative_close;
-            let usage = &declaration[close + 1..];
-            for parameter in declaration[open + 1..close]
-                .split(',')
-                .filter_map(generic_parameter)
-            {
-                if contains_identifier(usage, parameter) {
-                    continue;
-                }
-                findings.push(Finding {
-                    code: "unused-generic-parameter".to_owned(),
-                    severity: Severity::Warn,
-                    path: file.path.clone(),
-                    line: index + 1,
-                    end_line: index + 1,
-                    message: format!(
-                        "generic parameter '{parameter}' is not used by type {}",
-                        declaration[..open].trim()
-                    ),
-                    confidence: "high".to_owned(),
-                    why: "An unused type parameter adds a distinct type dimension without changing stored data or behavior.".to_owned(),
-                    suggestion: "Remove the parameter unless phantom typing is an intentional, documented constraint.".to_owned(),
-                    related_files: Vec::new(),
-                    snippet: declaration.to_owned(),
-                    code_flow: Vec::new(),
-                });
-            }
-        }
-    }
-    findings
-}
-
-fn generic_parameter(value: &str) -> Option<&str> {
-    let name = value.trim().split(':').next()?.trim();
-    (!name.is_empty()
-        && name.bytes().enumerate().all(|(index, byte)| {
-            byte == b'_' || byte.is_ascii_alphanumeric() && (index > 0 || !byte.is_ascii_digit())
-        }))
-    .then_some(name)
-}
-
-fn contains_identifier(source: &str, identifier: &str) -> bool {
-    source.match_indices(identifier).any(|(index, _)| {
-        let before = source[..index].bytes().next_back();
-        let after = source[index + identifier.len()..].bytes().next();
-        !before.is_some_and(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
-            && !after.is_some_and(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{contains_identifier, generic_parameter};
-
-    #[test]
-    fn recognizes_nim_generic_names_and_real_usage() {
-        assert_eq!(generic_parameter("T: typedesc"), Some("T"));
-        assert_eq!(generic_parameter("7bad"), None);
-        assert!(contains_identifier("value: T", "T"));
-        assert!(!contains_identifier("value: Thing", "T"));
-    }
 }

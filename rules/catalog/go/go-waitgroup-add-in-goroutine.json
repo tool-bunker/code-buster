@@ -1,0 +1,34 @@
+{
+  "id": "go-waitgroup-add-in-goroutine",
+  "language": "go",
+  "group": "correctness",
+  "listingTitle": "Call sync.WaitGroup.Add before launching the goroutine",
+  "title": "Call sync.WaitGroup.Add before launching the goroutine",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "core",
+  "why": "Calling wg.Add(1) inside `go func()` races with wg.Wait() in the parent goroutine, allowing Wait() to return before the child goroutine registers itself or panicking if the counter reaches zero concurrently.",
+  "suggestion": "Call wg.Add(1) in the spawning goroutine immediately before the `go` statement and keep `defer wg.Done()` inside the goroutine.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "none",
+  "taxonomy": [
+    "correctness",
+    "reliability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "go"
+  ],
+  "implementation": "src/languages/go/rules.rs",
+  "languages": [
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Inspects inline `go func(...) { ... }` literals; WaitGroup calls inside named helper functions launched via `go worker()` are not resolved."
+  ]
+}

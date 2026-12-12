@@ -1,0 +1,33 @@
+{
+  "id": "go-math-rand-security",
+  "language": "go",
+  "group": "security",
+  "listingTitle": "Use crypto/rand instead of math/rand for security tokens",
+  "title": "Use crypto/rand instead of math/rand for security tokens",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "math/rand (and math/rand/v2 non-cryptographic generators) are not designed for unpredictable secret, token, nonce, or salt generation.",
+  "suggestion": "Use `crypto/rand` (`rand.Read` or `rand.Int`) when generating tokens, nonces, salts, keys, or session identifiers.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "go"
+  ],
+  "implementation": "src/languages/go/rules.rs",
+  "languages": [
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Triggers when a file imports `math/rand` without `crypto/rand` and invokes `rand.*` on a line referencing token, secret, nonce, salt, session, or key identifiers."
+  ]
+}

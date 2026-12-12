@@ -8,7 +8,7 @@
   "defaultSeverity": "info",
   "legacyGroup": "maintainability",
   "why": "A platform branch around a control duplicates selection logic while bypassing the adaptive widget API.",
-  "suggestion": "Use the control’s adaptive constructor or a focused platform component.",
+  "suggestion": "Use the control\u2019s adaptive constructor or a focused platform component.",
   "version": 1,
   "semanticMaturity": "project",
   "securityKind": "none",
@@ -19,8 +19,7 @@
     "sourceText"
   ],
   "packs": [
-    "flutter",
-    "dart-flutter-build"
+    "flutter"
   ],
   "implementation": "src/rules/frameworks/flutter.rs",
   "languages": [

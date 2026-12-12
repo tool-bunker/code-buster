@@ -9,7 +9,7 @@
   "legacyGroup": "regex",
   "why": "This regular expression can be invalid, inefficient, misleading, or unsafe for validation.",
   "suggestion": "Simplify, anchor, precompile, or test the expression against adversarial input.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -22,10 +22,11 @@
     "regex"
   ],
   "implementation": "src/rules/regex.rs",
-  "languages": [],
+  "languages": ["dart", "go", "java", "javascript", "python", "rust", "typescript"],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Dart syntax validation is limited to raw non-interpolated literals."
+    "Checks delimiters in supported single-line constructor literals, not full regex syntax. Dart validation still requires a raw literal.",
+    "Skips unresolved source escapes, dialect-sensitive syntax, and JavaScript Unicode Sets mode. Aliases, shadowing, and computed patterns are not resolved."
   ]
 }
