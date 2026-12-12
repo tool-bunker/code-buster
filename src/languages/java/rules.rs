@@ -19,7 +19,7 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
         return Vec::new();
     }
 
-    let mut findings = line_findings(&sources);
+    let (mut findings, security_findings) = line_findings(&sources);
     findings.extend(ignored_future_results(&sources));
     findings.extend(catch_findings(&sources));
     findings.extend(hardcoded_secrets(&sources));
@@ -28,6 +28,7 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     findings.extend(loop_performance_findings(&sources));
     findings.extend(too_many_parameters(&sources));
     findings.extend(weak_crypto(&sources));
+    findings.extend(security_findings);
     findings
 }
 
@@ -43,12 +44,15 @@ impl JavaLineFinding {
     }
 }
 
-fn line_findings(sources: &BTreeMap<&str, &str>) -> Vec<Finding> {
+fn line_findings(sources: &BTreeMap<&str, &str>) -> (Vec<Finding>, Vec<Finding>) {
     let mut findings = Vec::new();
+    let mut security_findings = Vec::new();
     for (path, source) in sources {
         let jdbc_source = JDBC_CONTEXT.is_match(source);
         let mut in_block_comment = false;
         let allow_console_output = is_java_test_or_command_line_source(path, source);
+        let check_security = !(path.contains("/test/") && allow_console_output);
+        let mut security_lines = Vec::new();
         let mut reported_object_input_stream = false;
         for (index, raw) in source.split('\n').enumerate() {
             let (without_comments, next_block_state) =
@@ -70,9 +74,18 @@ fn line_findings(sources: &BTreeMap<&str, &str>) -> Vec<Finding> {
                     .flatten()
                     .map(|candidate| candidate.emit(path, line_number)),
             );
+            if check_security {
+                security_lines.push(JavaSecurityLine {
+                    command_execution: has_java_command_execution(&without_comments, &masked),
+                    masked,
+                });
+            }
+        }
+        if check_security {
+            security_boundary_findings(path, source, &security_lines, &mut security_findings);
         }
     }
-    findings
+    (findings, security_findings)
 }
 
 fn classify_line_findings(
@@ -1449,6 +1462,408 @@ fn line_at(source: &str, offset: usize) -> usize {
     source[..offset].matches('\n').count() + 1
 }
 
+struct JavaSecurityLine {
+    command_execution: bool,
+    masked: String,
+}
+
+fn security_boundary_findings(
+    path: &str,
+    source: &str,
+    lines: &[JavaSecurityLine],
+    findings: &mut Vec<Finding>,
+) {
+    for (index, line) in lines.iter().enumerate() {
+        let line_number = index + 1;
+        if line.command_execution {
+            findings.push(finding(
+                "java-command-execution",
+                path,
+                line_number,
+                "shell or dynamic command execution invoked",
+                "high",
+                Vec::new(),
+            ));
+        }
+        if JAVA_PERMISSIVE_HOSTNAME_VERIFIER.is_match(&line.masked)
+            || has_empty_check_server_trusted(lines, index)
+        {
+            findings.push(finding(
+                "java-insecure-tls",
+                path,
+                line_number,
+                "TLS peer or hostname verification is bypassed",
+                "high",
+                Vec::new(),
+            ));
+        }
+    }
+    if source.contains("Factory") {
+        push_xml_factory_findings(path, source, findings);
+    }
+}
+
+fn has_java_command_execution(uncommented: &str, masked: &str) -> bool {
+    (JAVA_RUNTIME_EXEC.is_match(masked) && !JAVA_RUNTIME_EXEC_STATIC.is_match(uncommented))
+        || JAVA_PROCESS_BUILDER_SHELL.is_match(uncommented)
+}
+
+fn has_empty_check_server_trusted(lines: &[JavaSecurityLine], index: usize) -> bool {
+    let line = &lines[index].masked;
+    if !line.contains("checkServerTrusted") {
+        return false;
+    }
+    let window_lines = &lines[index..(index + 4).min(lines.len())];
+    let capacity = window_lines
+        .iter()
+        .map(|line| line.masked.len())
+        .sum::<usize>()
+        + window_lines.len()
+        - 1;
+    let mut window = String::with_capacity(capacity);
+    window.push_str(line);
+    for next in &window_lines[1..] {
+        window.push(' ');
+        window.push_str(&next.masked);
+    }
+    JAVA_EMPTY_CHECK_SERVER_TRUSTED.is_match(&window)
+}
+
+fn push_xml_factory_findings(path: &str, source: &str, findings: &mut Vec<Finding>) {
+    let code = mask_comments_and_strings(source);
+    let (mut line, mut previous, mut reported_line) = (1, 0, 0);
+    for creation in JAVA_XML_FACTORY_CREATION.captures_iter(&code) {
+        let call = creation.get(0).unwrap();
+        let factory = creation.get(1).unwrap();
+        line += code[previous..factory.start()].matches('\n').count();
+        previous = factory.start();
+        if line != reported_line
+            && xml_factory_is_hardened(source, &code, call, factory.as_str()) != Some(true)
+        {
+            findings.push(finding(
+                "java-xxe",
+                path,
+                line,
+                "XML parser factory created without disabling external entities or DOCTYPE",
+                "medium",
+                Vec::new(),
+            ));
+            reported_line = line;
+        }
+    }
+}
+
+fn xml_factory_is_hardened(
+    source: &str,
+    code: &str,
+    creation: regex::Match<'_>,
+    factory: &str,
+) -> Option<bool> {
+    let declaration = code[..creation.start()]
+        .rsplit([';', '{', '}'])
+        .next()?
+        .trim();
+    let binding = xml_local_declaration(declaration)?;
+    let after_call = matching_delimiter(code, creation.end() - 1, '(', ')')? + 1;
+    let after_init = code[after_call..].trim_start().strip_prefix(';')?;
+    let start = code.len() - after_init.len();
+    Some(xml_settings_before_use(
+        &source[start..],
+        after_init,
+        binding,
+        factory,
+    ))
+}
+
+fn xml_local_declaration(prefix: &str) -> Option<&str> {
+    let local = JAVA_VARIABLE_DECLARATION.captures(prefix)?;
+    let declaration = local.get(0)?;
+    if declaration.end() != prefix.len()
+        || !matches!(prefix[..declaration.start()].trim(), "" | "final")
+    {
+        return None;
+    }
+    Some(local.get(2)?.as_str())
+}
+
+struct XmlFactoryPolicy {
+    setter: &'static str,
+    keys: &'static [&'static str],
+    safe_value: &'static str,
+    creators: &'static [&'static str],
+}
+
+impl XmlFactoryPolicy {
+    // None means the call may be followed by more configuration; a result
+    // ends the scan at a creation site or an unsupported use.
+    fn apply_call(
+        &self,
+        call: XmlFactoryCall<'_>,
+        source: &str,
+        code: &str,
+        enabled: &mut [bool],
+    ) -> Option<bool> {
+        let XmlFactoryCall {
+            prefix,
+            name,
+            arguments,
+        } = call;
+        match (prefix, name) {
+            ("", name) if name == self.setter => update_xml_settings(
+                &source[arguments.clone()],
+                &code[arguments],
+                self.keys,
+                self.safe_value,
+                enabled,
+            ),
+            ("", "setNamespaceAware") => {}
+            ("", name) if name.starts_with("set") => enabled.fill(false),
+            (prefix, "isNamespaceAware" | "getFeature" | "getProperty" | "getAttribute")
+                if xml_direct_call_prefix(prefix) => {}
+            (prefix, name) => {
+                return Some(
+                    self.creators.contains(&name)
+                        && xml_direct_call_prefix(prefix)
+                        && enabled.iter().all(|value| *value),
+                );
+            }
+        }
+        None
+    }
+}
+
+fn xml_factory_policy(factory: &str) -> Option<XmlFactoryPolicy> {
+    let (setter, keys, safe_value, creators): (_, &[&str], _, &[&str]) = match factory {
+        "DocumentBuilderFactory" => (
+            "setFeature",
+            &["disallow-doctype-decl"],
+            "true",
+            &["newDocumentBuilder"],
+        ),
+        "SAXParserFactory" => (
+            "setFeature",
+            &["disallow-doctype-decl"],
+            "true",
+            &["newSAXParser"],
+        ),
+        "XMLInputFactory" => (
+            "setProperty",
+            &["SUPPORT_DTD", "IS_SUPPORTING_EXTERNAL_ENTITIES"],
+            "false",
+            &["createXMLEventReader", "createXMLStreamReader"],
+        ),
+        "TransformerFactory" => (
+            "setAttribute",
+            &["ACCESS_EXTERNAL_DTD", "ACCESS_EXTERNAL_STYLESHEET"],
+            "\"\"",
+            &["newTransformer", "newTemplates"],
+        ),
+        "SchemaFactory" => (
+            "setProperty",
+            &["ACCESS_EXTERNAL_DTD", "ACCESS_EXTERNAL_SCHEMA"],
+            "\"\"",
+            &["newSchema"],
+        ),
+        _ => return None,
+    };
+    Some(XmlFactoryPolicy {
+        setter,
+        keys,
+        safe_value,
+        creators,
+    })
+}
+
+fn xml_settings_before_use(source: &str, code: &str, binding: &str, factory: &str) -> bool {
+    let Some(policy) = xml_factory_policy(factory) else {
+        return false;
+    };
+    let mut enabled = [false; 2];
+    let enabled = &mut enabled[..policy.keys.len()];
+    let window_end = code
+        .match_indices('\n')
+        .nth(15)
+        .map_or(code.len(), |(end, _)| end);
+    let mut start = 0;
+    for (end, boundary) in xml_statement_boundaries(&code[..window_end]) {
+        if boundary == "{" {
+            // A nested scope may conditionally use or reconfigure the local.
+            return false;
+        }
+        let statement_start = start;
+        start = end + 1;
+        let statement = &code[statement_start..end];
+        match (boundary, xml_factory_use(statement, binding)) {
+            ("}", Some(XmlFactoryUse::Unmentioned)) | (";", Some(XmlFactoryUse::Returned)) => {
+                return enabled.iter().all(|value| *value);
+            }
+            (_, Some(XmlFactoryUse::Unmentioned)) => {}
+            (";", Some(XmlFactoryUse::Call(call))) => {
+                if let Some(result) =
+                    policy.apply_call(call, &source[statement_start..end], statement, enabled)
+                {
+                    return result;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+enum XmlFactoryUse<'a> {
+    Unmentioned,
+    Returned,
+    Call(XmlFactoryCall<'a>),
+}
+
+struct XmlFactoryCall<'a> {
+    prefix: &'a str,
+    name: &'a str,
+    arguments: std::ops::Range<usize>,
+}
+
+fn xml_factory_use<'a>(statement: &'a str, binding: &str) -> Option<XmlFactoryUse<'a>> {
+    let mut receivers = xml_local_references(statement, binding);
+    let Some(receiver) = receivers.next() else {
+        return Some(XmlFactoryUse::Unmentioned);
+    };
+    if receivers.next().is_some() {
+        return None;
+    }
+    let prefix = statement[..receiver].trim();
+    let tail_start = receiver + binding.len();
+    let tail = &statement[tail_start..];
+    if tail.trim().is_empty() {
+        return (prefix == "return").then_some(XmlFactoryUse::Returned);
+    }
+    let call = JAVA_XML_FACTORY_CALL.captures(tail)?;
+    let arguments_start = call.get(0)?.end();
+    let arguments_end = matching_delimiter(tail, arguments_start - 1, '(', ')')?;
+    tail[arguments_end + 1..]
+        .trim()
+        .is_empty()
+        .then_some(XmlFactoryUse::Call(XmlFactoryCall {
+            prefix,
+            name: call.get(1)?.as_str(),
+            arguments: tail_start + arguments_start..tail_start + arguments_end,
+        }))
+}
+
+fn xml_direct_call_prefix(prefix: &str) -> bool {
+    matches!(prefix, "" | "return")
+        || prefix.strip_suffix('=').is_some_and(|target| {
+            is_java_identifier(target.trim()) || xml_local_declaration(prefix).is_some()
+        })
+}
+
+fn xml_statement_boundaries(code: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut parens = 0usize;
+    code.match_indices(['(', ')', ';', '{', '}'])
+        .filter(move |(_, token)| match *token {
+            "(" => {
+                parens += 1;
+                false
+            }
+            ")" => {
+                parens = parens.saturating_sub(1);
+                false
+            }
+            ";" => parens == 0,
+            _ => true,
+        })
+}
+
+fn xml_local_references<'a>(
+    statement: &'a str,
+    binding: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    statement
+        .match_indices(binding)
+        .filter_map(move |(offset, name)| {
+            let before = &statement[..offset];
+            let after = &statement[offset + name.len()..];
+            (!before.ends_with(identifier)
+                && !before.trim_end().ends_with('.')
+                && !after.starts_with(identifier))
+            .then_some(offset)
+        })
+}
+
+fn update_xml_settings(
+    source: &str,
+    code: &str,
+    keys: &[&str],
+    safe_value: &str,
+    enabled: &mut [bool],
+) {
+    let Some(comma) = code.find(',') else {
+        enabled.fill(false);
+        return;
+    };
+    let args = java_source_without_comments(source);
+    let Some(key) = xml_restriction_key(args[..comma].trim()) else {
+        enabled.fill(false);
+        return;
+    };
+    if let Some(index) = keys.iter().position(|known| *known == key) {
+        let value = match args[comma + 1..].trim() {
+            "Boolean.FALSE" | "java.lang.Boolean.FALSE" => "false",
+            "Boolean.TRUE" | "java.lang.Boolean.TRUE" => "true",
+            value => value,
+        };
+        enabled[index] = value == safe_value;
+    }
+}
+
+fn xml_restriction_key(key: &str) -> Option<&str> {
+    match key {
+        r#""http://apache.org/xml/features/disallow-doctype-decl""# => {
+            Some("disallow-doctype-decl")
+        }
+        r#""javax.xml.stream.supportDTD""# => Some("SUPPORT_DTD"),
+        r#""javax.xml.stream.isSupportingExternalEntities""# => {
+            Some("IS_SUPPORTING_EXTERNAL_ENTITIES")
+        }
+        r#""http://javax.xml.XMLConstants/property/accessExternalDTD""# => {
+            Some("ACCESS_EXTERNAL_DTD")
+        }
+        r#""http://javax.xml.XMLConstants/property/accessExternalSchema""# => {
+            Some("ACCESS_EXTERNAL_SCHEMA")
+        }
+        r#""http://javax.xml.XMLConstants/property/accessExternalStylesheet""# => {
+            Some("ACCESS_EXTERNAL_STYLESHEET")
+        }
+        _ => {
+            if key
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .is_some_and(|value| !value.contains(['\\', '"']))
+            {
+                // A known literal for another property leaves settings intact.
+                return Some(key);
+            }
+            let (owner, name) = key.rsplit_once('.')?;
+            let name = name.trim();
+            match (owner.trim(), name) {
+                (
+                    "XMLInputFactory" | "javax.xml.stream.XMLInputFactory",
+                    "SUPPORT_DTD" | "IS_SUPPORTING_EXTERNAL_ENTITIES",
+                )
+                | (
+                    "XMLConstants" | "javax.xml.XMLConstants",
+                    "ACCESS_EXTERNAL_DTD"
+                    | "ACCESS_EXTERNAL_SCHEMA"
+                    | "ACCESS_EXTERNAL_STYLESHEET"
+                    | "FEATURE_SECURE_PROCESSING",
+                ) => Some(name),
+                _ => None,
+            }
+        }
+    }
+}
+
 fn finding(
     code: &str,
     path: &str,
@@ -1641,6 +2056,38 @@ static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
 static JDBC_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^\s*import\s+java\.sql(?:\.|\s*;)|\b(?:Connection|PreparedStatement|CallableStatement|ResultSet|RowSet|DatabaseMetaData)\b|\b(?:executeQuery|executeUpdate|prepareStatement)\s*\(").unwrap()
 });
+static JAVA_RUNTIME_EXEC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bRuntime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(").unwrap()
+});
+static JAVA_RUNTIME_EXEC_STATIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"\bRuntime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(\s*(?:new\s+String\s*\[\s*\]\s*\{\s*"(?:\\.|[^"\\])*"(?:\s*,\s*"(?:\\.|[^"\\])*")*\s*\}|"(?:\\.|[^"\\])*")\s*\)"#,
+    )
+    .unwrap()
+});
+static JAVA_PROCESS_BUILDER_SHELL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\bnew\s+ProcessBuilder\s*\(\s*"(?:(?:/bin/|/usr/bin/)?(?:ba|z|da|k)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)"\s*,"#,
+    )
+    .unwrap()
+});
+static JAVA_PERMISSIVE_HOSTNAME_VERIFIER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:HostnameVerifier\s+[A-Za-z_$][\w$]*\s*=\s*|setHostnameVerifier\s*\(\s*)(?:\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*\)|\(\s*_\s*,\s*_\s*\))\s*->\s*true\b",
+    )
+    .unwrap()
+});
+static JAVA_EMPTY_CHECK_SERVER_TRUSTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bvoid\s+checkServerTrusted\s*\([^)]*\)(?:\s*throws\s+[^{]+)?\s*\{\s*\}").unwrap()
+});
+static JAVA_XML_FACTORY_CREATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:javax\s*\.\s*xml\s*\.\s*(?:parsers|stream|transform|validation)\s*\.\s*)?(DocumentBuilderFactory|SAXParserFactory|XMLInputFactory|TransformerFactory|SchemaFactory)\s*\.\s*new(?:Default)?(?:Instance|NSInstance|Factory)\s*\(",
+    )
+    .unwrap()
+});
+static JAVA_XML_FACTORY_CALL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\.\s*([A-Za-z_$][\w$]*)\s*\(").unwrap());
 
 #[cfg(test)]
 mod tests {
@@ -2404,5 +2851,240 @@ class Safe {
                 .collect::<Vec<_>>(),
             vec![2]
         );
+    }
+
+    #[test]
+    fn reports_java_command_execution_insecure_tls_and_xxe_without_hardened_false_positives() {
+        let sources = BTreeMap::from([(
+            "src/main/java/app/SecurityBoundary.java".to_owned(),
+            r#"import javax.net.ssl.*;
+import javax.xml.parsers.*;
+
+class SecurityBoundary {
+  void exec(String userCmd) throws Exception {
+    Runtime.getRuntime().exec("git status");
+    Runtime.getRuntime().exec(userCmd);
+    new ProcessBuilder("sh", "-c", userCmd).start();
+  }
+
+  void tls(HttpsURLConnection conn) {
+    conn.setHostnameVerifier((host, session) -> true);
+    X509TrustManager manager = new X509TrustManager() {
+      public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth) {}
+      public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth) {}
+      public java.security.cert.X509Certificate[] getAcceptedIssuers() { return null; }
+    };
+  }
+
+  void unhardenedXml() throws Exception {
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
+    factory.newDocumentBuilder();
+  }
+
+  void hardenedXml() throws Exception {
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.newDocumentBuilder();
+  }
+}"#
+            .to_owned(),
+        )]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let selected = analyze(&context)
+            .into_iter()
+            .filter(|finding| {
+                matches!(
+                    finding.code.as_str(),
+                    "java-command-execution" | "java-insecure-tls" | "java-xxe"
+                )
+            })
+            .map(|finding| (finding.code, finding.line))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            selected,
+            vec![
+                ("java-command-execution".to_owned(), 7),
+                ("java-command-execution".to_owned(), 8),
+                ("java-insecure-tls".to_owned(), 12),
+                ("java-insecure-tls".to_owned(), 14),
+                ("java-xxe".to_owned(), 21),
+            ]
+        );
+    }
+
+    fn java_xxe_lines(source: &str) -> Vec<usize> {
+        let path = "src/main/java/app/XmlBoundary.java";
+        let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        analyze(&context)
+            .into_iter()
+            .filter(|finding| finding.code == "java-xxe")
+            .map(|finding| {
+                assert_eq!(finding.path, path);
+                assert_eq!(finding.confidence, "medium");
+                assert!(finding.related_files.is_empty());
+                finding.line
+            })
+            .collect()
+    }
+
+    #[test]
+    fn java_xxe_requires_settings_on_the_same_local_before_use_or_rebinding() {
+        let source = r#"import javax.xml.parsers.DocumentBuilderFactory;
+class XmlBoundary {
+  DocumentBuilderFactory fieldFactory = DocumentBuilderFactory.newInstance();
+  void neighboringFactory(DocumentBuilderFactory other) throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    other.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.newDocumentBuilder();
+  }
+  void afterUse() throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    factory.newDocumentBuilder(); factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+  }
+  void afterRebinding(DocumentBuilderFactory replacement) throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    factory = replacement;
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.newDocumentBuilder();
+  }
+  void anotherMethod() {
+    var factory = DocumentBuilderFactory.newInstance();
+  }
+  void configure(DocumentBuilderFactory factory) throws Exception {
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+  }
+  void escapesBeforeConfiguration() throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    configure(factory);
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+  }
+  void conditional(boolean enabled) throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    if (enabled) factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.newDocumentBuilder();
+  }
+  void conditionalOverride() throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    if (factory.isNamespaceAware()) factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
+    factory.newDocumentBuilder();
+  }
+  DocumentBuilderFactory conditionalReturn(boolean ready) throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    if (ready) return factory;
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
+    factory.newDocumentBuilder();
+    return factory;
+  }
+  void configurationRead() throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.isNamespaceAware();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
+    factory.newDocumentBuilder();
+  }
+  void safeLocals() throws Exception {
+    var other = DocumentBuilderFactory.newInstance(); other.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    final var factory =
+        javax.xml.parsers.DocumentBuilderFactory
+            .newDefaultInstance();
+    factory.setFeature(
+        "http://apache.org/xml/features/disallow-doctype-decl", /* blocking */ true);
+    factory.setNamespaceAware(true);
+    boolean namespaced = factory.isNamespaceAware();
+    other.newDocumentBuilder();
+    var builder = factory.newDocumentBuilder();
+  }
+}"#;
+        assert_eq!(
+            java_xxe_lines(source),
+            [3, 5, 10, 14, 20, 26, 31, 36, 42, 50]
+        );
+    }
+
+    #[test]
+    fn java_xxe_ignores_comments_strings_and_text_blocks() {
+        let source = r#"import javax.xml.parsers.DocumentBuilderFactory;
+class XmlBoundary {
+  void parse() throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    // factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    /* factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); */
+    String message = "factory.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true);";
+    String example = """
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        var pretend = DocumentBuilderFactory.newInstance();
+        """;
+    factory.newDocumentBuilder();
+  }
+  void safe() throws Exception {
+    // var pretend = DocumentBuilderFactory.newInstance();
+    var factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature(/* block DOCTYPE */ "http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.newDocumentBuilder();
+  }
+}"#;
+        assert_eq!(java_xxe_lines(source), [4]);
+    }
+
+    #[test]
+    fn java_xxe_requires_factory_specific_settings_and_safe_values() {
+        let source = r#"import javax.xml.XMLConstants;
+import javax.xml.parsers.*;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.validation.SchemaFactory;
+class XmlBoundary {
+  void overriddenDom(boolean enabled) throws Exception {
+    var factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", enabled);
+    factory.newDocumentBuilder();
+  }
+  void sax() throws Exception {
+    var factory = SAXParserFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", Boolean.TRUE);
+    factory.newSAXParser();
+  }
+  XMLInputFactory partialStax() {
+    var factory = XMLInputFactory.newFactory();
+    factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+    return factory;
+  }
+  XMLInputFactory stax() {
+    var factory = XMLInputFactory.newDefaultFactory();
+    factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+    factory.setProperty("javax.xml.stream.isSupportingExternalEntities", Boolean.FALSE);
+    return factory;
+  }
+  void wrongTransformerValue() throws Exception {
+    var factory = TransformerFactory.newInstance();
+    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "file");
+    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+    factory.newTransformer();
+  }
+  void transformer() throws Exception {
+    var factory = TransformerFactory.newInstance();
+    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+    factory.newTransformer();
+  }
+  void unrelatedSchemaSetting() throws Exception {
+    var factory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+    factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+    factory.newSchema();
+  }
+  void schema() throws Exception {
+    var factory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+    factory.setProperty(javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD, "");
+    factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+    factory.newSchema();
+  }
+}"#;
+        assert_eq!(java_xxe_lines(source), [8, 19, 30, 42]);
     }
 }

@@ -119,6 +119,62 @@ class Jobs {
 }
 
 #[test]
+fn shared_self_calls_keep_independent_ordered_proxy_evidence() {
+    let source = r#"package example;
+import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.transaction.annotation.Transactional;
+@Service class Jobs {
+    @Transactional
+    @Async public void work(String input) {}
+    @Transactional public void transactionalCaller() {
+        this.work("already in a transaction");
+    }
+    public void plainCaller() {
+        work("first"); this.work("second");
+        Runnable task = () -> work("deferred");
+    }
+}
+"#;
+    let path = "src/main/java/example/Jobs.java";
+    let actual = findings(&[(path, source)], &[("pom.xml", POM)]);
+    let transactional_line = line_containing(source, "@Transactional");
+    let async_line = line_containing(source, "@Async public");
+    let joined_call = line_containing(source, "already in a transaction");
+    let plain_calls = line_containing(source, "work(\"first\")");
+    assert_eq!(
+        actual
+            .iter()
+            .map(|finding| (
+                finding.code.as_str(),
+                finding.line,
+                finding
+                    .code_flow
+                    .iter()
+                    .map(|step| (step.path.as_str(), step.line))
+                    .collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "spring-transactional-self-invocation",
+                transactional_line,
+                vec![(path, plain_calls), (path, plain_calls)],
+            ),
+            (
+                "spring-async-self-invocation",
+                async_line,
+                vec![
+                    (path, joined_call),
+                    (path, plain_calls),
+                    (path, plain_calls)
+                ],
+            ),
+        ]
+    );
+}
+
+#[test]
 fn accepts_supported_future_returns_and_reactive_scheduled_methods() {
     let source = r#"package example;
 import org.springframework.stereotype.Service;
@@ -575,4 +631,69 @@ class Partitions {{
             "{propagation}"
         );
     }
+}
+
+#[test]
+fn static_aspectj_mode_requires_unambiguous_import_and_no_local_shadow() {
+    let config = r#"package example;
+import org.springframework.scheduling.annotation.EnableAsync;
+import static org.springframework.context.annotation.AdviceMode.ASPECTJ;
+@EnableAsync(mode = ASPECTJ)
+class Config { /* body */ }
+"#;
+    for (config, expected) in [
+        (config.to_owned(), 1),
+        (
+            config.replace(
+                "@EnableAsync",
+                "import static example.OtherMode.*;\n@EnableAsync",
+            ),
+            2,
+        ),
+        (
+            config.replace("/* body */", "static final Object ASPECTJ = null;"),
+            2,
+        ),
+    ] {
+        let actual = findings(
+            &[
+                ("src/main/java/example/Jobs.java", SELF_CALLS),
+                ("src/main/java/example/Config.java", &config),
+            ],
+            &[("pom.xml", POM)],
+        );
+        assert_eq!(actual.len(), expected, "{config}\n{actual:#?}");
+        assert!(
+            actual
+                .iter()
+                .any(|finding| finding.code == "spring-transactional-self-invocation")
+        );
+        assert_eq!(
+            actual
+                .iter()
+                .any(|finding| finding.code == "spring-async-self-invocation"),
+            expected == 2,
+        );
+    }
+}
+
+#[test]
+fn method_signatures_keep_generic_and_array_return_types_with_annotations() {
+    let source = r#"package example;
+import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Async;
+@interface Marker { int value(); }
+@Service class Jobs {
+    @Async public <T> @Marker(1) T generic(T value) { return value; }
+    @Async public @Marker(2) String array()[] { return null; }
+}
+"#;
+    let actual = findings(
+        &[("src/main/java/example/Jobs.java", source)],
+        &[("pom.xml", POM)],
+    );
+    assert_eq!(actual.len(), 1, "{actual:#?}");
+    assert_eq!(actual[0].code, "spring-async-return-type");
+    assert_eq!(actual[0].line, line_containing(source, "String array"));
+    assert!(actual[0].message.ends_with("String[]"));
 }

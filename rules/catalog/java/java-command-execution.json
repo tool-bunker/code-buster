@@ -1,0 +1,33 @@
+{
+  "id": "java-command-execution",
+  "language": "java",
+  "group": "security",
+  "listingTitle": "Avoid dynamic Runtime.exec and shell ProcessBuilder commands",
+  "title": "Avoid dynamic Runtime.exec and shell ProcessBuilder commands",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "Passing concatenated or runtime strings to `Runtime.getRuntime().exec(...)` or launching a shell (`sh -c`, `cmd.exe /c`) via `ProcessBuilder` risks argument splitting and OS command injection.",
+  "suggestion": "Use `ProcessBuilder` with a fixed executable name and discrete argument tokens without invoking a shell interpreter.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "hotspot",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "java"
+  ],
+  "implementation": "src/languages/java/rules.rs",
+  "languages": [
+    "java"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Flags non-literal `Runtime.getRuntime().exec(...)` calls and `new ProcessBuilder(...)` invocations targeting `sh`, `bash`, `cmd`, or `powershell`."
+  ]
+}

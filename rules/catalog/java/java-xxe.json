@@ -1,0 +1,33 @@
+{
+  "id": "java-xxe",
+  "language": "java",
+  "group": "security",
+  "listingTitle": "Harden Java XML parser factories against XXE",
+  "title": "Harden Java XML parser factories against XXE",
+  "mvvm": false,
+  "defaultSeverity": "warn",
+  "legacyGroup": "security",
+  "why": "Default `DocumentBuilderFactory`, `SAXParserFactory`, `XMLInputFactory`, `TransformerFactory`, and `SchemaFactory` instances can resolve external DTDs or entities, enabling SSRF, local file disclosure, and entity-expansion DoS.",
+  "suggestion": "Before using the factory, call `setFeature` with `http://apache.org/xml/features/disallow-doctype-decl` set to `true` on `DocumentBuilderFactory` or `SAXParserFactory`. On StAX, call `setProperty` with both `XMLInputFactory.SUPPORT_DTD` and `XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES` set to `false`. On `TransformerFactory`, set `XMLConstants.ACCESS_EXTERNAL_DTD` and `XMLConstants.ACCESS_EXTERNAL_STYLESHEET` to empty strings with `setAttribute`. On `SchemaFactory`, set `XMLConstants.ACCESS_EXTERNAL_DTD` and `XMLConstants.ACCESS_EXTERNAL_SCHEMA` to empty strings with `setProperty`.",
+  "version": 2,
+  "semanticMaturity": "text",
+  "securityKind": "vulnerability",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "java"
+  ],
+  "implementation": "src/languages/java/rules.rs",
+  "languages": [
+    "java"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Recognizes direct local initialization and known hardening settings in the same straight-line scope within 16 lines after creation. Aliases, helper methods, and nested control flow do not establish protection."
+  ]
+}

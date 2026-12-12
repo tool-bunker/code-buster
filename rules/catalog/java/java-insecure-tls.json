@@ -1,0 +1,33 @@
+{
+  "id": "java-insecure-tls",
+  "language": "java",
+  "group": "security",
+  "listingTitle": "Keep X509TrustManager and HostnameVerifier checks enabled",
+  "title": "Keep X509TrustManager and HostnameVerifier checks enabled",
+  "mvvm": false,
+  "defaultSeverity": "error",
+  "legacyGroup": "security",
+  "why": "An empty `checkServerTrusted` implementation or a `HostnameVerifier` lambda returning `true` accepts arbitrary TLS certificates and enables active man-in-the-middle attacks.",
+  "suggestion": "Use the platform or custom `KeyStore`-backed `TrustManagerFactory` and the default RFC-compliant `HostnameVerifier`.",
+  "version": 1,
+  "semanticMaturity": "text",
+  "securityKind": "vulnerability",
+  "taxonomy": [
+    "security"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "java"
+  ],
+  "implementation": "src/languages/java/rules.rs",
+  "languages": [
+    "java"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Matches empty `checkServerTrusted(...) {}` overrides and `(host, session) -> true` hostname verifiers outside `/test/` paths."
+  ]
+}

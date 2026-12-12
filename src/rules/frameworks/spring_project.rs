@@ -48,16 +48,14 @@ impl SpringProjects {
 
     pub(crate) fn module_for(&self, path: &str) -> Option<&str> {
         let path = normalize_path(path)?;
-        self.modules
-            .iter()
-            .find_map(|(directory, spring)| {
-                let owns = directory.is_empty()
-                    || path
-                        .strip_prefix(directory)
-                        .is_some_and(|suffix| suffix.starts_with('/'));
-                owns.then_some(spring.then_some(directory.as_str()))
-            })
-            .flatten()
+        // A malformed or non-Spring nearest manifest still owns its sources.
+        let (directory, spring) = self.modules.iter().find(|(directory, _)| {
+            directory.is_empty()
+                || path
+                    .strip_prefix(directory.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })?;
+        spring.then_some(directory.as_str())
     }
 }
 
@@ -109,34 +107,29 @@ struct MavenParent<'a> {
     relative: &'a str,
 }
 
+impl<'a> MavenParent<'a> {
+    fn parse(xml: &Xml<'a>) -> Option<Self> {
+        let node = xml.child(0, "parent")?;
+        Some(Self {
+            group: xml.text(node, "groupId")?,
+            artifact: xml.text(node, "artifactId")?,
+            version: xml.text(node, "version")?,
+            relative: xml.text(node, "relativePath").unwrap_or("../pom.xml"),
+        })
+    }
+}
+
 impl<'a> MavenManifest<'a> {
     fn parse(source: &'a str) -> Option<Self> {
         let xml = Xml::parse(source)?;
         if xml.nodes.first()?.name != "project" {
             return None;
         }
-        let parent = xml.child(0, "parent").and_then(|node| {
-            Some(MavenParent {
-                group: xml.text(node, "groupId")?,
-                artifact: xml.text(node, "artifactId")?,
-                version: xml.text(node, "version")?,
-                relative: xml.text(node, "relativePath").unwrap_or("../pom.xml"),
-            })
-        });
-        let parent_spring = parent
+        let parent = MavenParent::parse(&xml);
+        let spring = parent
             .as_ref()
-            .is_some_and(|parent| spring_coordinate(parent.group, parent.artifact));
-        let dependency_spring = xml.child(0, "dependencies").is_some_and(|dependencies| {
-            xml.nodes.iter().enumerate().any(|(index, node)| {
-                node.parent == Some(dependencies)
-                    && node.name == "dependency"
-                    && xml.text(index, "scope") != Some("test")
-                    && xml
-                        .text(index, "groupId")
-                        .zip(xml.text(index, "artifactId"))
-                        .is_some_and(|(group, artifact)| spring_coordinate(group, artifact))
-            })
-        });
+            .is_some_and(|parent| spring_coordinate(parent.group, parent.artifact))
+            || maven_spring_dependency(&xml);
         Some(Self {
             group: xml
                 .text(0, "groupId")
@@ -148,9 +141,23 @@ impl<'a> MavenManifest<'a> {
                 .or_else(|| parent.as_ref().map(|parent| parent.version))
                 .unwrap_or(""),
             parent,
-            spring: parent_spring || dependency_spring,
+            spring,
         })
     }
+}
+
+fn maven_spring_dependency(xml: &Xml<'_>) -> bool {
+    let Some(dependencies) = xml.child(0, "dependencies") else {
+        return false;
+    };
+    xml.children(dependencies).any(|index| {
+        xml.nodes[index].name == "dependency"
+            && xml.text(index, "scope") != Some("test")
+            && xml
+                .text(index, "groupId")
+                .zip(xml.text(index, "artifactId"))
+                .is_some_and(|(group, artifact)| spring_coordinate(group, artifact))
+    })
 }
 
 fn inherits_spring<'a>(
@@ -213,9 +220,20 @@ fn spring_coordinate(group: &str, artifact: &str) -> bool {
 // descriptions, dependencyManagement, or profile-only declarations as dependencies.
 struct XmlNode<'a> {
     name: &'a str,
-    parent: Option<usize>,
+    next: usize,
     start: usize,
     end: usize,
+}
+
+impl XmlNode<'_> {
+    fn close(&mut self, name: &str, end: usize, next: usize) -> Option<()> {
+        if self.name != name {
+            return None;
+        }
+        self.end = end;
+        self.next = next;
+        Some(())
+    }
 }
 
 struct Xml<'a> {
@@ -238,25 +256,37 @@ enum XmlToken<'a> {
     },
 }
 
+impl XmlToken<'_> {
+    fn allowed_at_document_level(&self, before_root: bool) -> bool {
+        match self {
+            Self::Start { .. } => before_root,
+            Self::Text(text) => text.trim().is_empty(),
+            Self::Ignored => true,
+            Self::End { .. } => false,
+        }
+    }
+}
+
 impl<'a> Xml<'a> {
     fn parse(source: &'a str) -> Option<Self> {
         let mut nodes: Vec<XmlNode<'a>> = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
         let mut offset = 0;
         while offset < source.len() {
-            match xml_token(source, &mut offset)? {
+            let token = xml_token(source, &mut offset)?;
+            if stack.is_empty() && !token.allowed_at_document_level(nodes.is_empty()) {
+                return None;
+            }
+            match token {
                 XmlToken::Start {
                     name,
                     content_start,
                     empty,
                 } => {
-                    if stack.is_empty() && !nodes.is_empty() {
-                        return None;
-                    }
                     let index = nodes.len();
                     nodes.push(XmlNode {
                         name,
-                        parent: stack.last().copied(),
+                        next: index + 1,
                         start: content_start,
                         end: content_start,
                     });
@@ -266,32 +296,37 @@ impl<'a> Xml<'a> {
                 }
                 XmlToken::End { name, tag_start } => {
                     let index = stack.pop()?;
-                    if nodes[index].name != name {
-                        return None;
-                    }
-                    nodes[index].end = tag_start;
-                }
-                XmlToken::Text(text) if stack.is_empty() && !text.trim().is_empty() => {
-                    return None;
+                    let next = nodes.len();
+                    nodes[index].close(name, tag_start, next)?;
                 }
                 XmlToken::Text(_) | XmlToken::Ignored => {}
             }
         }
-        if !stack.is_empty() || nodes.is_empty() {
-            return None;
+        match (stack.as_slice(), nodes.as_slice()) {
+            ([], [_, ..]) => Some(Self { source, nodes }),
+            _ => None,
         }
-        Some(Self { source, nodes })
+    }
+
+    fn children(&self, parent: usize) -> impl Iterator<Item = usize> + '_ {
+        // Nodes are in preorder. Jump over whole subtrees when looking for
+        // direct children; nested declarations cannot contribute evidence.
+        let mut next = parent + 1;
+        std::iter::from_fn(move || {
+            if next == self.nodes[parent].next {
+                return None;
+            }
+            let child = next;
+            next = self.nodes[child].next;
+            Some(child)
+        })
     }
 
     fn child(&self, parent: usize, name: &str) -> Option<usize> {
         let mut matches = self
-            .nodes
-            .iter()
-            .enumerate()
-            .skip(parent + 1)
-            .take_while(|(_, node)| node.start <= self.nodes[parent].end)
-            .filter(|(_, node)| node.parent == Some(parent) && node.name == name);
-        let (index, _) = matches.next()?;
+            .children(parent)
+            .filter(|&index| self.nodes[index].name == name);
+        let index = matches.next()?;
         matches.next().is_none().then_some(index)
     }
 
@@ -401,73 +436,90 @@ enum GradleToken<'a> {
 }
 
 fn gradle_tokens(source: &str) -> Option<Vec<GradleToken<'_>>> {
-    let bytes = source.as_bytes();
     let mut tokens = Vec::new();
-    let mut index = 0;
+    let mut offset = 0;
     let mut delimiters = Vec::new();
-    while index < bytes.len() {
-        let start = index;
-        match bytes[index] {
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index = source[index..]
-                    .find('\n')
-                    .map_or(bytes.len(), |end| index + end);
+    while offset < source.len() {
+        let (token, end) = gradle_lexeme(source, offset, tokens.last())?;
+        offset = end;
+        let Some(token) = token else {
+            continue;
+        };
+        match token {
+            GradleToken::Symbol(b'{') => delimiters.push(b'}'),
+            GradleToken::Symbol(b'(') => delimiters.push(b')'),
+            GradleToken::Symbol(b'[') => delimiters.push(b']'),
+            GradleToken::Symbol(byte @ (b'}' | b')' | b']')) if delimiters.pop() != Some(byte) => {
+                return None;
             }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += source[index + 2..].find("*/")? + 4;
-            }
-            b'$' if bytes.get(index + 1) == Some(&b'/') => {
-                index += 2;
-                index += source[index..].find("/$")? + 2;
-                tokens.push(GradleToken::Literal(""));
-            }
-            b'/' if tokens.last().is_none_or(|token| {
-                matches!(token, GradleToken::Symbol(b'=' | b':' | b'(' | b',' | b'['))
-            }) =>
-            {
-                index = escaped_literal_end(bytes, index + 1, b'/')? + 1;
-                tokens.push(GradleToken::Literal(""));
-            }
-            b'\'' | b'"' => {
-                let (token, end) = gradle_literal(source, start)?;
-                tokens.push(token);
-                index = end;
-            }
-            b'\n' => {
-                tokens.push(GradleToken::Newline);
-                index += 1;
-            }
-            byte if byte.is_ascii_whitespace() => index += 1,
-            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
-                index += 1;
-                while index < bytes.len()
-                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
-                {
-                    index += 1;
-                }
-                tokens.push(GradleToken::Word(&source[start..index]));
-            }
-            byte => {
-                match byte {
-                    b'{' | b'(' | b'[' => delimiters.push(byte),
-                    b'}' | b')' | b']' => {
-                        let expected = match byte {
-                            b'}' => b'{',
-                            b')' => b'(',
-                            _ => b'[',
-                        };
-                        if delimiters.pop() != Some(expected) {
-                            return None;
-                        }
-                    }
-                    _ => {}
-                }
-                tokens.push(GradleToken::Symbol(byte));
-                index += 1;
-            }
+            _ => {}
         }
+        tokens.push(token);
     }
     delimiters.is_empty().then_some(tokens)
+}
+
+// Structure validation above sees only actual delimiter tokens and must
+// succeed before any evidence is used.
+fn gradle_lexeme<'a>(
+    source: &'a str,
+    start: usize,
+    previous: Option<&GradleToken<'_>>,
+) -> Option<(Option<GradleToken<'a>>, usize)> {
+    let bytes = source.as_bytes();
+    let rest = &bytes[start..];
+    let (token, end) = match rest {
+        [b'/', ..] => return gradle_slash(source, start, previous),
+        [b'$', b'/', ..] => (
+            GradleToken::Literal(""),
+            start + 4 + source[start + 2..].find("/$")?,
+        ),
+        [b'\'' | b'"', ..] => gradle_literal(source, start)?,
+        [b'\n', ..] => (GradleToken::Newline, start + 1),
+        [byte, ..] if byte.is_ascii_whitespace() => return Some((None, start + 1)),
+        [b'a'..=b'z' | b'A'..=b'Z' | b'_', tail @ ..] => {
+            let length = tail
+                .iter()
+                .take_while(|&&byte| gradle_word_byte(byte))
+                .count();
+            let end = start + 1 + length;
+            (GradleToken::Word(&source[start..end]), end)
+        }
+        [byte, ..] => (GradleToken::Symbol(*byte), start + 1),
+        [] => return None,
+    };
+    Some((Some(token), end))
+}
+
+fn gradle_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn gradle_slash<'a>(
+    source: &'a str,
+    start: usize,
+    previous: Option<&GradleToken<'_>>,
+) -> Option<(Option<GradleToken<'a>>, usize)> {
+    let bytes = source.as_bytes();
+    match &bytes[start..] {
+        [b'/', b'/', ..] => {
+            let end = source[start..]
+                .find('\n')
+                .map_or(bytes.len(), |i| start + i);
+            Some((None, end))
+        }
+        [b'/', b'*', ..] => Some((None, start + 4 + source[start + 2..].find("*/")?)),
+        _ if previous.is_none_or(|token| {
+            matches!(token, GradleToken::Symbol(b'=' | b':' | b'(' | b',' | b'['))
+        }) =>
+        {
+            Some((
+                Some(GradleToken::Literal("")),
+                escaped_literal_end(bytes, start + 1, b'/')? + 1,
+            ))
+        }
+        _ => Some((Some(GradleToken::Symbol(b'/')), start + 1)),
+    }
 }
 
 fn escaped_literal_end(bytes: &[u8], mut index: usize, delimiter: u8) -> Option<usize> {
@@ -506,68 +558,25 @@ fn gradle_uses_spring(source: &str) -> bool {
     let Some(tokens) = gradle_tokens(source) else {
         return false;
     };
-    let mut blocks = Vec::new();
+    let mut depth = 0;
+    let mut block: Option<GradleBlock> = None;
     let mut statement_start = true;
-    let mut pending_block = None;
     for (index, token) in tokens.iter().enumerate() {
         match token {
             GradleToken::Symbol(b'{') => {
-                blocks.push(pending_block.take());
+                depth += 1;
                 statement_start = true;
             }
             GradleToken::Symbol(b'}') => {
-                blocks.pop();
+                depth -= 1;
+                if depth == 0 {
+                    block = None;
+                }
                 statement_start = true;
             }
             GradleToken::Newline | GradleToken::Symbol(b';') => statement_start = true,
             GradleToken::Word(name) if statement_start => {
-                let tail = &tokens[index + 1..];
-                pending_block = matches!(
-                    tail.iter().find(|token| **token != GradleToken::Newline),
-                    Some(GradleToken::Symbol(b'{'))
-                )
-                .then_some(*name);
-                if blocks.as_slice() == [Some("dependencies")]
-                    && production_configuration(name)
-                    && gradle_dependency(tail)
-                {
-                    return true;
-                }
-                if blocks.as_slice() == [Some("plugins")]
-                    && *name == "id"
-                    && first_literal(tail) == Some("org.springframework.boot")
-                    && !tail
-                        .windows(2)
-                        .take_while(|pair| {
-                            !matches!(
-                                pair[0],
-                                GradleToken::Newline | GradleToken::Symbol(b';' | b'}')
-                            )
-                        })
-                        .any(|pair| {
-                            pair == [GradleToken::Word("apply"), GradleToken::Word("false")]
-                        })
-                {
-                    return true;
-                }
-                if blocks.is_empty()
-                    && *name == "apply"
-                    && matches!(
-                        tail,
-                        [
-                            GradleToken::Word("plugin"),
-                            GradleToken::Symbol(b':'),
-                            GradleToken::Literal("org.springframework.boot"),
-                            ..
-                        ] | [
-                            GradleToken::Symbol(b'('),
-                            GradleToken::Word("plugin"),
-                            GradleToken::Symbol(b'='),
-                            GradleToken::Literal("org.springframework.boot"),
-                            ..
-                        ]
-                    )
-                {
+                if gradle_statement_uses_spring(depth, &mut block, name, &tokens[index + 1..]) {
                     return true;
                 }
                 statement_start = false;
@@ -576,6 +585,79 @@ fn gradle_uses_spring(source: &str) -> bool {
         }
     }
     false
+}
+
+fn gradle_statement_uses_spring(
+    depth: usize,
+    block: &mut Option<GradleBlock>,
+    name: &str,
+    tail: &[GradleToken<'_>],
+) -> bool {
+    match depth {
+        0 => {
+            *block = GradleBlock::opening(name, tail);
+            name == "apply" && applies_boot_plugin(tail)
+        }
+        1 => block.is_some_and(|block| block.uses_spring(name, tail)),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GradleBlock {
+    Dependencies,
+    Plugins,
+}
+
+impl GradleBlock {
+    fn opening(name: &str, tail: &[GradleToken<'_>]) -> Option<Self> {
+        let block = match name {
+            "dependencies" => Self::Dependencies,
+            "plugins" => Self::Plugins,
+            _ => return None,
+        };
+        (tail.iter().find(|token| **token != GradleToken::Newline)
+            == Some(&GradleToken::Symbol(b'{')))
+        .then_some(block)
+    }
+
+    fn uses_spring(self, name: &str, tail: &[GradleToken<'_>]) -> bool {
+        match self {
+            Self::Dependencies => production_configuration(name) && gradle_dependency(tail),
+            Self::Plugins => name == "id" && enabled_boot_plugin(tail),
+        }
+    }
+}
+
+fn enabled_boot_plugin(tail: &[GradleToken<'_>]) -> bool {
+    first_literal(gradle_call_arguments(tail)) == Some("org.springframework.boot")
+        && !tail
+            .windows(2)
+            .take_while(|pair| {
+                !matches!(
+                    pair[0],
+                    GradleToken::Newline | GradleToken::Symbol(b';' | b'}')
+                )
+            })
+            .any(|pair| pair == [GradleToken::Word("apply"), GradleToken::Word("false")])
+}
+
+fn applies_boot_plugin(tail: &[GradleToken<'_>]) -> bool {
+    matches!(
+        tail,
+        [
+            GradleToken::Word("plugin"),
+            GradleToken::Symbol(b':'),
+            GradleToken::Literal("org.springframework.boot"),
+            ..
+        ] | [
+            GradleToken::Symbol(b'('),
+            GradleToken::Word("plugin"),
+            GradleToken::Symbol(b'='),
+            GradleToken::Literal("org.springframework.boot"),
+            ..
+        ]
+    )
 }
 
 fn production_configuration(name: &str) -> bool {
@@ -592,11 +674,15 @@ fn production_configuration(name: &str) -> bool {
     )
 }
 
+fn gradle_call_arguments<'tokens, 'source>(
+    tokens: &'tokens [GradleToken<'source>],
+) -> &'tokens [GradleToken<'source>] {
+    tokens
+        .strip_prefix(&[GradleToken::Symbol(b'(')])
+        .unwrap_or(tokens)
+}
+
 fn first_literal<'a>(tokens: &[GradleToken<'a>]) -> Option<&'a str> {
-    let mut tokens = tokens;
-    if tokens.first() == Some(&GradleToken::Symbol(b'(')) {
-        tokens = &tokens[1..];
-    }
     let token = tokens
         .iter()
         .find(|token| **token != GradleToken::Newline)?;
@@ -607,6 +693,7 @@ fn first_literal<'a>(tokens: &[GradleToken<'a>]) -> Option<&'a str> {
 }
 
 fn gradle_dependency(tokens: &[GradleToken<'_>]) -> bool {
+    let tokens = gradle_call_arguments(tokens);
     if let Some(value) = first_literal(tokens) {
         let mut parts = value.split(':');
         return parts
@@ -614,11 +701,6 @@ fn gradle_dependency(tokens: &[GradleToken<'_>]) -> bool {
             .zip(parts.next())
             .is_some_and(|(group, artifact)| spring_coordinate(group, artifact));
     }
-    let tokens = if matches!(tokens.first(), Some(GradleToken::Symbol(b'('))) {
-        &tokens[1..]
-    } else {
-        tokens
-    };
     let mut group = None;
     let mut artifact = None;
     let mut index = 0;
@@ -849,5 +931,26 @@ mod tests {
         );
         assert_eq!(projects.module_for("plain/src/Main.java"), None);
         assert_eq!(projects.module_for("src/Main.java"), None);
+    }
+
+    #[test]
+    fn gradle_evidence_requires_the_direct_block_and_a_complete_manifest() {
+        let production = r#"implementation("org.springframework:spring-context:6")"#;
+        // After the nested block closes, direct statements are again owned by dependencies.
+        let source = format!(
+            "dependencies\n/* outer */ {{\n constraints {{ implementation('example:plain:1') }}\n{production}\n}}"
+        );
+        assert!(manifest_uses_spring("build.gradle.kts", &source));
+        for nested in [
+            format!("dependencies {{ constraints {{ {production} }} }}"),
+            format!("allprojects {{ dependencies {{ {production} }} }}"),
+            format!("{source}\nplugins {{ id(\"java\") ] }}"),
+            format!("{source}\n/* unfinished"),
+        ] {
+            assert!(
+                !manifest_uses_spring("build.gradle.kts", &nested),
+                "{nested}"
+            );
+        }
     }
 }

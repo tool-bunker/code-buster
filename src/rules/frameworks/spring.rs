@@ -28,76 +28,96 @@ const STEREOTYPES: &[&str] = &[
     "org.springframework.boot.SpringBootConfiguration",
 ];
 
-/// A bounded, file-local declaration index, not a Java type checker. All offsets
-/// refer to the original source: the shared lexical mask preserves byte lengths.
 pub(crate) fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let projects = SpringProjects::new(context.auxiliary_files());
     let files = context
         .sources()
         .iter()
+        .filter(|(path, _)| path.ends_with(".java"))
         .filter_map(|(path, source)| {
-            if !path.ends_with(".java") {
-                return None;
-            }
             let module = projects.module_for(path)?;
             Some(JavaFile::new(path, source, module))
         })
         .collect::<Vec<_>>();
-    let declarations = files
+    let declarations = index_package_declarations(&files);
+    let mut modules = BTreeMap::<&str, ModuleEvidence>::new();
+    let classes = files
         .iter()
         .flat_map(|file| {
-            file.declared_names
-                .iter()
-                .map(move |name| (file.module, file.qualified(name)))
+            let bindings = Bindings {
+                file,
+                package_declarations: declarations
+                    .get(file.module)
+                    .and_then(|packages| packages.get(file.package.as_str())),
+            };
+            file.classes.iter().map(move |class| (bindings, class))
         })
-        .collect::<BTreeSet<_>>();
-    let mut registered = BTreeSet::new();
-    let mut aspectj = BTreeMap::<&str, (bool, bool)>::new();
-    for file in &files {
-        let bindings = Bindings {
-            file,
-            declarations: &declarations,
-        };
-        for class in &file.classes {
-            let modes = aspectj.entry(file.module).or_default();
-            modes.0 |= class.annotations.iter().any(|annotation| {
-                bindings.annotation(annotation, ENABLE_ASYNC) && bindings.aspectj(annotation)
-            });
-            modes.1 |= class.annotations.iter().any(|annotation| {
-                bindings.annotation(annotation, ENABLE_TRANSACTION) && bindings.aspectj(annotation)
-            });
-            if !bindings.managed(class) {
-                continue;
+        .filter_map(|(bindings, class)| {
+            let module = modules.entry(bindings.file.module).or_default();
+            module.modes.observe(&bindings, &class.annotations);
+            if class.methods.is_empty() {
+                return None;
             }
-            for method in &class.methods {
-                if method
-                    .annotations
-                    .iter()
-                    .any(|annotation| bindings.annotation(annotation, BEAN))
-                    && let Some(ty) = bindings.resolve_type(&method.return_type)
-                {
-                    registered.insert((file.module, ty));
-                }
+            let managed = bindings.managed(class);
+            if managed {
+                module.register_beans(&bindings, class);
             }
-        }
-    }
+            Some((bindings, class, managed))
+        })
+        .collect::<Vec<_>>();
+
     let mut findings = Vec::new();
-    for file in &files {
-        let bindings = Bindings {
-            file,
-            declarations: &declarations,
-        };
-        let modes = aspectj.get(file.module).copied().unwrap_or_default();
-        for class in &file.classes {
-            if !bindings.managed(class)
-                && !registered.contains(&(file.module, file.qualified(&class.name)))
-            {
-                continue;
-            }
-            analyze_class(&bindings, class, modes, &mut findings);
+    for (bindings, class, managed) in classes {
+        let module = &modules[bindings.file.module];
+        if managed
+            || !module.registered.is_empty()
+                && module
+                    .registered
+                    .contains(&bindings.file.qualified(&class.name))
+        {
+            analyze_class(&bindings, class, module.modes, &mut findings);
         }
     }
     findings
+}
+
+#[derive(Default)]
+struct ModuleEvidence {
+    modes: AdviceModes,
+    registered: BTreeSet<String>,
+}
+
+impl ModuleEvidence {
+    fn register_beans(&mut self, bindings: &Bindings<'_, '_>, class: &Class) {
+        let beans = class.methods.iter().filter(|method| {
+            bindings
+                .find_annotation(&method.annotations, BEAN)
+                .is_some()
+        });
+        self.registered
+            .extend(beans.filter_map(|method| bindings.resolve_type(&method.return_type)));
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct AdviceModes {
+    asynchronous: bool,
+    transactional: bool,
+}
+
+impl AdviceModes {
+    fn observe(&mut self, bindings: &Bindings<'_, '_>, annotations: &[Annotation]) {
+        for annotation in annotations {
+            let mode = if !self.asynchronous && bindings.annotation(annotation, ENABLE_ASYNC) {
+                &mut self.asynchronous
+            } else if !self.transactional && bindings.annotation(annotation, ENABLE_TRANSACTION) {
+                &mut self.transactional
+            } else {
+                continue;
+            };
+            *mode = bindings.aspectj(annotation);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +153,8 @@ struct Class {
     inherits: bool,
 }
 
+/// A bounded, file-local declaration index, not a Java type checker. All offsets
+/// refer to the original source: the shared lexical mask preserves byte lengths.
 struct JavaFile<'a> {
     path: &'a str,
     source: &'a str,
@@ -143,7 +165,10 @@ struct JavaFile<'a> {
     package: String,
     imports: BTreeMap<String, BTreeSet<String>>,
     wildcards: BTreeSet<String>,
-    static_imports: BTreeSet<String>,
+    unknown_wildcard: bool,
+    imports_aspectj: bool,
+    ambiguous_aspectj_import: bool,
+    shadows_aspectj: bool,
     declared_names: BTreeSet<String>,
     classes: Vec<Class>,
 }
@@ -177,7 +202,10 @@ impl<'a> JavaFile<'a> {
             package: String::new(),
             imports: BTreeMap::new(),
             wildcards: BTreeSet::new(),
-            static_imports: BTreeSet::new(),
+            unknown_wildcard: false,
+            imports_aspectj: false,
+            ambiguous_aspectj_import: false,
+            shadows_aspectj: false,
             declared_names: BTreeSet::new(),
             classes: Vec::new(),
         };
@@ -230,87 +258,80 @@ impl<'a> JavaFile<'a> {
         ))
     }
 
-    fn index(&mut self) {
-        // Include nested/custom declarations in shadow detection, even though
-        // only top-level concrete classes are candidates for managed ownership.
+    // Include nested/custom declarations in shadow detection, even though
+    // only top-level concrete classes are candidates for managed ownership.
+    fn index_names(&mut self) -> bool {
+        let mut index_methods = false;
+        let mut shadows_aspectj = false;
         for index in 0..self.tokens.len() {
-            if matches!(self.text(index), "class" | "interface" | "enum" | "record")
+            let token = self.text(index);
+            index_methods |= matches!(token, "Async" | "Scheduled" | "Transactional" | "Bean");
+            shadows_aspectj |= token == "ASPECTJ"
+                && matches!(self.text(index + 1), "=" | ";" | ",")
+                && !matches!(self.text(index.saturating_sub(1)), "=" | ".");
+            if matches!(token, "class" | "interface" | "enum" | "record")
                 && identifier(self.text(index + 1))
                 && self.text(index.wrapping_sub(1)) != "."
             {
                 self.declared_names.insert(self.text(index + 1).to_owned());
             }
         }
+        self.shadows_aspectj = shadows_aspectj;
+        index_methods
+    }
+
+    fn import(&mut self, start: usize) -> usize {
+        let end = (start + 1..self.tokens.len())
+            .find(|&i| self.text(i) == ";")
+            .unwrap_or(start + 1);
+        let is_static = self.text(start + 1) == "static";
+        let name = self.joined(start + 1 + usize::from(is_static), end);
+        if self.text(start) == "package" {
+            self.package = name;
+        } else if is_static {
+            match name.as_str() {
+                ASPECTJ_IMPORT | ADVICE_MODE_WILDCARD => self.imports_aspectj = true,
+                _ => {
+                    self.ambiguous_aspectj_import |=
+                        name.ends_with(".ASPECTJ") || name.ends_with(".*");
+                }
+            }
+        } else if let Some(prefix) = name.strip_suffix(".*") {
+            self.unknown_wildcard |= !known_wildcard_package(prefix);
+            self.wildcards.insert(prefix.to_owned());
+        } else if let Some(simple) = name.rsplit('.').next() {
+            self.imports
+                .entry(simple.to_owned())
+                .or_default()
+                .insert(name);
+        }
+        end + 1
+    }
+
+    fn index(&mut self) {
+        let index_methods = self.index_names();
         let mut index = 0;
         let mut annotations = Vec::new();
         let mut is_abstract = false;
-        let index_methods = ["Async", "Scheduled", "Transactional", "Bean"]
-            .iter()
-            .any(|marker| self.masked.contains(marker));
         while index < self.tokens.len() {
-            match self.text(index) {
-                "package" | "import" => {
-                    let package = self.text(index) == "package";
-                    let start = index + 1;
-                    let end = (start..self.tokens.len())
-                        .find(|&i| self.text(i) == ";")
-                        .unwrap_or(start);
-                    let is_static = self.text(start) == "static";
-                    let name = self.joined(start + usize::from(is_static), end);
-                    if package {
-                        self.package = name;
-                    } else if is_static {
-                        self.static_imports.insert(name);
-                    } else if let Some(prefix) = name.strip_suffix(".*") {
-                        self.wildcards.insert(prefix.to_owned());
-                    } else if let Some(simple) = name.rsplit('.').next() {
-                        self.imports
-                            .entry(simple.to_owned())
-                            .or_default()
-                            .insert(name);
-                    }
-                    annotations.clear();
-                    is_abstract = false;
-                    index = end + 1;
-                }
+            index = match self.text(index) {
+                "package" | "import" => self.import(index),
                 "@" if self.text(index + 1) != "interface" => {
-                    if let Some((annotation, end)) = self.annotation(index) {
-                        annotations.push(annotation);
-                        index = end;
-                    } else {
-                        index += 1;
-                    }
+                    index = self
+                        .annotation(index)
+                        .map_or(index + 1, |(annotation, end)| {
+                            annotations.push(annotation);
+                            end
+                        });
+                    continue;
                 }
                 "class" => {
-                    let name = self.text(index + 1).to_owned();
-                    let Some(open) =
-                        (index + 2..self.tokens.len()).find(|&i| matches!(self.text(i), "{" | ";"))
+                    let Some(end) =
+                        self.index_class(index, is_abstract, index_methods, &mut annotations)
                     else {
                         break;
                     };
-                    let Some(&close) = self.pairs.get(&open) else {
-                        break;
-                    };
-                    if !is_abstract {
-                        let type_parameters = self.type_parameters(index + 2, open);
-                        let inherits = (index + 2..open)
-                            .any(|i| matches!(self.text(i), "extends" | "implements"));
-                        let methods = if index_methods {
-                            self.methods(open + 1, close, &name)
-                        } else {
-                            Vec::new()
-                        };
-                        self.classes.push(Class {
-                            name,
-                            annotations: std::mem::take(&mut annotations),
-                            methods,
-                            type_parameters,
-                            inherits,
-                        });
-                    }
-                    annotations.clear();
-                    is_abstract = false;
-                    index = close + 1;
+                    end
                 }
                 "interface" | "enum" | "record" | "{" => {
                     let open = if self.text(index) == "{" {
@@ -318,26 +339,53 @@ impl<'a> JavaFile<'a> {
                     } else {
                         (index + 1..self.tokens.len()).find(|&i| self.text(i) == "{")
                     };
-                    index = open
-                        .and_then(|open| self.pairs.get(&open))
-                        .map_or(index + 1, |close| close + 1);
-                    annotations.clear();
-                    is_abstract = false;
+                    open.and_then(|open| self.pairs.get(&open))
+                        .map_or(index + 1, |close| close + 1)
                 }
                 "abstract" => {
                     is_abstract = true;
                     index += 1;
+                    continue;
                 }
-                ";" => {
-                    annotations.clear();
-                    is_abstract = false;
-                    index += 1;
-                }
+                ";" => index + 1,
                 _ => {
                     index += 1;
+                    continue;
                 }
-            }
+            };
+            annotations.clear();
+            is_abstract = false;
         }
+    }
+
+    fn index_class(
+        &mut self,
+        start: usize,
+        is_abstract: bool,
+        index_methods: bool,
+        annotations: &mut Vec<Annotation>,
+    ) -> Option<usize> {
+        let header = start + 2;
+        let open = (header..self.tokens.len()).find(|&i| matches!(self.text(i), "{" | ";"))?;
+        let close = *self.pairs.get(&open)?;
+        if !is_abstract {
+            let name = self.text(start + 1).to_owned();
+            let type_parameters = self.type_parameters(header, open);
+            let inherits = (header..open).any(|i| matches!(self.text(i), "extends" | "implements"));
+            let methods = if index_methods {
+                self.methods(open + 1, close, &name)
+            } else {
+                Vec::new()
+            };
+            self.classes.push(Class {
+                name,
+                annotations: std::mem::take(annotations),
+                methods,
+                type_parameters,
+                inherits,
+            });
+        }
+        Some(close + 1)
     }
 
     fn type_parameters(&self, start: usize, end: usize) -> BTreeSet<String> {
@@ -355,124 +403,132 @@ impl<'a> JavaFile<'a> {
     fn methods(&self, start: usize, end: usize, class_name: &str) -> Vec<Method> {
         let mut methods = Vec::new();
         let mut index = start;
-        let mut member_start = start;
         let mut annotations = Vec::new();
+        let mut signature = Vec::new();
         while index < end {
-            if self.text(index) == "@"
+            let token = self.text(index);
+            if token == "@"
                 && let Some((annotation, next)) = self.annotation(index)
             {
                 annotations.push(annotation);
                 index = next;
                 continue;
             }
-            if matches!(
-                self.text(index),
-                "class" | "interface" | "enum" | "record" | "="
-            ) {
+            index = match token {
                 // Fields, anonymous classes and nested types cannot donate
                 // annotations or declarations to their enclosing class.
-                index = self.member_end(index, end);
-                member_start = index;
-                annotations.clear();
-                continue;
-            }
-            if self.text(index) == "(" {
-                let Some(&close) = self.pairs.get(&index) else {
-                    break;
-                };
-                let name = self.text(index - 1);
-                let mut next = close + 1;
-                while next < end && !matches!(self.text(next), "{" | ";" | "=") {
-                    next += 1;
-                }
-                if identifier(name) && matches!(self.text(next), "{" | ";") {
-                    let (signature, type_parameters) = self.signature(member_start, index - 1);
-                    let is_static = signature.iter().any(|&i| self.text(i) == "static");
-                    let is_private = signature.iter().any(|&i| self.text(i) == "private");
-                    let mut return_type = signature
-                        .into_iter()
-                        .filter(|&i| !modifier(self.text(i)))
-                        .map(|i| self.text(i))
-                        .collect::<String>();
-                    let is_constructor = name == class_name && return_type.is_empty();
-                    let mut suffix = close + 1;
-                    while self.text(suffix) == "[" && self.text(suffix + 1) == "]" {
-                        return_type.push_str("[]");
-                        suffix += 2;
+                "class" | "interface" | "enum" | "record" | "=" => self.member_end(index, end),
+                "{" => self.pairs.get(&index).map_or(index + 1, |close| close + 1),
+                ";" => index + 1,
+                "(" => {
+                    let Some(&close) = self.pairs.get(&index) else {
+                        break;
+                    };
+                    let next = (close + 1..end)
+                        .find(|&i| matches!(self.text(i), "{" | ";" | "="))
+                        .unwrap_or(end);
+                    let terminator = self.text(next);
+                    let body = (terminator == "{")
+                        .then(|| self.pairs.get(&next).copied())
+                        .flatten();
+                    let name = self.text(index - 1);
+                    if identifier(name) && matches!(terminator, "{" | ";") {
+                        // The scanner already consumed declaration annotations.
+                        // Only the name, immediately before `(`, is not a type token.
+                        let signature = signature.strip_suffix(&[index - 1]).unwrap_or(&signature);
+                        methods.push(self.method(
+                            name,
+                            class_name,
+                            signature,
+                            std::mem::take(&mut annotations),
+                            (index, close),
+                            body.map(|end| (next + 1, end)),
+                        ));
                     }
-                    let parameters = &self.masked[self.tokens[index].end..self.tokens[close].start];
-                    let parameter_count = if parameters.trim().is_empty() {
-                        0
-                    } else {
-                        split_top_level(parameters).len()
-                    };
-                    let body = if self.text(next) == "{" {
-                        self.pairs.get(&next).map(|&end| (next + 1, end))
-                    } else {
-                        None
-                    };
-                    methods.push(Method {
-                        name: name.to_owned(),
-                        annotations: std::mem::take(&mut annotations),
-                        return_type,
-                        parameters: parameter_count,
-                        varargs: parameters.contains("..."),
-                        is_static,
-                        is_private,
-                        is_constructor,
-                        type_parameters,
-                        body,
-                    });
+                    body.unwrap_or(next) + 1
                 }
-                index = if self.text(next) == "{" {
-                    self.pairs.get(&next).map_or(next + 1, |close| close + 1)
-                } else {
-                    next + 1
-                };
-                annotations.clear();
-                member_start = index;
-                continue;
-            }
-            if self.text(index) == "{" {
-                index = self.pairs.get(&index).map_or(index + 1, |close| close + 1);
-                annotations.clear();
-                member_start = index;
-                continue;
-            }
-            if self.text(index) == ";" {
-                annotations.clear();
-                member_start = index + 1;
-            }
-            index += 1;
+                _ => {
+                    signature.push(index);
+                    index += 1;
+                    continue;
+                }
+            };
+            annotations.clear();
+            signature.clear();
         }
         methods
     }
 
-    fn signature(&self, start: usize, end: usize) -> (Vec<usize>, BTreeSet<String>) {
-        let mut result = Vec::new();
-        let mut index = start;
-        while index < end {
-            if let Some((_, next)) = self.annotation(index) {
-                index = next;
+    fn method(
+        &self,
+        name: &str,
+        class_name: &str,
+        signature: &[usize],
+        annotations: Vec<Annotation>,
+        (open, close): (usize, usize),
+        body: Option<(usize, usize)>,
+    ) -> Method {
+        let (generics, type_parameters) = self.method_type_parameters(signature, open - 1);
+        let mut is_static = false;
+        let mut is_private = false;
+        let mut return_type = String::new();
+        for token in signature[..generics.start]
+            .iter()
+            .chain(&signature[generics.end..])
+        {
+            match self.text(*token) {
+                "static" => is_static = true,
+                "private" => is_private = true,
+                token if !modifier(token) => return_type.push_str(token),
+                _ => {}
+            }
+        }
+        let is_constructor = name == class_name && return_type.is_empty();
+        let mut suffix = close + 1;
+        while self.text(suffix) == "[" && self.text(suffix + 1) == "]" {
+            return_type.push_str("[]");
+            suffix += 2;
+        }
+        let parameters = &self.masked[self.tokens[open].end..self.tokens[close].start];
+        Method {
+            name: name.to_owned(),
+            annotations,
+            return_type,
+            parameters: if parameters.trim().is_empty() {
+                0
             } else {
-                result.push(index);
-                index += 1;
-            }
+                split_top_level(parameters).len()
+            },
+            varargs: parameters.contains("..."),
+            is_static,
+            is_private,
+            is_constructor,
+            type_parameters,
+            body,
         }
-        let mut type_parameters = BTreeSet::new();
-        let generic = result.iter().position(|&i| !modifier(self.text(i)));
-        if let Some(begin) = generic.filter(|&begin| self.text(result[begin]) == "<") {
-            let offset = self.tokens[result[begin]].start;
-            if let Some(close) = matching_delimiter(&self.masked, offset, b'<', b'>') {
-                let finish = result
-                    .iter()
-                    .position(|&i| self.tokens[i].start == close)
-                    .map_or(begin, |finish| finish + 1);
-                type_parameters = self.type_parameters(result[begin], end);
-                result.drain(begin..finish);
-            }
-        }
-        (result, type_parameters)
+    }
+
+    fn method_type_parameters(
+        &self,
+        signature: &[usize],
+        end: usize,
+    ) -> (std::ops::Range<usize>, BTreeSet<String>) {
+        let Some(begin) = signature
+            .iter()
+            .position(|&i| !modifier(self.text(i)))
+            .filter(|&begin| self.text(signature[begin]) == "<")
+        else {
+            return (0..0, BTreeSet::new());
+        };
+        let offset = self.tokens[signature[begin]].start;
+        let Some(close) = matching_delimiter(&self.masked, offset, b'<', b'>') else {
+            return (0..0, BTreeSet::new());
+        };
+        let finish = signature
+            .iter()
+            .position(|&i| self.tokens[i].start == close)
+            .map_or(begin, |finish| finish + 1);
+        (begin..finish, self.type_parameters(signature[begin], end))
     }
 
     fn member_end(&self, start: usize, end: usize) -> usize {
@@ -548,9 +604,27 @@ fn modifier(text: &str) -> bool {
     )
 }
 
+type PackageDeclarations<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
+
+fn index_package_declarations<'a>(
+    files: &'a [JavaFile<'_>],
+) -> BTreeMap<&'a str, PackageDeclarations<'a>> {
+    let mut declarations = BTreeMap::<_, PackageDeclarations<'_>>::new();
+    for file in files.iter().filter(|file| !file.declared_names.is_empty()) {
+        declarations
+            .entry(file.module)
+            .or_default()
+            .entry(file.package.as_str())
+            .or_default()
+            .extend(file.declared_names.iter().map(String::as_str));
+    }
+    declarations
+}
+
+#[derive(Clone, Copy)]
 struct Bindings<'a, 'b> {
     file: &'a JavaFile<'b>,
-    declarations: &'a BTreeSet<(&'b str, String)>,
+    package_declarations: Option<&'a BTreeSet<&'a str>>,
 }
 
 impl Bindings<'_, '_> {
@@ -558,69 +632,53 @@ impl Bindings<'_, '_> {
         self.canonical(&annotation.name, canonical)
     }
 
+    fn find_annotation<'a>(
+        &self,
+        annotations: &'a [Annotation],
+        canonical: &str,
+    ) -> Option<&'a Annotation> {
+        annotations
+            .iter()
+            .find(|annotation| self.annotation(annotation, canonical))
+    }
+
+    fn post_construct(&self, method: &Method) -> bool {
+        method.annotations.iter().any(|annotation| {
+            self.annotation(annotation, "jakarta.annotation.PostConstruct")
+                || self.annotation(annotation, "javax.annotation.PostConstruct")
+        })
+    }
+
     fn canonical(&self, name: &str, canonical: &str) -> bool {
         if let Some((root, _)) = name.split_once('.') {
-            return name == canonical
-                && !self.file.declared_names.contains(root)
-                && !self
-                    .declarations
-                    .contains(&(self.file.module, self.file.qualified(root)));
+            return name == canonical && !self.package_declares(root);
         }
-        if self.file.declared_names.contains(name) {
+        let Some((package, simple)) = canonical.rsplit_once('.') else {
+            return false;
+        };
+        if name != simple || self.file.declared_names.contains(name) {
             return false;
         }
         if let Some(imports) = self.file.imports.get(name) {
             return imports.len() == 1 && imports.contains(canonical);
         }
-        if self
-            .declarations
-            .contains(&(self.file.module, self.file.qualified(name)))
-        {
+        if self.package_declares(name) {
             return false;
         }
-        let Some((package, simple)) = canonical.rsplit_once('.') else {
-            return false;
-        };
-        if name != simple {
-            return false;
-        }
-        if self.file.package == package {
-            return true;
-        }
-        if !self
-            .file
-            .wildcards
-            .iter()
-            .all(|package| Self::known_wildcard_package(package))
-        {
-            return false;
-        }
-        if name == "PostConstruct"
-            && self.file.wildcards.contains("jakarta.annotation")
-            && self.file.wildcards.contains("javax.annotation")
-        {
-            return false;
-        }
-        package == "java.lang" || self.file.wildcards.contains(package)
+        self.file.package == package || self.wildcard_resolves(package, name)
     }
 
-    fn known_wildcard_package(package: &str) -> bool {
-        matches!(
-            package,
-            "org.springframework.stereotype"
-                | "org.springframework.scheduling.annotation"
-                | "org.springframework.transaction.annotation"
-                | "org.springframework.context.annotation"
-                | "org.springframework.web.bind.annotation"
-                | "org.springframework.boot.autoconfigure"
-                | "org.springframework.boot"
-                | "java.lang"
-                | "java.util"
-                | "java.util.concurrent"
-                | "jakarta.annotation"
-                | "javax.annotation"
-                | "reactor.core.publisher"
-        )
+    fn wildcard_resolves(&self, package: &str, name: &str) -> bool {
+        let post_construct_collision = name == "PostConstruct"
+            && self.file.wildcards.contains("jakarta.annotation")
+            && self.file.wildcards.contains("javax.annotation");
+        !(self.file.unknown_wildcard || post_construct_collision)
+            && (package == "java.lang" || self.file.wildcards.contains(package))
+    }
+
+    fn package_declares(&self, name: &str) -> bool {
+        self.package_declarations
+            .is_some_and(|declarations| declarations.contains(name))
     }
 
     fn managed(&self, class: &Class) -> bool {
@@ -645,10 +703,7 @@ impl Bindings<'_, '_> {
                 None
             };
         }
-        let local = self.file.qualified(ty);
-        self.declarations
-            .contains(&(self.file.module, local.clone()))
-            .then_some(local)
+        self.package_declares(ty).then(|| self.file.qualified(ty))
     }
 
     fn aspectj(&self, annotation: &Annotation) -> bool {
@@ -657,52 +712,84 @@ impl Bindings<'_, '_> {
         };
         split_top_level(&self.file.masked[start..end])
             .into_iter()
-            .any(|argument| {
-                let Some((key, value)) = argument.split_once('=') else {
-                    return false;
-                };
-                if key.trim() != "mode" {
-                    return false;
-                }
-                let value = value
-                    .chars()
-                    .filter(|character| !character.is_whitespace())
-                    .collect::<String>();
-                if let Some(owner) = value.strip_suffix(".ASPECTJ") {
-                    self.canonical(owner, ADVICE_MODE)
-                } else {
-                    value == "ASPECTJ"
-                        && self.file.static_imports.iter().all(|import| {
-                            import == ASPECTJ_IMPORT
-                                || import == ADVICE_MODE_WILDCARD
-                                || !import.ends_with(".ASPECTJ") && !import.ends_with(".*")
-                        })
-                        && (self.file.static_imports.contains(ASPECTJ_IMPORT)
-                            || self.file.static_imports.contains(ADVICE_MODE_WILDCARD))
-                        && !self.file.declared_names.contains("ASPECTJ")
-                        && !self.file.tokens.iter().enumerate().any(|(index, _)| {
-                            self.file.text(index) == "ASPECTJ"
-                                && matches!(self.file.text(index + 1), "=" | ";" | ",")
-                                && !matches!(self.file.text(index.saturating_sub(1)), "=" | ".")
-                        })
-                }
-            })
+            .filter_map(|argument| argument.split_once('='))
+            .any(|(key, value)| key.trim() == "mode" && self.aspectj_value(value.trim()))
     }
+
+    fn aspectj_value(&self, value: &str) -> bool {
+        let compact;
+        let value = if value.contains(char::is_whitespace) {
+            compact = value.split_whitespace().collect::<String>();
+            compact.as_str()
+        } else {
+            value
+        };
+        if let Some(owner) = value.strip_suffix(".ASPECTJ") {
+            return self.canonical(owner, ADVICE_MODE);
+        }
+        value == "ASPECTJ" && self.statically_imports_aspectj()
+    }
+
+    fn statically_imports_aspectj(&self) -> bool {
+        self.file.imports_aspectj
+            && !self.file.ambiguous_aspectj_import
+            && !self.file.shadows_aspectj
+            && !self.file.declared_names.contains("ASPECTJ")
+    }
+}
+
+fn known_wildcard_package(package: &str) -> bool {
+    matches!(
+        package,
+        "org.springframework.stereotype"
+            | "org.springframework.scheduling.annotation"
+            | "org.springframework.transaction.annotation"
+            | "org.springframework.context.annotation"
+            | "org.springframework.web.bind.annotation"
+            | "org.springframework.boot.autoconfigure"
+            | "org.springframework.boot"
+            | "java.lang"
+            | "java.util"
+            | "java.util.concurrent"
+            | "jakarta.annotation"
+            | "javax.annotation"
+            | "reactor.core.publisher"
+    )
+}
+
+#[derive(Clone, Copy)]
+struct ClassAdvice<'a> {
+    asynchronous: Option<&'a Annotation>,
+    transactional: Option<&'a Annotation>,
 }
 
 fn analyze_class(
     bindings: &Bindings<'_, '_>,
     class: &Class,
-    modes: (bool, bool),
+    modes: AdviceModes,
     findings: &mut Vec<Finding>,
 ) {
+    let advice = ClassAdvice {
+        asynchronous: bindings.find_annotation(&class.annotations, ASYNC),
+        transactional: bindings.find_annotation(&class.annotations, TRANSACTIONAL),
+    };
+    let invocations = index_self_invocations(bindings, class, advice, modes);
     for method in class
         .methods
         .iter()
         .filter(|method| !method.is_static && !method.is_constructor)
     {
-        method_contract_findings(bindings, class, method, modes.0, findings);
-        self_invocation_findings(bindings, class, method, modes, findings);
+        method_contract_findings(
+            bindings,
+            class,
+            method,
+            advice.asynchronous,
+            modes.asynchronous,
+            findings,
+        );
+        if let Some(invocation) = invocations.get(method.name.as_str()) {
+            self_invocation_findings(bindings, class, invocation, advice.transactional, findings);
+        }
     }
 }
 
@@ -710,11 +797,13 @@ fn method_contract_findings(
     bindings: &Bindings<'_, '_>,
     class: &Class,
     method: &Method,
+    class_async: Option<&Annotation>,
     async_aspectj: bool,
     findings: &mut Vec<Finding>,
 ) {
     let file = bindings.file;
-    if let Some(annotation) = effective_annotation(bindings, class, method, ASYNC) {
+    let local_async = bindings.find_annotation(&method.annotations, ASYNC);
+    if let Some(annotation) = local_async.or(class_async) {
         if !method.is_private
             && !method.type_parameters.contains(&method.return_type)
             && unsupported_return(bindings, class, &method.return_type)
@@ -730,16 +819,7 @@ fn method_contract_findings(
                 "high",
             ));
         }
-        if !async_aspectj
-            && method
-                .annotations
-                .iter()
-                .any(|annotation| bindings.annotation(annotation, ASYNC))
-            && method.annotations.iter().any(|annotation| {
-                bindings.annotation(annotation, "jakarta.annotation.PostConstruct")
-                    || bindings.annotation(annotation, "javax.annotation.PostConstruct")
-            })
-        {
+        if !async_aspectj && local_async.is_some() && bindings.post_construct(method) {
             findings.push(finding(
                 "spring-async-post-construct",
                 file,
@@ -753,10 +833,7 @@ fn method_contract_findings(
         }
     }
     if method.parameters > 0
-        && let Some(annotation) = method
-            .annotations
-            .iter()
-            .find(|annotation| bindings.annotation(annotation, SCHEDULED))
+        && let Some(annotation) = bindings.find_annotation(&method.annotations, SCHEDULED)
     {
         findings.push(finding(
             "spring-scheduled-parameters",
@@ -771,58 +848,133 @@ fn method_contract_findings(
     }
 }
 
+struct SelfInvocation<'a> {
+    method: &'a Method,
+    transactional: Option<&'a Annotation>,
+    asynchronous: Option<&'a Annotation>,
+    calls: Vec<(&'a Method, usize)>,
+}
+
+fn index_self_invocations<'a>(
+    bindings: &Bindings<'_, '_>,
+    class: &'a Class,
+    advice: ClassAdvice<'a>,
+    modes: AdviceModes,
+) -> BTreeMap<&'a str, SelfInvocation<'a>> {
+    // No overload resolution is attempted, including inherited overloads.
+    if class.inherits || (modes.asynchronous && modes.transactional) {
+        return BTreeMap::new();
+    }
+    let mut targets = class
+        .methods
+        .iter()
+        .filter_map(|method| {
+            let target = proxy_target(bindings, method, advice, modes)?;
+            Some((method.name.as_str(), target))
+        })
+        .collect::<BTreeMap<_, _>>();
+    // Even a method ineligible for proxy advice can overload a target.
+    for method in &class.methods {
+        if targets.is_empty() {
+            return targets;
+        }
+        if let std::collections::btree_map::Entry::Occupied(target) =
+            targets.entry(method.name.as_str())
+            && !std::ptr::eq(target.get().method, method)
+        {
+            target.remove();
+        }
+    }
+    if !targets.is_empty() {
+        for caller in class.methods.iter().filter(|caller| !caller.is_static) {
+            collect_self_calls(bindings.file, caller, &mut targets);
+        }
+    }
+    targets
+}
+
+fn proxy_target<'a>(
+    bindings: &Bindings<'_, '_>,
+    method: &'a Method,
+    advice: ClassAdvice<'a>,
+    modes: AdviceModes,
+) -> Option<SelfInvocation<'a>> {
+    if method.is_static
+        || method.is_constructor
+        || method.is_private
+        || method.body.is_none()
+        || method.varargs
+    {
+        return None;
+    }
+    let transactional = if modes.transactional {
+        None
+    } else {
+        bindings
+            .find_annotation(&method.annotations, TRANSACTIONAL)
+            .or(advice.transactional)
+    };
+    let asynchronous = if modes.asynchronous {
+        None
+    } else {
+        bindings
+            .find_annotation(&method.annotations, ASYNC)
+            .or(advice.asynchronous)
+    };
+    (transactional.is_some() || asynchronous.is_some()).then_some(SelfInvocation {
+        method,
+        transactional,
+        asynchronous,
+        calls: Vec::new(),
+    })
+}
+
 fn self_invocation_findings(
     bindings: &Bindings<'_, '_>,
     class: &Class,
-    method: &Method,
-    modes: (bool, bool),
+    invocation: &SelfInvocation<'_>,
+    class_transaction: Option<&Annotation>,
     findings: &mut Vec<Finding>,
 ) {
-    if class.inherits || method.is_private || method.body.is_none() || method.varargs {
-        return;
-    }
-    // No overload resolution is attempted, including inherited overloads.
-    if class
-        .methods
-        .iter()
-        .filter(|candidate| candidate.name == method.name)
-        .count()
-        != 1
-    {
-        return;
-    }
     let file = bindings.file;
-    for (canonical, code, aspectj) in [
+    let method = invocation.method;
+    for (annotation, code, kind, transactional) in [
         (
-            TRANSACTIONAL,
+            invocation.transactional,
             "spring-transactional-self-invocation",
-            modes.1,
+            "transactional",
+            true,
         ),
-        (ASYNC, "spring-async-self-invocation", modes.0),
+        (
+            invocation.asynchronous,
+            "spring-async-self-invocation",
+            "asynchronous",
+            false,
+        ),
     ] {
-        if aspectj {
-            continue;
-        }
-        let Some(annotation) = effective_annotation(bindings, class, method, canonical) else {
+        let Some(annotation) = annotation else {
             continue;
         };
         let mut sites = BTreeSet::new();
-        for caller in class.methods.iter().filter(|caller| !caller.is_static) {
-            if canonical == TRANSACTIONAL
-                && preserves_caller_transaction_context(bindings, class, caller, annotation)
+        for calls in invocation
+            .calls
+            .chunk_by(|left, right| std::ptr::eq(left.0, right.0))
+        {
+            if transactional
+                && preserves_caller_transaction_context(
+                    bindings,
+                    calls[0].0,
+                    annotation,
+                    class_transaction,
+                )
             {
                 continue;
             }
-            sites.extend(self_calls(file, caller, method));
+            sites.extend(calls.iter().map(|&(_, offset)| offset));
         }
         if sites.is_empty() {
             continue;
         }
-        let kind = if canonical == ASYNC {
-            "asynchronous"
-        } else {
-            "transactional"
-        };
         let mut result = finding(
             code,
             file,
@@ -847,39 +999,17 @@ fn self_invocation_findings(
 
 fn preserves_caller_transaction_context(
     bindings: &Bindings<'_, '_>,
-    class: &Class,
     caller: &Method,
     target: &Annotation,
+    class_transaction: Option<&Annotation>,
 ) -> bool {
-    if caller.is_private
-        || caller.is_constructor
-        || caller.annotations.iter().any(|annotation| {
-            bindings.annotation(annotation, "jakarta.annotation.PostConstruct")
-                || bindings.annotation(annotation, "javax.annotation.PostConstruct")
-        })
-    {
+    if caller.is_private || caller.is_constructor || bindings.post_construct(caller) {
         return false;
     }
-    effective_annotation(bindings, class, caller, TRANSACTIONAL)
+    bindings
+        .find_annotation(&caller.annotations, TRANSACTIONAL)
+        .or(class_transaction)
         .is_some_and(|annotation| equivalent_transactions(bindings.file, target, annotation))
-}
-
-fn effective_annotation<'a>(
-    bindings: &Bindings<'_, '_>,
-    class: &'a Class,
-    method: &'a Method,
-    canonical: &str,
-) -> Option<&'a Annotation> {
-    method
-        .annotations
-        .iter()
-        .find(|annotation| bindings.annotation(annotation, canonical))
-        .or_else(|| {
-            class
-                .annotations
-                .iter()
-                .find(|annotation| bindings.annotation(annotation, canonical))
-        })
 }
 
 fn unsupported_return(bindings: &Bindings<'_, '_>, class: &Class, ty: &str) -> bool {
@@ -993,51 +1123,50 @@ fn transaction_settings(
     Some(settings)
 }
 
-fn self_calls(file: &JavaFile<'_>, caller: &Method, target: &Method) -> Vec<usize> {
-    let Some((start, end)) = caller.body else {
-        return Vec::new();
+fn collect_self_calls<'a>(
+    file: &JavaFile<'_>,
+    caller: &'a Method,
+    targets: &mut BTreeMap<&'a str, SelfInvocation<'a>>,
+) {
+    let Some((mut index, end)) = caller.body else {
+        return;
     };
-    let mut result = Vec::new();
-    let mut index = start;
     while index < end {
-        // Inner/local classes and anonymous constructions have a different
-        // receiver. Skip their complete syntax, including constructor callbacks.
-        if matches!(
-            file.text(index),
-            "class" | "interface" | "enum" | "record" | "new"
-        ) {
-            index = skip_nested_expression(file, index, end);
-            continue;
+        let name = file.text(index);
+        match name {
+            // Inner/local classes and anonymous constructions have a different
+            // receiver. Skip their complete syntax, including constructor callbacks.
+            "class" | "interface" | "enum" | "record" | "new" => {
+                index = skip_nested_expression(file, index, end);
+                continue;
+            }
+            "-" if file.text(index + 1) == ">" => {
+                index = skip_lambda(file, index + 2, end);
+                continue;
+            }
+            _ => {}
         }
-        if file.text(index) == "-" && file.text(index + 1) == ">" {
-            index = skip_lambda(file, index + 2, end);
-            continue;
-        }
-        if file.text(index) != target.name || file.text(index + 1) != "(" {
-            index += 1;
-            continue;
-        }
-        let previous = index
-            .checked_sub(1)
-            .map_or("", |previous| file.text(previous));
-        let direct = if previous == "." {
-            index >= 2
-                && file.text(index - 2) == "this"
-                && (index < 3 || !matches!(file.text(index - 3), "." | ":"))
-        } else {
-            !matches!(previous, ":" | "@" | "new" | ">")
-        };
-        let open = index + 1;
-        let Some(&close) = file.pairs.get(&open) else {
-            index += 1;
-            continue;
-        };
-        if direct && argument_count(file, open, close) == target.parameters {
-            result.push(file.tokens[index].start);
+        if file.text(index + 1) == "("
+            && let Some(target) = targets.get_mut(name)
+            && is_direct_self_receiver(file, index)
+            && let Some(&close) = file.pairs.get(&(index + 1))
+            && argument_count(file, index + 1, close) == target.method.parameters
+        {
+            target.calls.push((caller, file.tokens[index].start));
         }
         index += 1;
     }
-    result
+}
+
+fn is_direct_self_receiver(file: &JavaFile<'_>, index: usize) -> bool {
+    match file.text(index.wrapping_sub(1)) {
+        "." => {
+            file.text(index.wrapping_sub(2)) == "this"
+                && !matches!(file.text(index.wrapping_sub(3)), "." | ":")
+        }
+        ":" | "@" | "new" | ">" => false,
+        _ => true,
+    }
 }
 
 fn argument_count(file: &JavaFile<'_>, open: usize, close: usize) -> usize {
