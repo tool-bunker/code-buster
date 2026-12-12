@@ -1,51 +1,51 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-use super::{
-    command_substitution_end, consume_shell_quote, is_assignment_word, is_shell_escape,
-    parameter_expansion_end,
-};
+use super::{WordCursor, command_substitution_end, is_assignment_word, parameter_expansion_end};
 
 pub(super) fn masks_status(code: &str, outside_quotes: &str) -> bool {
     if !code.contains("$(") && !code.contains('`') {
         return false;
     }
-    let mut index = 0;
+    let mut cursor = 0;
     DECLARATION.captures_iter(outside_quotes).any(|capture| {
-        if let Some(boundary) = capture.name("boundary") {
-            while index < boundary.start() {
-                if outside_quotes.as_bytes()[index] == b'\\' {
-                    index += 2;
-                } else if outside_quotes.as_bytes().get(index..index + 2) == Some(b"${") {
-                    index = parameter_expansion_end(code.as_bytes(), index).unwrap_or(code.len());
-                } else {
-                    index += 1;
-                }
-            }
-            if index > boundary.start() {
-                return false;
-            }
-            let prefix = &code[..boundary.start()];
-            if prefix
-                .bytes()
-                .rev()
-                .take_while(|byte| *byte == b'\\')
-                .count()
-                % 2
-                == 1
-                || (boundary.as_str() == "{"
-                    && prefix.as_bytes().last().is_some_and(|byte| {
-                        !byte.is_ascii_whitespace() && !matches!(byte, b';' | b'(' | b')')
-                    }))
-            {
-                return false;
-            }
-        }
-        let Some(declaration) = capture.get(0) else {
-            return false;
-        };
-        arguments_mask_status(code[declaration.end()..].trim_start())
+        capture.name("boundary").is_none_or(|boundary| {
+            declaration_boundary(
+                code.as_bytes(),
+                outside_quotes.as_bytes(),
+                &mut cursor,
+                boundary,
+            )
+        }) && capture.get(0).is_some_and(|declaration| {
+            arguments_mask_status(code[declaration.end()..].trim_start())
+        })
     })
+}
+
+fn declaration_boundary(
+    code: &[u8],
+    masked: &[u8],
+    cursor: &mut usize,
+    boundary: regex::Match<'_>,
+) -> bool {
+    let at = boundary.start();
+    // Both escapes and parameter expansions advance past their contents.
+    // A candidate behind the cursor therefore cannot be a separator.
+    while *cursor < at {
+        *cursor = match &masked[*cursor..] {
+            [b'\\', ..] => *cursor + 2,
+            [b'$', b'{', ..] => parameter_expansion_end(code, *cursor).unwrap_or(code.len()),
+            _ => *cursor + 1,
+        };
+    }
+    *cursor == at && (boundary.as_str() != "{" || standalone_brace(code, at))
+}
+
+fn standalone_brace(code: &[u8], at: usize) -> bool {
+    code.get(at + 1).is_some_and(u8::is_ascii_whitespace)
+        && code[..at]
+            .last()
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b';' | b'(' | b')'))
 }
 
 fn arguments_mask_status(mut arguments: &str) -> bool {
@@ -71,66 +71,66 @@ fn arguments_mask_status(mut arguments: &str) -> bool {
 }
 
 pub(super) fn declaration_word_end(word: &str) -> usize {
-    let bytes = word.as_bytes();
-    let mut quote = None;
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if is_shell_escape(byte, quote) {
-            index += 2;
-            continue;
-        }
-        if quote != Some(b'\'') {
-            let expansion_end = match bytes.get(index..index + 2) {
-                Some(b"$(") => command_substitution_end(bytes, index),
-                Some(b"${") => parameter_expansion_end(bytes, index),
-                _ => None,
-            };
-            if let Some(end) = expansion_end {
-                index = end;
+    unquoted_word_bytes(word, true)
+        .find(|&(_, byte)| {
+            byte.is_ascii_whitespace() || matches!(byte, b';' | b'&' | b'|' | b'<' | b'>')
+        })
+        .map_or(word.len(), |(index, _)| index)
+}
+
+pub(super) fn unquoted_word_bytes(
+    word: &str,
+    stop_at_unclosed_expansion: bool,
+) -> impl Iterator<Item = (usize, u8)> + '_ {
+    let mut cursor = WordCursor::new(word);
+    let incomplete = stop_at_unclosed_expansion.then_some(word.len());
+    std::iter::from_fn(move || {
+        while let Some(token) = cursor.next() {
+            if token.expands()
+                && let Some(end) = skip_dollar_expansion(cursor.bytes, token.index, incomplete)
+            {
+                cursor.index = end;
                 continue;
             }
-            if matches!(bytes.get(index..index + 2), Some(b"$(" | b"${")) {
-                return bytes.len();
+            if token.unquoted {
+                return Some((token.index, token.byte));
             }
         }
-        if consume_shell_quote(byte, &mut quote) {
-            index += 1;
-            continue;
-        }
-        if byte.is_ascii_whitespace() || matches!(byte, b';' | b'&' | b'|' | b'<' | b'>') {
-            return index;
-        }
-        index += 1;
+        None
+    })
+}
+
+fn skip_dollar_expansion(bytes: &[u8], at: usize, incomplete: Option<usize>) -> Option<usize> {
+    match bytes.get(at..at + 2) {
+        Some(b"$(") => command_substitution_end(bytes, at),
+        Some(b"${") => parameter_expansion_end(bytes, at),
+        _ => return None,
     }
-    bytes.len()
+    .or(incomplete)
 }
 
 fn has_command_substitution(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let mut quote = None;
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if is_shell_escape(byte, quote) {
-            index += 2;
-            continue;
+    let mut cursor = WordCursor::new(value);
+    // Unlike word splitting, this scan must see executable substitutions
+    // nested in parameter defaults and arithmetic expressions.
+    while let Some(token) = cursor.next() {
+        if token.expands() && substitution_starts_here(cursor.bytes, token.index, token.byte) {
+            return true;
         }
-        if quote != Some(b'\'') {
-            if bytes.get(index..index + 2) == Some(b"$(")
-                && bytes.get(index + 2) != Some(&b'(')
-                && command_substitution_end(bytes, index).is_some()
-            {
-                return true;
-            }
-            if byte == b'`' && backtick_end(bytes, index).is_some() {
-                return true;
-            }
-        }
-        consume_shell_quote(byte, &mut quote);
-        index += 1;
     }
     false
+}
+
+fn substitution_starts_here(bytes: &[u8], at: usize, byte: u8) -> bool {
+    match byte {
+        b'`' => backtick_end(bytes, at).is_some(),
+        b'$' => {
+            bytes.get(at + 1) == Some(&b'(')
+                && bytes.get(at + 2) != Some(&b'(')
+                && command_substitution_end(bytes, at).is_some()
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn backtick_end(bytes: &[u8], opening: usize) -> Option<usize> {

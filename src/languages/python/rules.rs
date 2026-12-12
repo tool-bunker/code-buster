@@ -717,9 +717,7 @@ fn report_function_name(
         return;
     };
     if !name.chars().any(|character| character.is_ascii_uppercase())
-        || HTTP_REQUEST_HANDLER_METHOD.is_match(name)
-        || PYTHON_TEST_LIFECYCLE_METHOD.is_match(name)
-        || PYTHON_VISITOR_METHOD.is_match(name)
+        || CONVENTIONAL_FUNCTION_NAME.is_match(name)
     {
         return;
     }
@@ -731,14 +729,12 @@ fn report_function_name(
     {
         return;
     }
-    add_finding(
-        disabled,
-        findings,
-        path,
+    findings.push(finding(
         "py-function-naming",
+        path,
         current.number(),
         "function name is not lower_snake_case",
-    );
+    ));
 }
 
 fn report_mutable_default(
@@ -1261,48 +1257,42 @@ fn report_subprocess_safety(
     let Some(run) = SUBPROCESS_RUN_CALL.find(&call) else {
         return;
     };
-    let open = run.end() - 1;
-    let Some(arguments) = parenthesized_body(&call, open) else {
+    let Some((arguments, suffix)) = delimited_parts(&call, run.end() - 1) else {
         return;
     };
+    let (explicit_check, bounded) = subprocess_safety_keywords(arguments);
+    let checks_returncode = suffix.trim_start().starts_with(".check_returncode(");
+    let unchecked_discard =
+        call[..run.start()].trim().is_empty() && !explicit_check && !checks_returncode;
+    // A discarded unchecked result takes precedence, even when that rule is disabled.
+    let (rule, message) = if unchecked_discard {
+        (
+            "py-subprocess-run-unchecked",
+            "discarded subprocess result does not make exit-code handling explicit",
+        )
+    } else if !bounded && !state.subprocess_timeout_reported {
+        state.subprocess_timeout_reported = true;
+        (
+            "py-subprocess-no-timeout",
+            "subprocess call has no execution timeout",
+        )
+    } else {
+        return;
+    };
+    add_finding(disabled, findings, path, rule, current.number(), message);
+}
+
+fn subprocess_safety_keywords(arguments: &str) -> (bool, bool) {
     let mut explicit_check = false;
     let mut bounded = false;
-    for argument in python_call_arguments(arguments) {
-        let Some((name, value)) = argument.split_once('=') else {
-            continue;
-        };
+    for (name, value) in python_call_arguments(arguments).filter_map(|arg| arg.split_once('=')) {
         match name.trim() {
             "check" => explicit_check = true,
             "timeout" => bounded = value.trim() != "None",
             _ => {}
         }
     }
-    let checks_returncode = suffix_after_matching_delimiter(&call, open)
-        .is_some_and(|suffix| suffix.trim_start().starts_with(".check_returncode("));
-    let unchecked_discard =
-        call[..run.start()].trim().is_empty() && !explicit_check && !checks_returncode;
-    if unchecked_discard {
-        add_finding(
-            disabled,
-            findings,
-            path,
-            "py-subprocess-run-unchecked",
-            current.number(),
-            "discarded subprocess result does not make exit-code handling explicit",
-        );
-        return;
-    }
-    if !bounded && !state.subprocess_timeout_reported {
-        state.subprocess_timeout_reported = true;
-        add_finding(
-            disabled,
-            findings,
-            path,
-            "py-subprocess-no-timeout",
-            current.number(),
-            "subprocess call has no execution timeout",
-        );
-    }
+    (explicit_check, bounded)
 }
 
 fn report_open_without_encoding(
@@ -1817,7 +1807,7 @@ fn top_level_identifier_occurs(source: &str, identifier: &str) -> bool {
     token_start.is_some_and(|start| &masked[start..] == identifier)
 }
 
-fn suffix_after_matching_delimiter(source: &str, open: usize) -> Option<&str> {
+fn matching_delimiter(source: &str, open: usize) -> Option<usize> {
     let masked = mask_strings(source);
     let mut depth = 0_isize;
     for (relative, character) in masked[open..].char_indices() {
@@ -1826,13 +1816,23 @@ fn suffix_after_matching_delimiter(source: &str, open: usize) -> Option<&str> {
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return source.get(open + relative + 1..);
+                    return Some(open + relative);
                 }
             }
             _ => {}
         }
     }
     None
+}
+
+fn suffix_after_matching_delimiter(source: &str, open: usize) -> Option<&str> {
+    let close = matching_delimiter(source, open)?;
+    source.get(close + 1..)
+}
+
+fn delimited_parts(source: &str, open: usize) -> Option<(&str, &str)> {
+    let close = matching_delimiter(source, open)?;
+    Some((source.get(open + 1..close)?, source.get(close + 1..)?))
 }
 
 fn sum_uses_empty_list_start(source: &str) -> bool {
@@ -1844,21 +1844,8 @@ fn sum_uses_empty_list_start(source: &str) -> bool {
 }
 
 fn parenthesized_body(source: &str, open: usize) -> Option<&str> {
-    let masked = mask_strings(source);
-    let mut depth = 0_isize;
-    for (relative, character) in masked[open..].char_indices() {
-        match character {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return source.get(open + 1..open + relative);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    let close = matching_delimiter(source, open)?;
+    source.get(open + 1..close)
 }
 
 fn top_level_second_argument(source: &str) -> Option<&str> {
@@ -1968,24 +1955,31 @@ fn analyze_structured_python_rules(
         findings,
     );
     report_unclosed_resources(path, lines, sanitized, disabled, findings);
-    return_closed_resource::report(
-        path,
-        lines,
-        sanitized,
-        expression_continuations,
-        declarations,
-        disabled,
-        findings,
-    );
-    loop_closure_capture::report(
-        path,
-        lines,
-        sanitized,
-        expression_continuations,
-        declarations,
-        disabled,
-        findings,
-    );
+    if !declarations.is_empty() {
+        let closed_resource = return_closed_resource::is_candidate(sanitized, disabled);
+        let loop_capture =
+            loop_closure_capture::is_candidate(sanitized, declarations.len(), disabled);
+        if closed_resource || loop_capture {
+            let index = return_closed_resource::ScopeIndex::new(
+                lines,
+                sanitized,
+                expression_continuations,
+                declarations,
+            );
+            if closed_resource {
+                return_closed_resource::report(path, &index, findings);
+            }
+            if loop_capture {
+                loop_closure_capture::report(
+                    path,
+                    lines,
+                    expression_continuations,
+                    &index,
+                    findings,
+                );
+            }
+        }
+    }
     report_finally_control_flow(path, lines, sanitized, disabled, findings);
     report_unbounded_retry_loops(path, lines, sanitized, disabled, findings);
     report_destroyed_tracebacks(path, lines, sanitized, disabled, findings);
@@ -3858,13 +3852,12 @@ static PYTHON_TEST_DIRECTORY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|/)(?:test|tests|__tests__)(?:/|$)").unwrap());
 static NOQA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)#\s*noqa\b(?:\s*:\s*([A-Z0-9_,\s]+))?").unwrap());
-static HTTP_REQUEST_HANDLER_METHOD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^do_(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|CONNECT|TRACE)$").unwrap()
+static CONVENTIONAL_FUNCTION_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:do_(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|CONNECT|TRACE)$|(?:setUp|tearDown)(?:Class|Module)?$|(?:visit|leave)_[A-Z])",
+    )
+    .unwrap()
 });
-static PYTHON_TEST_LIFECYCLE_METHOD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:setUp|tearDown)(?:Class|Module)?$").unwrap());
-static PYTHON_VISITOR_METHOD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:visit|leave)_[A-Z]").unwrap());
 static EXPECTED_OPEN_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:with\s+)?(?:(?:self\.)?assertRaises|pytest\.raises)\(\s*(?:FileNotFoundError|PermissionError|IsADirectoryError)\s*\)\s*:\s*$").unwrap()
 });
@@ -4204,6 +4197,8 @@ cursor.execute(\"SELECT id FROM jobs WHERE id = %s\", (job_id,))\n\
 def do_GET(self):\n\
     pass\n\
 def setUp(self):\n\
+    pass\n\
+def visit_Name(self):\n\
     pass\n"
                 .to_owned(),
         )]);
@@ -5243,6 +5238,18 @@ example = 'sum(groups, [])'
                 "subprocess.run (\n    command,\n    check=False,  # deliberate exit policy\n    timeout=5,\n)\n",
                 None,
             ),
+            (
+                "subprocess.run(command); subprocess.run(command, check=True, timeout=5)\n",
+                Some("py-subprocess-run-unchecked"),
+            ),
+            (
+                "subprocess.run(command, check=True); subprocess.run(command)\n",
+                Some("py-subprocess-no-timeout"),
+            ),
+            (
+                "subprocess.run(command, check=True, timeout=5); subprocess.run(command)\n",
+                None,
+            ),
             ("example = \"subprocess.run(command, check=True)\"\n", None),
         ] {
             let sources = BTreeMap::from([("process.py".to_owned(), source.to_owned())]);
@@ -5286,6 +5293,31 @@ example = 'sum(groups, [])'
                 );
             }
         }
+    }
+
+    #[test]
+    fn unchecked_subprocess_does_not_consume_the_file_timeout_finding() {
+        let sources = BTreeMap::from([(
+            "process.py".to_owned(),
+            "subprocess.run(command)\nresult = subprocess.run(command, check=False)\nother = subprocess.run(command, check=True)\n"
+                .to_owned(),
+        )]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let timeout = "py-subprocess-no-timeout";
+        let unchecked = "py-subprocess-run-unchecked";
+        let all = analyze_with_functions(&context, &[], None);
+        for (rule, line) in [(unchecked, 1), (timeout, 2)] {
+            let selected = analyze_with_functions(&context, &[], Some(rule));
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].line, line);
+            assert!(all.contains(&selected[0]));
+        }
+        assert_eq!(
+            all.iter()
+                .filter(|finding| finding.code == timeout || finding.code == unchecked)
+                .count(),
+            2,
+        );
     }
 
     #[test]

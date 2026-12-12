@@ -15,8 +15,10 @@ fn groups_direct_small_writes_by_loop_and_writer_with_stable_advisory_data() {
     let source = r#"use std::{fs::File, io::Write};
 fn save(mut file: File, mut other: File, bytes: &[u8]) -> std::io::Result<()> {
     for &byte in bytes {
+        file.write_all(bytes)?;
         file.write_all(&[byte])?;
         file.write_all(b"\n")?;
+        writeln!(file)?;
         other.write_all(&[0u8, 1, b'\n'])?;
     }
     for _ in 0..10 { file.write_all(b"tail")?; }
@@ -29,7 +31,7 @@ fn save(mut file: File, mut other: File, bytes: &[u8]) -> std::io::Result<()> {
             .iter()
             .map(|finding| finding.line)
             .collect::<Vec<_>>(),
-        [4, 6, 8]
+        [5, 8, 10]
     );
     for finding in reported {
         assert_eq!(finding.path, "src/output.rs");
@@ -274,6 +276,34 @@ fn save() {
     let reported = findings(source);
     assert_eq!(reported.len(), 1);
     assert_eq!(reported[0].line, 5);
+}
+
+#[test]
+fn generic_shadowing_depends_on_the_referenced_file_path() {
+    let reports = |ty| {
+        findings(&format!(
+            "use std::fs::File;\nfn save<T: Outer<Inner>, File: Custom>(file: &mut {ty}) {{\n    for _ in items {{ file.write_all(b\"ok\")?; }}\n}}"
+        ))
+    };
+    assert!(reports("File").is_empty());
+    let reported = reports("std::fs::File");
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].path, "src/output.rs");
+    assert_eq!(reported[0].line, 3);
+    assert_eq!(reported[0].confidence, "high");
+}
+
+#[test]
+fn standard_library_members_cannot_rebind_the_standard_crate_root() {
+    let reports = |ty| {
+        findings(&format!(
+            "use ::std::io as std;\nfn save(file: &mut {ty}) {{\n    for _ in items {{ file.write_all(b\"ok\")?; }}\n}}"
+        ))
+    };
+    assert!(reports("std::fs::File").is_empty());
+    let reported = reports("::std::fs::File");
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].line, 3);
 }
 
 #[test]

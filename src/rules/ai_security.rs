@@ -22,7 +22,7 @@ fn prompt_injection_instructions(context: &SourceAnalysisContext<'_>) -> Vec<Fin
             continue;
         }
         if path.ends_with(".py") {
-            findings.extend(python_prompt_injection_instructions(path, source));
+            python_prompt_injection_instructions(path, source, &mut findings);
             continue;
         }
         for (index, line) in source.split('\n').enumerate() {
@@ -52,12 +52,11 @@ fn prompt_injection_instructions(context: &SourceAnalysisContext<'_>) -> Vec<Fin
 // Python detector tables and docstrings are not themselves prompt construction.
 // Select literal-bearing statements, rather than trusting defensive file names or
 // nearby prose. Unknown collection flows deliberately remain unresolved.
-fn python_prompt_injection_instructions(path: &str, source: &str) -> Vec<Finding> {
-    let lines = source.split('\n').collect::<Vec<_>>();
-    let mut findings = Vec::new();
+fn python_prompt_injection_instructions(path: &str, source: &str, findings: &mut Vec<Finding>) {
     let mut last_line = None;
-    for literal in python_prompt_literals(source) {
-        let text = &source[literal.content.clone()];
+    scan_python_prompt_literals(source, |literal| {
+        let text_start = literal.content.start;
+        let text = &source[literal.content];
         let mut line = literal.line;
         let mut offset = 0;
         for instruction in INSTRUCTION.find_iter(text) {
@@ -66,16 +65,26 @@ fn python_prompt_injection_instructions(path: &str, source: &str) -> Vec<Finding
                 .filter(|byte| *byte == b'\n')
                 .count();
             offset = instruction.start();
+            if last_line == Some(line) {
+                continue;
+            }
             let start = text[..instruction.start()]
                 .rfind('\n')
                 .map_or(0, |at| at + 1);
             let end = text[instruction.start()..]
                 .find('\n')
                 .map_or(text.len(), |at| instruction.start() + at);
-            if last_line == Some(line) || DEFENSIVE_INSTRUCTION.is_match(&text[start..end]) {
+            if DEFENSIVE_INSTRUCTION.is_match(&text[start..end]) {
                 continue;
             }
             last_line = Some(line);
+            // Evidence is the whole physical source line, not just the literal.
+            let snippet_start = source[..text_start + start]
+                .rfind('\n')
+                .map_or(0, |at| at + 1);
+            let snippet_end = source[text_start + end..]
+                .find('\n')
+                .map_or(source.len(), |at| text_start + end + at);
             findings.push(finding(
                 "ai-prompt-injection-instruction",
                 path,
@@ -83,12 +92,11 @@ fn python_prompt_injection_instructions(path: &str, source: &str) -> Vec<Finding
                 "prompt contains an instruction commonly used to override trusted directions"
                     .to_owned(),
                 "high",
-                lines[line - 1].trim().to_owned(),
+                source[snippet_start..snippet_end].trim().to_owned(),
                 Vec::new(),
             ));
         }
-    }
-    findings
+    });
 }
 
 struct PythonPromptLiteral {
@@ -97,13 +105,12 @@ struct PythonPromptLiteral {
     quote_width: usize,
 }
 
-fn python_prompt_literals(source: &str) -> Vec<PythonPromptLiteral> {
+fn scan_python_prompt_literals(source: &str, mut emit: impl FnMut(PythonPromptLiteral)) {
     // The shared generic mask does not recognize Python '#' comments. Keep the
     // same byte-preserving quoted/triple-quoted convention, but tokenize those
     // comments here so quotes in comments cannot open a multiline literal.
     let bytes = source.as_bytes();
     let mut code = bytes.to_vec();
-    let mut selected = Vec::new();
     let mut literals = Vec::new();
     let mut start = 0;
     let mut index = 0;
@@ -112,16 +119,17 @@ fn python_prompt_literals(source: &str) -> Vec<PythonPromptLiteral> {
     while index < bytes.len() {
         match bytes[index] {
             b'#' => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    code[index] = b' ';
-                    index += 1;
-                }
+                let tail = &mut code[index..];
+                let width = tail
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .unwrap_or(tail.len());
+                tail[..width].fill(b' ');
+                index += width;
             }
             b'\'' | b'"' => {
                 let opening = index;
-                if let Some(literal) = scan_python_prompt_literal(bytes, &mut index, &mut line) {
-                    literals.push(literal);
-                }
+                literals.extend(scan_python_prompt_literal(bytes, &mut index, &mut line));
                 for line in code[opening..index].split_mut(|byte| *byte == b'\n') {
                     line.fill(b' ');
                 }
@@ -145,7 +153,7 @@ fn python_prompt_literals(source: &str) -> Vec<PythonPromptLiteral> {
                         source,
                         &code[start..index],
                         &mut literals,
-                        &mut selected,
+                        &mut emit,
                     );
                     start = index + 1;
                 }
@@ -155,8 +163,7 @@ fn python_prompt_literals(source: &str) -> Vec<PythonPromptLiteral> {
             _ => index += 1,
         }
     }
-    select_python_prompt_literals(source, &code[start..], &mut literals, &mut selected);
-    selected
+    select_python_prompt_literals(source, &code[start..], &mut literals, &mut emit);
 }
 
 fn scan_python_prompt_literal(
@@ -199,7 +206,7 @@ fn select_python_prompt_literals(
     source: &str,
     code: &[u8],
     literals: &mut Vec<PythonPromptLiteral>,
-    selected: &mut Vec<PythonPromptLiteral>,
+    emit: &mut impl FnMut(PythonPromptLiteral),
 ) {
     if literals.is_empty() {
         return;
@@ -207,19 +214,21 @@ fn select_python_prompt_literals(
     // INVARIANT: only complete quoted/comment spans are replaced with ASCII
     // spaces; statement boundaries and all remaining source bytes stay UTF-8.
     let code = std::str::from_utf8(code).expect("ASCII masking preserves UTF-8");
-    let message_role = literals.windows(2).any(|pair| {
-        &source[pair[0].content.clone()] == "role"
-            && matches!(
-                &source[pair[1].content.clone()],
-                "system" | "developer" | "user" | "assistant"
-            )
-            && source[pair[0].content.end + pair[0].quote_width
-                ..pair[1].content.start - pair[1].quote_width]
-                .trim()
-                == ":"
-    });
-    if PYTHON_PROMPT_TARGET.is_match(code) || PYTHON_SCALAR_TEXT.is_match(code) || message_role {
-        selected.append(literals);
+    if PYTHON_PROMPT_TARGET.is_match(code)
+        || PYTHON_SCALAR_TEXT.is_match(code)
+        || literals.windows(2).any(|pair| {
+            &source[pair[0].content.clone()] == "role"
+                && matches!(
+                    &source[pair[1].content.clone()],
+                    "system" | "developer" | "user" | "assistant"
+                )
+                && source[pair[0].content.end + pair[0].quote_width
+                    ..pair[1].content.start - pair[1].quote_width]
+                    .trim()
+                    == ":"
+        })
+    {
+        literals.drain(..).for_each(emit);
     } else {
         literals.clear();
     }
@@ -562,6 +571,10 @@ content = \
                 .map(|finding| finding.line)
                 .collect::<Vec<_>>(),
             vec![7, 8, 10, 11, 12, 14]
+        );
+        assert_eq!(
+            findings[3].snippet,
+            fixture.sources["agent.py"].lines().nth(10).unwrap()
         );
     }
 

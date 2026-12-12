@@ -65,6 +65,16 @@ fn retains_line_locations_across_pipeline_continuations_and_crlf() {
 }
 
 #[test]
+fn carries_stderr_pipeline_targets_but_not_boolean_or_across_lines() {
+    let source = "#!/bin/bash\nproducer |&\nwhile read line; do\n  last=$line\ndone\nprintf '%s' \"$last\"\n";
+    let result = findings(source);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].line, 3);
+    assert_eq!(result[0].code_flow[1].line, 6);
+    assert!(findings(&source.replace("|&", "||")).is_empty());
+}
+
+#[test]
 fn groups_independent_changed_bindings_with_both_evidence_locations() {
     let source = "#!/bin/sh\nproducer | while read line; do\n  count=changed\n  last=changed\ndone\nprintf '%s %s' \"$count\" \"$last\"\n";
     let result = findings(source);
@@ -76,6 +86,21 @@ fn groups_independent_changed_bindings_with_both_evidence_locations() {
             .map(|step| step.line)
             .collect::<Vec<_>>(),
         [3, 6, 4, 6]
+    );
+}
+
+#[test]
+fn preserves_reads_before_overwrites_and_sorts_evidence_by_binding() {
+    let source = "#!/bin/bash\nproducer | while read line; do\n kept=$line\n copied=$line\n replaced=$line\ndone\ncopied=\"$(printf '%s' \"$copied\")\"\nread -r replaced\nunset -f kept\nprintf '%s %s' \"$kept\" \"$replaced\"\n";
+    let result = findings(source);
+    assert_eq!(result.len(), 1);
+    assert_eq!(
+        result[0]
+            .code_flow
+            .iter()
+            .map(|step| step.line)
+            .collect::<Vec<_>>(),
+        [4, 7, 3, 10]
     );
 }
 
@@ -242,6 +267,15 @@ fn masks_examples_and_resolves_quoted_command_substitution_reads() {
         1
     );
     assert!(findings(&format!("{body}printf '%s' \"$(printf '%s' '$last')\"\n")).is_empty());
+    for command in [
+        "printf '%s' \"$(printf '%s' \"${missing:-$last}\")\"",
+        "printf '%s' `hostname` \"${last}\"",
+    ] {
+        let result = findings(&format!("{body}{command}\n"));
+        assert_eq!(result.len(), 1, "{command}");
+        assert_eq!(result[0].code_flow[1].line, 5);
+    }
+    assert!(findings(&format!("{body}printf '%s' `hostname` '$last'\n")).is_empty());
 }
 
 #[test]

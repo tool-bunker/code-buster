@@ -1,6 +1,6 @@
 use super::{
-    BTreeSet, COMPOUND_HEADER, Cow, Finding, Range, add_finding, first_call_argument,
-    identifier_token_occurs, leading_indent, python_call_arguments,
+    BTreeSet, COMPOUND_HEADER, Cow, Finding, Range, finding, first_call_argument,
+    identifier_token_occurs, is_python_token_boundary, leading_indent, python_call_arguments,
     suffix_after_matching_delimiter,
 };
 
@@ -11,6 +11,7 @@ pub(super) struct Statement<'a> {
     pub(super) indent: usize,
     pub(super) code: Cow<'a, str>,
     pub(super) scope: usize,
+    pub(super) binding_scope: usize,
 }
 
 pub(super) struct Scope {
@@ -20,6 +21,29 @@ pub(super) struct Scope {
     shadows_open: bool,
 }
 
+pub(super) struct ScopeIndex<'a> {
+    pub(super) statements: Vec<Statement<'a>>,
+    pub(super) scopes: Vec<Scope>,
+    pub(super) escaped_bindings: BTreeSet<String>,
+}
+
+impl<'a> ScopeIndex<'a> {
+    pub(super) fn new(
+        raw: &[&str],
+        sanitized: &'a [String],
+        continuations: &[bool],
+        declarations: &[(usize, Range<usize>)],
+    ) -> Self {
+        let mut statements = logical_statements(raw, sanitized, continuations);
+        let (scopes, escaped_bindings) = index_scopes(&mut statements, declarations);
+        Self {
+            statements,
+            scopes,
+            escaped_bindings,
+        }
+    }
+}
+
 struct Resource<'a> {
     name: &'a str,
     indent: usize,
@@ -27,152 +51,180 @@ struct Resource<'a> {
     scope: usize,
 }
 
-pub(super) fn report(
-    path: &str,
-    raw: &[&str],
-    sanitized: &[String],
-    continuations: &[bool],
-    declarations: &[(usize, Range<usize>)],
-    disabled: &BTreeSet<&'static str>,
-    findings: &mut Vec<Finding>,
-) {
-    if disabled.contains(RULE) || declarations.is_empty() {
-        return;
+#[derive(Default)]
+struct ResourceReturns<'a> {
+    active: Vec<Resource<'a>>,
+    valid: Vec<bool>,
+    returns: Vec<(usize, usize)>,
+}
+
+impl<'a> ResourceReturns<'a> {
+    fn leave_contexts(&mut self, indent: usize) {
+        while self
+            .active
+            .last()
+            .is_some_and(|resource| indent <= resource.indent)
+        {
+            self.active.pop();
+        }
     }
-    if !sanitized.iter().any(|line| line.contains("open"))
-        || !sanitized
-            .iter()
-            .any(|line| line.trim_start().starts_with("with"))
-    {
-        return;
-    }
-    let mut statements = logical_statements(raw, sanitized, continuations);
-    let (scopes, escaped_bindings) = index_scopes(&mut statements, declarations);
-    let mut resources: Vec<Resource<'_>> = Vec::new();
-    let mut valid_resources = Vec::new();
-    // Delay reporting until the suite ends: a later loop iteration can reach
-    // an earlier return after a textual rebinding below it.
-    let mut returns = Vec::new();
-    for statement in &statements {
-        let code = statement.code.trim();
-        resources.retain(|resource| statement.indent > resource.indent);
-        let binding_scope = if is_scope_header(code) {
-            scopes[statement.scope].parent.unwrap_or(statement.scope)
-        } else {
-            statement.scope
-        };
-        resources.retain(|resource| {
-            let rebound = resource.scope == binding_scope && may_bind_name(code, resource.name);
-            if rebound {
-                valid_resources[resource.id] = false;
+
+    fn invalidate(&mut self, scope: usize, mut rebinds: impl FnMut(&str) -> bool) {
+        self.active.retain(|resource| {
+            if resource.scope != scope || !rebinds(resource.name) {
+                return true;
             }
-            !rebound
+            self.valid[resource.id] = false;
+            false
         });
-        if !scopes[statement.scope].function {
-            continue;
+    }
+
+    fn record_return(&mut self, statement: &Statement<'_>, name: &str) {
+        if let Some(resource) = self
+            .active
+            .iter()
+            .find(|resource| resource.scope == statement.scope && resource.name == name)
+        {
+            self.returns.push((resource.id, statement.line + 1));
         }
-        if let Some(name) = returned_identifier(code) {
-            for resource in &resources {
-                if resource.scope == statement.scope && resource.name == name {
-                    returns.push((resource.id, statement.line + 1));
-                    break;
-                }
-            }
-        }
-        if !builtin_open_visible(&scopes, statement.scope) {
-            continue;
-        }
-        let Some(contexts) = with_contexts(code) else {
-            continue;
-        };
+    }
+
+    fn enter_contexts(
+        &mut self,
+        statement: &Statement<'_>,
+        contexts: &'a str,
+        escaped_bindings: &BTreeSet<String>,
+    ) {
         for context in python_call_arguments(contexts) {
-            // Later context managers can overwrite an earlier target.
-            resources.retain(|resource| {
-                let rebound = resource.scope == statement.scope
-                    && (context_binds_name(context, resource.name)
-                        || assignment_binds_name(context, resource.name));
-                if rebound {
-                    valid_resources[resource.id] = false;
-                }
-                !rebound
+            // Later items can overwrite a target established earlier in the same header.
+            self.invalidate(statement.scope, |name| {
+                context_binds_name(context, name) || assignment_binds_name(context, name)
             });
             if let Some(name) = open_context_target(context)
                 && !escaped_bindings.contains(name)
             {
-                resources.push(Resource {
+                self.active.push(Resource {
                     name,
                     indent: statement.indent,
                     scope: statement.scope,
-                    id: valid_resources.len(),
+                    id: self.valid.len(),
                 });
-                valid_resources.push(true);
+                self.valid.push(true);
             }
         }
     }
-    for (resource, line) in returns {
-        if valid_resources[resource] {
-            add_finding(
-                disabled,
-                findings,
-                path,
-                RULE,
-                line,
-                "returned file handle is closed when its with block exits",
-            );
+
+    fn report(self, path: &str, findings: &mut Vec<Finding>) {
+        // A later loop iteration can reach an earlier return after a textual rebinding.
+        for (resource, line) in self.returns {
+            if self.valid[resource] {
+                findings.push(finding(
+                    RULE,
+                    path,
+                    line,
+                    "returned file handle is closed when its with block exits",
+                ));
+            }
         }
     }
 }
 
-pub(super) fn logical_statements<'a>(
+pub(super) fn is_candidate(sanitized: &[String], disabled: &BTreeSet<&'static str>) -> bool {
+    !disabled.contains(RULE)
+        && sanitized.iter().any(|line| line.contains("open"))
+        && sanitized
+            .iter()
+            .any(|line| line.trim_start().starts_with("with"))
+}
+
+pub(super) fn report(path: &str, index: &ScopeIndex<'_>, findings: &mut Vec<Finding>) {
+    let mut resources = ResourceReturns::default();
+    for statement in &index.statements {
+        let code = statement.code.trim();
+        resources.leave_contexts(statement.indent);
+        resources.invalidate(statement.binding_scope, |name| may_bind_name(code, name));
+        let scope = &index.scopes[statement.scope];
+        if !scope.function {
+            continue;
+        }
+        if let Some(name) = returned_identifier(code) {
+            resources.record_return(statement, name);
+        }
+        if !scope.shadows_open
+            && let Some(contexts) = with_contexts(code)
+        {
+            resources.enter_contexts(statement, contexts, &index.escaped_bindings);
+        }
+    }
+    resources.report(path, findings);
+}
+
+pub(super) fn logical_statement_end(
+    start: usize,
+    continuations: &[bool],
+    has_backslash: impl Fn(usize) -> bool,
+) -> usize {
+    (start + 1..continuations.len())
+        .find(|&line| !continuations[line] && !has_backslash(line - 1))
+        .unwrap_or(continuations.len())
+}
+
+fn binding_whitespace(character: char) -> char {
+    match character {
+        '\t' | '\r' | '\x0c' => ' ',
+        _ => character,
+    }
+}
+
+fn logical_code(lines: &[String]) -> Cow<'_, str> {
+    if let [line] = lines {
+        let line = line.trim();
+        return if line.contains(['\t', '\r', '\x0c']) {
+            Cow::Owned(line.replace(['\t', '\r', '\x0c'], " "))
+        } else {
+            Cow::Borrowed(line)
+        };
+    }
+    let mut code = String::new();
+    for line in lines {
+        code.extend(
+            line.trim()
+                .trim_end_matches('\\')
+                .chars()
+                .map(binding_whitespace),
+        );
+        code.push(' ');
+    }
+    Cow::Owned(code)
+}
+
+fn logical_statements<'a>(
     raw: &[&str],
     sanitized: &'a [String],
     continuations: &[bool],
 ) -> Vec<Statement<'a>> {
     let mut statements = Vec::new();
-    let mut index = 0;
-    while index < sanitized.len() {
-        let start = index;
-        let mut end = index + 1;
-        while end < sanitized.len()
-            && (continuations[end] || sanitized[end - 1].trim_end().ends_with('\\'))
-        {
-            end += 1;
-        }
-        let code = if end == start + 1 {
-            let line = sanitized[start].trim();
-            if line.contains(['\t', '\r', '\x0c']) {
-                Cow::Owned(line.replace(['\t', '\r', '\x0c'], " "))
-            } else {
-                Cow::Borrowed(line)
-            }
-        } else {
-            let mut code = String::new();
-            for line in &sanitized[start..end] {
-                code.extend(line.trim().trim_end_matches('\\').chars().map(|character| {
-                    if matches!(character, '\t' | '\r' | '\x0c') {
-                        ' '
-                    } else {
-                        character
-                    }
-                }));
-                code.push(' ');
-            }
-            Cow::Owned(code)
-        };
+    let mut start = 0;
+    while start < sanitized.len() {
+        let end = logical_statement_end(start, continuations, |line| {
+            sanitized[line].trim_end().ends_with('\\')
+        });
+        let code = logical_code(&sanitized[start..end]);
         if !code.trim().is_empty() {
             statements.push(Statement {
                 line: start,
                 indent: leading_indent(raw[start]),
                 code,
                 scope: 0,
+                binding_scope: 0,
             });
         }
-        index = end;
+        start = end;
     }
     statements
 }
 
-pub(super) fn index_scopes(
+fn index_scopes(
     statements: &mut [Statement<'_>],
     declarations: &[(usize, Range<usize>)],
 ) -> (Vec<Scope>, BTreeSet<String>) {
@@ -186,78 +238,94 @@ pub(super) fn index_scopes(
     let mut escaped_bindings = BTreeSet::new();
     let mut declarations = declarations.iter().peekable();
     for statement in statements {
-        while let Some(parent) = scopes[active_scope].parent {
-            if statement.indent > scopes[active_scope].indent {
-                break;
-            }
-            active_scope = parent;
-        }
         while declarations
             .peek()
             .is_some_and(|(line, _)| *line < statement.line)
         {
             declarations.next();
         }
-        let declaration = declarations
+        let function_name = declarations
             .peek()
             .filter(|(line, _)| *line == statement.line)
-            .map(|(_, name)| name.clone());
+            .map(|(_, name)| name);
         let code = statement.code.trim();
-        let parent = active_scope;
-        let class_name = code
-            .strip_prefix("class ")
-            .map(|header| header.split(['(', ':', '[', ' ']).next().unwrap_or(""));
-        if declaration.is_some() || class_name.is_some() {
-            let name = declaration
-                .as_ref()
-                .and_then(|range| code.get(range.clone()))
-                .or(class_name);
-            if name == Some("open") {
-                scopes[parent].shadows_open = true;
-            }
-            statement.scope = scopes.len();
-            active_scope = statement.scope;
-            scopes.push(Scope {
-                parent: Some(parent),
-                indent: statement.indent,
-                function: declaration.is_some(),
-                // Parameters are local bindings even if the assignment occurs later.
-                // Ambiguous annotations/defaults intentionally abstain as well.
-                shadows_open: declaration.is_some() && identifier_token_occurs(code, "open"),
-            });
+        active_scope = index_statement_scope(
+            &mut scopes,
+            active_scope,
+            statement.indent,
+            code,
+            function_name,
+        );
+        statement.scope = active_scope;
+        statement.binding_scope = if declaration_header(code).is_some() {
+            scopes[active_scope].parent.unwrap_or(active_scope)
         } else {
-            statement.scope = parent;
-            if may_bind_name(code, "open") || wildcard_import(code) || dynamic_execution(code) {
-                scopes[parent].shadows_open = true;
-            }
-        }
-        if let Some(names) = code
-            .strip_prefix("global ")
-            .or_else(|| code.strip_prefix("nonlocal "))
-        {
-            // Calls into nested functions may rebind an enclosing resource. Do not
-            // assume those calls preserve a global/nonlocal binding's ownership.
-            for name in names.split(',').map(str::trim) {
-                escaped_bindings.insert(name.to_owned());
-                if name == "open" {
-                    scopes[0].shadows_open = true;
-                }
-            }
+            active_scope
+        };
+        record_escaped_bindings(code, &mut scopes[0], &mut escaped_bindings);
+    }
+    // All shadows are known now, including later writes in enclosing functions.
+    // Parent scopes always precede their children.
+    for scope in 1..scopes.len() {
+        if let Some(parent) = scopes[scope].parent {
+            let parent_shadows_open = scopes[parent].shadows_open;
+            scopes[scope].shadows_open |= parent_shadows_open;
         }
     }
     (scopes, escaped_bindings)
 }
 
-fn builtin_open_visible(scopes: &[Scope], mut scope: usize) -> bool {
-    loop {
-        if scopes[scope].shadows_open {
-            return false;
-        }
-        let Some(parent) = scopes[scope].parent else {
-            return true;
-        };
-        scope = parent;
+fn record_escaped_bindings(code: &str, module: &mut Scope, bindings: &mut BTreeSet<String>) {
+    let Some(names) = code
+        .strip_prefix("global ")
+        .or_else(|| code.strip_prefix("nonlocal "))
+    else {
+        return;
+    };
+    // A nested call may rebind a resource owned by an enclosing scope.
+    for name in names.split(',').map(str::trim) {
+        bindings.insert(name.to_owned());
+        module.shadows_open |= name == "open";
     }
+}
+
+fn index_statement_scope(
+    scopes: &mut Vec<Scope>,
+    mut parent: usize,
+    indent: usize,
+    code: &str,
+    function_name: Option<&Range<usize>>,
+) -> usize {
+    while let Some(enclosing) = scopes[parent]
+        .parent
+        .filter(|_| indent <= scopes[parent].indent)
+    {
+        parent = enclosing;
+    }
+    let class_name = code
+        .strip_prefix("class ")
+        .and_then(|header| header.split(['(', ':', '[', ' ']).next());
+    if function_name.is_none() && class_name.is_none() {
+        scopes[parent].shadows_open |=
+            may_bind_name(code, "open") || wildcard_import(code) || dynamic_execution(code);
+        return parent;
+    }
+    let name = function_name
+        .and_then(|range| code.get(range.clone()))
+        .or(class_name);
+    if name == Some("open") {
+        scopes[parent].shadows_open = true;
+    }
+    let scope = scopes.len();
+    let function = function_name.is_some();
+    scopes.push(Scope {
+        parent: Some(parent),
+        indent,
+        function,
+        // Parameters are local; ambiguous annotations/defaults also force abstention.
+        shadows_open: function && identifier_token_occurs(code, "open"),
+    });
+    scope
 }
 
 fn wildcard_import(code: &str) -> bool {
@@ -282,10 +350,6 @@ pub(super) fn strip_parentheses(mut expression: &str) -> &str {
         expression = expression[1..expression.len() - 1].trim();
     }
     expression
-}
-
-pub(super) fn is_scope_header(code: &str) -> bool {
-    code.starts_with("def ") || code.starts_with("async def ") || code.starts_with("class ")
 }
 
 fn open_context_target(context: &str) -> Option<&str> {
@@ -324,24 +388,33 @@ fn context_binds_name(context: &str, name: &str) -> bool {
 }
 
 pub(super) fn may_bind_name(code: &str, name: &str) -> bool {
-    if !identifier_token_occurs(code, name) {
-        return false;
-    }
-    if code.starts_with("import ") || code.starts_with("from ") || code.contains(';') {
-        return true;
-    }
-    if ["del ", "global ", "nonlocal ", "case "]
-        .iter()
-        .any(|prefix| code.starts_with(prefix))
+    identifier_token_occurs(code, name)
+        && (non_assignment_binds_name(code, name) || assignment_binds_name(code, name))
+}
+
+fn declaration_header(code: &str) -> Option<&str> {
+    code.strip_prefix("def ")
+        .or_else(|| code.strip_prefix("async def "))
+        .or_else(|| code.strip_prefix("class "))
+}
+
+pub(super) fn for_target_and_iterable(header: &str) -> Option<(&str, &str)> {
+    header.split_once(" in ")
+}
+
+fn non_assignment_binds_name(code: &str, name: &str) -> bool {
+    if code.contains(';')
+        || ["import ", "from ", "del ", "global ", "nonlocal ", "case "]
+            .iter()
+            .any(|prefix| code.starts_with(prefix))
     {
         return true;
     }
-    if let Some(header) = code
+    if let Some((target, _)) = code
         .strip_prefix("for ")
         .or_else(|| code.strip_prefix("async for "))
-        && header
-            .split_once(" in ")
-            .is_some_and(|(target, _)| identifier_token_occurs(target, name))
+        .and_then(for_target_and_iterable)
+        && identifier_token_occurs(target, name)
     {
         return true;
     }
@@ -350,20 +423,34 @@ pub(super) fn may_bind_name(code: &str, name: &str) -> bool {
     {
         return true;
     }
-    if let Some(header) = code
-        .strip_prefix("def ")
-        .or_else(|| code.strip_prefix("async def "))
-        .or_else(|| code.strip_prefix("class "))
-        && header.strip_prefix(name).is_some_and(|tail| {
-            tail.starts_with('(')
-                || tail.starts_with(':')
-                || tail.starts_with('[')
-                || tail.starts_with(char::is_whitespace)
+    declaration_header(code)
+        .and_then(|header| header.strip_prefix(name))
+        .is_some_and(|tail| {
+            tail.starts_with(['(', ':', '[']) || tail.starts_with(char::is_whitespace)
         })
-    {
-        return true;
-    }
-    assignment_binds_name(code, name)
+}
+
+fn top_level_bytes(code: &str) -> impl Iterator<Item = (usize, u8)> {
+    let mut depth = 0_isize;
+    code.bytes()
+        .enumerate()
+        .filter(move |&(_, byte)| match byte {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                false
+            }
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                false
+            }
+            _ => depth == 0,
+        })
+}
+
+fn lambda_suffix(code: &str, offset: usize) -> Option<&str> {
+    is_python_token_boundary(code, offset)
+        .then(|| code[offset..].strip_prefix("lambda"))
+        .flatten()
 }
 
 pub(super) fn inline_statement(code: &str) -> Option<&str> {
@@ -381,31 +468,23 @@ pub(super) fn inline_statement(code: &str) -> Option<&str> {
     {
         return None;
     }
-    let mut depth = 0_isize;
     let mut lambda_headers = 0;
-    let bytes = code.as_bytes();
-    for (offset, byte) in bytes.iter().copied().enumerate() {
+    for (offset, byte) in top_level_bytes(code) {
         match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            b'l' if depth == 0
-                && code[offset..].starts_with("lambda")
-                && offset.checked_sub(1).is_none_or(|previous| {
-                    !bytes[previous].is_ascii_alphanumeric() && bytes[previous] != b'_'
-                })
-                && bytes
-                    .get(offset + 6)
-                    .is_none_or(|next| !next.is_ascii_alphanumeric() && *next != b'_') =>
+            b'l' if lambda_suffix(code, offset).is_some_and(|tail| {
+                tail.as_bytes()
+                    .first()
+                    .is_none_or(|next| !next.is_ascii_alphanumeric() && *next != b'_')
+            }) =>
             {
                 lambda_headers += 1;
             }
-            b':' if depth == 0 && bytes.get(offset + 1) != Some(&b'=') => {
-                if lambda_headers > 0 {
-                    lambda_headers -= 1;
-                } else {
+            b':' if code.as_bytes().get(offset + 1) != Some(&b'=') => {
+                if lambda_headers == 0 {
                     let suite = code[offset + 1..].trim();
                     return (!suite.is_empty()).then_some(suite);
                 }
+                lambda_headers -= 1;
             }
             _ => {}
         }
@@ -413,10 +492,9 @@ pub(super) fn inline_statement(code: &str) -> Option<&str> {
     None
 }
 
-fn assignment_binds_name(code: &str, name: &str) -> bool {
-    // Walrus assignments can bind inside a nested expression. For ordinary
-    // assignments only top-level '=' is a write; keyword arguments are reads.
-    if code.match_indices(":=").any(|(offset, _)| {
+fn walrus_binds_name(code: &str, name: &str) -> bool {
+    // Unlike ordinary assignments, a walrus can bind inside an expression.
+    code.match_indices(":=").any(|(offset, _)| {
         code[..offset]
             .trim_end()
             .strip_suffix(name)
@@ -426,56 +504,60 @@ fn assignment_binds_name(code: &str, name: &str) -> bool {
                     .next_back()
                     .is_none_or(|character| !character.is_alphanumeric() && character != '_')
             })
-    }) {
+    })
+}
+
+fn assignment_binds_name(mut code: &str, name: &str) -> bool {
+    if walrus_binds_name(code, name) {
         return true;
     }
-    // Only compound statements own an inline suite. Return after visiting it
-    // once; expression and annotation colons must not recursively scan suffixes.
-    if let Some(suite) = inline_statement(code) {
-        return may_bind_name(suite, name);
+    // Only compounds own inline suites. The walrus scan already covered the full
+    // statement, so don't recheck suffixes while walking to the simple statement.
+    while let Some(suite) = inline_statement(code) {
+        if !identifier_token_occurs(suite, name) {
+            return false;
+        }
+        if non_assignment_binds_name(suite, name) {
+            return true;
+        }
+        code = suite;
     }
-    let mut depth = 0_isize;
+    ordinary_assignment_binds_name(code, name)
+}
+
+fn ordinary_assignment_binds_name(code: &str, name: &str) -> bool {
     let mut target_start = 0;
     let bytes = code.as_bytes();
-    for (offset, byte) in bytes.iter().copied().enumerate() {
+    for (offset, byte) in top_level_bytes(code) {
         match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            b'l' if depth == 0
-                && code[offset..].strip_prefix("lambda").is_some_and(|tail| {
-                    tail.starts_with(':') || tail.starts_with(char::is_whitespace)
-                })
-                && offset.checked_sub(1).is_none_or(|previous| {
-                    !bytes[previous].is_ascii_alphanumeric() && bytes[previous] != b'_'
-                }) =>
+            b'l' if lambda_suffix(code, offset).is_some_and(|tail| {
+                tail.starts_with(':') || tail.starts_with(char::is_whitespace)
+            }) =>
             {
-                // Lambda parameters and their defaults belong to another scope.
-                // Its body is an expression; walrus writes were checked above.
+                // Lambda parameters/defaults are not assignment targets here.
                 return false;
             }
-            b'=' if depth == 0
-                && !matches!(
-                    bytes.get(offset.wrapping_sub(1)),
-                    Some(b'=' | b'!' | b'<' | b'>')
-                )
-                && bytes.get(offset + 1) != Some(&b'=') =>
-            {
-                if identifier_token_occurs(&code[target_start..offset], name) {
-                    return true;
-                }
-                target_start = offset + 1;
+            b'=' if is_assignment_equals(bytes, offset) => {}
+            // Annotation-only declarations also make a function name local.
+            b':' if code[..offset].trim() == name => {
+                return true;
             }
-            b':' if depth == 0 => {
-                // Annotation-only declarations also make a function name local.
-                if code[..offset].trim() == name {
-                    return true;
-                }
-                // Other colons belong to annotations or lambda expressions.
-            }
-            _ => {}
+            _ => continue,
         }
+        if identifier_token_occurs(&code[target_start..offset], name) {
+            return true;
+        }
+        target_start = offset + 1;
     }
     false
+}
+
+fn is_assignment_equals(bytes: &[u8], offset: usize) -> bool {
+    // The top-level '=' may be part of a comparison rather than a write.
+    !matches!(
+        bytes.get(offset.wrapping_sub(1)),
+        Some(b'=' | b'!' | b'<' | b'>')
+    ) && bytes.get(offset + 1) != Some(&b'=')
 }
 
 #[cfg(test)]
@@ -619,6 +701,7 @@ mod tests {
             "def load(path):\n    open = custom\n    with open(path) as file:\n        return file\n",
             "def load(path):\n    with open(path) as file:\n        return file\n    open = custom\n",
             "def outer(open):\n    def load(path):\n        with open(path) as file:\n            return file\n",
+            "def outer():\n    def middle():\n        def load(path):\n            with open(path) as file:\n                return file\n    open = custom\n",
             "def load(path):\n    for open in factories:\n        with open(path) as file:\n            return file\n",
             "def load(path):\n    with factory() as open:\n        with open(path) as file:\n            return file\n",
             "def load(path):\n    match factory:\n        case open:\n            with open(path) as file:\n                return file\n",
@@ -831,6 +914,8 @@ def load(path):
             "if ready: del file",
             "if (file := other):",
             "consume(file := other)",
+            "while (file := other): consume(value=file)",
+            "if lambda option=other: option: file = other",
         ] {
             assert!(super::may_bind_name(code, "file"), "{code}");
         }
@@ -843,6 +928,8 @@ def load(path):
             "other <= file",
             "other >= file",
             "if ready: consume(file=other)",
+            "if file: consume(value=other)",
+            "if file: del other",
             "other_file := file",
             "consume(other_file := file)",
         ] {

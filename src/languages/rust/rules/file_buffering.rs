@@ -1,10 +1,11 @@
+use std::borrow::Cow;
+
 use super::*;
 
 const RULE: &str = "rust-unbuffered-file-write-in-loop";
 const SMALL_WRITE: usize = 64;
 
 struct Function {
-    declaration: usize,
     parameters: usize,
     parameters_end: usize,
     open: usize,
@@ -19,12 +20,55 @@ struct Binding<'a> {
     file: bool,
 }
 
+type Scope = (usize, usize);
+
 struct FileTypes {
-    paths: BTreeMap<String, Vec<(usize, usize)>>,
-    imports: Vec<(String, String, (usize, usize))>,
-    shadowed: BTreeMap<String, Vec<(usize, usize)>>,
-    macros: Vec<(usize, usize)>,
-    modules: Vec<(usize, usize)>,
+    roots: BTreeMap<String, TypeRoot>,
+    macros: Vec<Scope>,
+    modules: Vec<Scope>,
+}
+
+#[derive(Default)]
+struct TypeRoot {
+    imports: Vec<ScopedImport>,
+    shadows: Vec<Scope>,
+}
+
+struct ScopedImport {
+    kind: ImportKind,
+    scope: Scope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportKind {
+    Std,
+    Fs,
+    File,
+    Writeln,
+    OtherStd,
+    Other,
+}
+
+impl ImportKind {
+    fn classify(path: &str) -> Self {
+        match path.trim_start_matches("::") {
+            "std" => Self::Std,
+            "std::fs" => Self::Fs,
+            "std::fs::File" => Self::File,
+            "std::writeln" => Self::Writeln,
+            path if path.starts_with("std::") => Self::OtherStd,
+            _ => Self::Other,
+        }
+    }
+
+    fn file_suffix(self) -> Option<&'static str> {
+        match self {
+            Self::Std => Some("fs::File"),
+            Self::Fs => Some("File"),
+            Self::File => Some(""),
+            Self::Writeln | Self::OtherStd | Self::Other => None,
+        }
+    }
 }
 
 impl FileTypes {
@@ -37,46 +81,47 @@ impl FileTypes {
                 .any(|&(open, close)| start < open && open < offset && offset < close)
     }
 
-    fn contains_at(&self, path: &str, offset: usize) -> bool {
-        let root = path
-            .trim_start_matches("::")
-            .split("::")
-            .next()
-            .unwrap_or("");
-        let mut imports = self
-            .imports
+    fn visible_imports<'a>(
+        &'a self,
+        root: &'a TypeRoot,
+        offset: usize,
+    ) -> impl Iterator<Item = ImportKind> + 'a {
+        root.imports
             .iter()
-            .filter(|(_, alias, scope)| alias == root && self.visible(*scope, offset));
-        if imports.next().is_some_and(|(import, _, _)| {
-            !import.trim_start_matches("::").starts_with("std::") && import != "std"
-        }) || imports.next().is_some()
-            || self
-                .shadowed
-                .get(root)
-                .is_some_and(|scopes| scopes.iter().any(|&scope| self.visible(scope, offset)))
+            .filter(move |import| self.visible(import.scope, offset))
+            .map(|import| import.kind)
+    }
+
+    fn contains_at(&self, path: &str, offset: usize) -> bool {
+        let relative = path.strip_prefix("::").unwrap_or(path);
+        let (root, suffix) = relative.split_once("::").unwrap_or((relative, ""));
+        let Some(evidence) = self.roots.get(root) else {
+            return false;
+        };
+        if evidence
+            .shadows
+            .iter()
+            .any(|&scope| self.visible(scope, offset))
+            || (relative != path && relative != "std::fs::File")
         {
             return false;
         }
-        self.paths.get(path).is_some_and(|scopes| {
-            scopes.iter().any(|&(start, end)| {
-                (matches!(path, "std::fs::File" | "::std::fs::File")
-                    && start <= offset
-                    && offset < end)
-                    || self.visible((start, end), offset)
-            })
-        })
+        let mut imports = self.visible_imports(evidence, offset);
+        let kind = imports.next().unwrap_or(if root == "std" {
+            ImportKind::Std
+        } else {
+            ImportKind::Other
+        });
+        imports.next().is_none()
+            && (kind.file_suffix() == Some(suffix)
+                || (path == "::std::fs::File" && kind != ImportKind::Other))
     }
 
     fn standard_writeln_at(&self, offset: usize) -> bool {
-        !self
-            .macros
-            .iter()
-            .any(|&(start, end)| start <= offset && offset < end)
-            && !self.imports.iter().any(|(path, alias, scope)| {
-                alias == "writeln"
-                    && path.trim_start_matches("::") != "std::writeln"
-                    && self.visible(*scope, offset)
-            })
+        !in_ranges(&self.macros, offset)
+            && self
+                .visible_imports(&self.roots["writeln"], offset)
+                .all(|kind| kind == ImportKind::Writeln)
     }
 }
 
@@ -88,64 +133,68 @@ struct IterationEffects<'a> {
 
 impl<'a> IterationEffects<'a> {
     fn new(file: &'a RustFile<'_>) -> Self {
+        let deferred = deferred_ranges(file);
         let mutations = MUTATION
             .captures_iter(&file.masked)
             .filter_map(|capture| {
-                let name = capture.get(1).or_else(|| capture.get(2))?;
-                let prefix = file.masked[..name.start()].trim_end();
-                if capture.get(1).is_some()
-                    && (prefix.ends_with("let") || prefix.ends_with("let mut"))
-                {
-                    return None;
+                let assignment = capture.get(1);
+                let name = assignment.or_else(|| capture.get(2))?;
+                if assignment.is_some() {
+                    let prefix = file.masked[..name.start()].trim_end();
+                    if prefix.ends_with("let") || prefix.ends_with("let mut") {
+                        return None;
+                    }
                 }
-                Some((name.as_str(), capture.get(0)?.start()))
+                let position = capture.get(0)?.start();
+                (!macro_receiver_borrow(file, position)).then_some((name.as_str(), position))
             })
             .collect();
         let boundaries = BOUNDARY
             .captures_iter(&file.masked)
-            .filter_map(|capture| Some((capture.get(1)?.as_str(), capture.get(0)?.start())))
+            .filter_map(|capture| {
+                let position = capture.get(0)?.start();
+                let name = capture.get(1)?.as_str();
+                (!in_ranges(&deferred, position)).then_some((name, position))
+            })
             .collect();
         Self {
-            deferred: deferred_ranges(file),
+            deferred,
             mutations,
             boundaries,
         }
     }
 
-    fn is_deferred(&self, offset: usize) -> bool {
-        self.deferred
-            .iter()
-            .any(|&(start, end)| start <= offset && offset < end)
-    }
-
     fn disrupts_binding(
         &self,
-        file: &RustFile<'_>,
         bindings: &[Binding<'_>],
         functions: &[Function],
         binding_index: usize,
         current: &RustLoop,
-        offset: usize,
     ) -> bool {
         let binding = &bindings[binding_index];
         let function = binding.function;
+        let mutation_window = binding.start + 1..binding.end.min(current.body_end);
+        let iteration = current.body_start..current.body_end;
+        let same_binding = |name, position| {
+            name == binding.name
+                && resolves_to(bindings, name, position, function) == Some(binding_index)
+        };
+        // A mutation anywhere before the loop ends can affect the write,
+        // including a mutation later in the same iteration.
         self.mutations.iter().any(|&(changed, position)| {
-            changed == binding.name
-                && binding.start < position
-                && position < binding.end.min(current.body_end)
-                // A mutation after the write can affect the next iteration too.
-                && (position < offset || position >= current.body_start)
-                && resolves_to(bindings, changed, position, function) == Some(binding_index)
-                && !macro_receiver_borrow(file, position)
+            mutation_window.contains(&position) && same_binding(changed, position)
         }) || self.boundaries.iter().any(|&(writer, position)| {
-            writer == binding.name
-                && current.body_start <= position
-                && position < current.body_end
-                && !self.is_deferred(position)
+            iteration.contains(&position)
+                && same_binding(writer, position)
                 && containing_function(functions, position) == Some(function)
-                && resolves_to(bindings, writer, position, function) == Some(binding_index)
         })
     }
+}
+
+fn in_ranges(ranges: &[Scope], offset: usize) -> bool {
+    ranges
+        .iter()
+        .any(|&(start, end)| start <= offset && offset < end)
 }
 
 pub(super) fn analyze(
@@ -155,13 +204,9 @@ pub(super) fn analyze(
     findings: &mut Vec<Finding>,
 ) {
     // This runs inside the existing loop-performance timer and shares its loops/masks.
-    if loops.is_empty()
-        || !file.masked.contains("File")
-        || !(file.masked.contains("write_all") || file.masked.contains("writeln"))
-        || !WRITES.is_match(&file.masked)
-    {
+    let Some(writes) = write_candidates(file, loops) else {
         return;
-    }
+    };
     let blocks = blocks(&file.masked);
     let types = standard_file_paths(&file.masked, &blocks);
     let functions = functions(file);
@@ -170,61 +215,121 @@ pub(super) fn analyze(
         return;
     }
     let effects = IterationEffects::new(file);
-    let mut reported = BTreeSet::new();
-    for capture in WRITES.captures_iter(&file.masked) {
-        let whole = capture.get(0).unwrap();
-        let offset = whole.start();
-        let name = capture.get(1).or_else(|| capture.get(2)).unwrap();
-        // A field's final component is not a local variable of the same name.
-        if file.excluded(offset)
-            || file.masked[..offset].trim_end().ends_with(['.', ':'])
-            || effects.is_deferred(offset)
-        {
-            continue;
-        }
-        let Some((loop_index, current)) = loops
-            .iter()
-            .enumerate()
-            .filter(|(_, current)| current.body_start <= offset && offset < current.body_end)
-            .min_by_key(|(_, current)| current.body_end - current.body_start)
+    let mut checked = BTreeSet::new();
+    for write in writes {
+        let Some((loop_index, binding_index)) =
+            write.loop_writer(loops, &functions, &bindings, &effects.deferred)
         else {
             continue;
         };
-        let Some(function) = containing_function(&functions, offset) else {
-            continue;
-        };
-        // A nested function declared in a loop does not execute on each iteration.
-        if functions[function].open >= current.body_start {
-            continue;
-        }
-        let Some(binding_index) = resolves_to(&bindings, name.as_str(), offset, function) else {
-            continue;
-        };
-        let binding = &bindings[binding_index];
-        if !binding.file
-            || binding.start >= current.body_start
-            || effects.disrupts_binding(file, &bindings, &functions, binding_index, current, offset)
+        // Only a small write starts a group; subsequent writes share its effects decision.
+        if !write.is_small(file, &types)
+            || !checked.insert((loop_index, binding_index))
+            || effects.disrupts_binding(&bindings, &functions, binding_index, &loops[loop_index])
         {
             continue;
         }
-        let small = if capture.get(1).is_some() {
-            let open = whole.end() - 1;
-            file.matching(open, b'(', b')')
-                .is_some_and(|close| small_payload(file, open + 1, close))
-        } else {
-            (whole.as_str().starts_with("std") || types.standard_writeln_at(offset))
-                && formatted_write(file, whole.end())
+        let name = bindings[binding_index].name;
+        findings.push(finding(
+            RULE,
+            path,
+            file.line_at(write.start),
+            &format!(
+                "small direct writes to std::fs::File `{name}` repeat inside a loop; buffering may help when streaming visibility is not required"
+            ),
+        ));
+    }
+}
+
+fn write_candidates<'a>(
+    file: &'a RustFile<'_>,
+    loops: &[RustLoop],
+) -> Option<impl Iterator<Item = WriteCall<'a>> + 'a> {
+    if loops.is_empty()
+        || !file.masked.contains("File")
+        || !(file.masked.contains("write_all") || file.masked.contains("writeln"))
+    {
+        return None;
+    }
+    let mut writes = WRITES
+        .captures_iter(&file.masked)
+        .filter_map(WriteCall::from_capture)
+        .filter(|write| {
+            // A field's final component is not a local variable of the same name.
+            !file.excluded(write.start)
+                && !file.masked[..write.start].trim_end().ends_with(['.', ':'])
+        })
+        .peekable();
+    writes.peek()?;
+    Some(writes)
+}
+
+enum WriteKind {
+    Bytes,
+    Writeln { qualified: bool },
+}
+
+struct WriteCall<'a> {
+    receiver: &'a str,
+    start: usize,
+    end: usize,
+    kind: WriteKind,
+}
+
+impl<'a> WriteCall<'a> {
+    fn from_capture(capture: regex::Captures<'a>) -> Option<Self> {
+        let whole = capture.get(0)?;
+        let (receiver, kind) = match capture.get(1) {
+            Some(receiver) => (receiver, WriteKind::Bytes),
+            None => (
+                capture.get(2)?,
+                WriteKind::Writeln {
+                    qualified: whole.as_str().starts_with("std"),
+                },
+            ),
         };
-        if small && reported.insert((loop_index, binding_index)) {
-            findings.push(finding(
-                RULE,
-                path,
-                file.line_at(offset),
-                &format!(
-                    "small direct writes to std::fs::File `{}` repeat inside a loop; buffering may help when streaming visibility is not required",
-                    binding.name
-                ),
-            ));
+        Some(Self {
+            receiver: receiver.as_str(),
+            start: whole.start(),
+            end: whole.end(),
+            kind,
+        })
+    }
+
+    fn loop_writer(
+        &self,
+        loops: &[RustLoop],
+        functions: &[Function],
+        bindings: &[Binding<'_>],
+        deferred: &[Scope],
+    ) -> Option<(usize, usize)> {
+        if in_ranges(deferred, self.start) {
+            return None;
+        }
+        let (loop_index, current) = loops
+            .iter()
+            .enumerate()
+            .filter(|(_, current)| (current.body_start..current.body_end).contains(&self.start))
+            .min_by_key(|(_, current)| current.body_end - current.body_start)?;
+        let function = containing_function(functions, self.start)?;
+        // A nested function declared in a loop does not execute on each iteration.
+        if functions[function].open >= current.body_start {
+            return None;
+        }
+        let binding_index = resolves_to(bindings, self.receiver, self.start, function)?;
+        let binding = &bindings[binding_index];
+        (binding.file && binding.start < current.body_start).then_some((loop_index, binding_index))
+    }
+
+    fn is_small(&self, file: &RustFile<'_>, types: &FileTypes) -> bool {
+        match self.kind {
+            WriteKind::Bytes => file
+                .matching(self.end - 1, b'(', b')')
+                .is_some_and(|close| small_payload(file, self.end, close)),
+            WriteKind::Writeln { qualified } => {
+                (qualified || types.standard_writeln_at(self.start))
+                    && formatted_write(file, self.end)
+            }
         }
     }
 }
@@ -259,7 +364,6 @@ fn functions(file: &RustFile<'_>) -> Vec<Function> {
                 return None;
             }
             Some(Function {
-                declaration: declaration.start(),
                 parameters,
                 parameters_end,
                 open,
@@ -284,37 +388,28 @@ fn blocks(masked: &str) -> Vec<(usize, usize)> {
     for (offset, byte) in masked.bytes().enumerate() {
         if byte == b'{' {
             stack.push(offset);
-        } else if byte == b'}' {
-            if let Some(open) = stack.pop() {
-                result.push((open, offset));
-            }
+        } else if byte == b'}'
+            && let Some(open) = stack.pop()
+        {
+            result.push((open, offset));
         }
     }
     result
 }
 
-fn block_scope(blocks: &[(usize, usize)], offset: usize, length: usize) -> (usize, usize) {
+fn enclosing_block(blocks: &[Scope], offset: usize) -> Option<Scope> {
+    // Blocks were collected in closing order, innermost first.
     blocks
         .iter()
-        .filter(|&&(start, end)| start < offset && offset < end)
-        .min_by_key(|&&(start, end)| end - start)
         .copied()
-        .unwrap_or((0, length))
-}
-
-fn block_end(blocks: &[(usize, usize)], offset: usize) -> Option<usize> {
-    blocks
-        .iter()
-        .filter(|&&(start, end)| start < offset && offset < end)
-        .min_by_key(|&&(start, end)| end - start)
-        .map(|&(_, end)| end)
+        .find(|&(start, end)| start < offset && offset < end)
 }
 
 fn bindings<'a>(
     file: &'a RustFile<'_>,
     types: &FileTypes,
     functions: &[Function],
-    blocks: &[(usize, usize)],
+    blocks: &[Scope],
 ) -> Vec<Binding<'a>> {
     let mut result = Vec::new();
     for (index, function) in functions.iter().enumerate() {
@@ -323,28 +418,40 @@ fn bindings<'a>(
             function.parameters + 1,
             function.parameters_end,
         ) {
-            let parameter = &file.masked[start..end];
-            let Some(colon) = parameter.find(':') else {
+            let Some((pattern, annotation)) = file.masked[start..end].split_once(':') else {
                 continue;
             };
-            let pattern = parameter[..colon].trim().trim_start_matches("mut ").trim();
-            if !IDENTIFIER.is_match(pattern) {
+            let Some(name) = simple_binding_name(pattern) else {
                 continue;
-            }
+            };
             // Generic File type parameters are not std::fs::File imports.
-            let generic = &file.masked[function.declaration..function.parameters];
             result.push(Binding {
-                name: pattern,
+                name,
                 start: function.open,
                 end: function.end,
                 function: index,
-                file: standard_type(&parameter[colon + 1..], types, start + colon + 1)
-                    && !generic
-                        .split(['<', '>', ',', ':', ' '])
-                        .any(|word| types.paths.contains_key(word)),
+                file: standard_type(annotation, types, end - annotation.len()),
             });
         }
     }
+    // Keep insertion order: later bindings win when their scope starts tie.
+    append_local_bindings(file, types, functions, blocks, &mut result);
+    append_pattern_shadows(file, functions, blocks, &mut result);
+    result
+}
+
+fn simple_binding_name(pattern: &str) -> Option<&str> {
+    let name = pattern.trim().trim_start_matches("mut ").trim();
+    IDENTIFIER.is_match(name).then_some(name)
+}
+
+fn append_local_bindings<'a>(
+    file: &'a RustFile<'_>,
+    types: &FileTypes,
+    functions: &[Function],
+    blocks: &[Scope],
+    result: &mut Vec<Binding<'a>>,
+) {
     for capture in LET.captures_iter(&file.masked) {
         let whole = capture.get(0).unwrap();
         let pattern = capture.get(1).unwrap();
@@ -355,7 +462,7 @@ fn bindings<'a>(
         let Some(function) = containing_function(functions, whole.start()) else {
             continue;
         };
-        let Some(end) = block_end(blocks, whole.start()) else {
+        let Some((_, end)) = enclosing_block(blocks, whole.start()) else {
             continue;
         };
         let (names, annotation) = pattern
@@ -364,24 +471,31 @@ fn bindings<'a>(
             .map_or((pattern.as_str(), None), |(names, annotation)| {
                 (names, Some(annotation))
             });
-        let simple = names.trim().trim_start_matches("mut ").trim();
-        let proven = IDENTIFIER.is_match(simple)
-            && (annotation
-                .is_some_and(|annotation| standard_type(annotation, types, whole.start()))
-                || (whole.as_str().ends_with('=') && file_constructor(file, whole.end(), types)));
-        for name in NAME.find_iter(names) {
-            if matches!(name.as_str(), "mut" | "ref") {
-                continue;
-            }
+        let file_name = simple_binding_name(names).filter(|_| {
+            annotation.is_some_and(|annotation| standard_type(annotation, types, whole.start()))
+                || (whole.as_str().ends_with('=') && file_constructor(file, whole.end(), types))
+        });
+        let scope = whole.end()..end;
+        if let Some(name) = file_name {
             result.push(Binding {
-                name: name.as_str(),
-                start: whole.end(),
-                end,
+                name,
+                start: scope.start,
+                end: scope.end,
                 function,
-                file: proven,
+                file: true,
             });
+        } else {
+            result.extend(shadow_bindings(names, scope, function));
         }
     }
+}
+
+fn append_pattern_shadows<'a>(
+    file: &'a RustFile<'_>,
+    functions: &[Function],
+    blocks: &[Scope],
+    result: &mut Vec<Binding<'a>>,
+) {
     // Pattern bindings in loop/conditional/match headers must not inherit a
     // same-name outer File. Their scope ends at the enclosing braced body.
     for capture in PATTERN.captures_iter(&file.masked) {
@@ -389,46 +503,44 @@ fn bindings<'a>(
         let Some(function) = containing_function(functions, whole.start()) else {
             continue;
         };
-        let Some(relative_open) = file.masked[whole.end()..].find('{') else {
+        let Some(relative_open) = file.masked[whole.end()..].find(['{', ';']) else {
             continue;
         };
         let open = whole.end() + relative_open;
-        if file.masked[whole.end()..open].contains(';') {
-            continue;
-        }
+        // matching rejects a semicolon before the opening brace.
         let Some(end) = file.matching(open, b'{', b'}') else {
             continue;
         };
-        for name in NAME.find_iter(capture.get(1).or_else(|| capture.get(2)).unwrap().as_str()) {
-            if matches!(name.as_str(), "mut" | "ref") {
-                continue;
-            }
-            result.push(Binding {
-                name: name.as_str(),
-                start: open,
-                end,
-                function,
-                file: false,
-            });
-        }
+        let pattern = capture.get(1).or_else(|| capture.get(2)).unwrap().as_str();
+        result.extend(shadow_bindings(pattern, open..end, function));
     }
     for capture in MATCH_ARM.captures_iter(&file.masked) {
         let whole = capture.get(0).unwrap();
         let Some(function) = containing_function(functions, whole.start()) else {
             continue;
         };
-        let end = block_end(blocks, whole.end()).unwrap_or(functions[function].end);
-        for name in NAME.find_iter(capture.get(1).unwrap().as_str()) {
-            result.push(Binding {
-                name: name.as_str(),
-                start: whole.start(),
-                end,
-                function,
-                file: false,
-            });
-        }
+        let end =
+            enclosing_block(blocks, whole.end()).map_or(functions[function].end, |(_, end)| end);
+        let pattern = capture.get(1).unwrap().as_str();
+        result.extend(shadow_bindings(pattern, whole.start()..end, function));
     }
-    result
+}
+
+fn shadow_bindings(
+    pattern: &str,
+    scope: std::ops::Range<usize>,
+    function: usize,
+) -> impl Iterator<Item = Binding<'_>> {
+    NAME.find_iter(pattern)
+        .map(|name| name.as_str())
+        .filter(|&name| !matches!(name, "mut" | "ref"))
+        .map(move |name| Binding {
+            name,
+            start: scope.start,
+            end: scope.end,
+            function,
+            file: false,
+        })
 }
 
 fn standard_type(mut value: &str, types: &FileTypes, offset: usize) -> bool {
@@ -443,24 +555,14 @@ fn standard_type(mut value: &str, types: &FileTypes, offset: usize) -> bool {
         }
         value = value.strip_prefix("mut ").unwrap_or(value).trim_start();
     }
-    let compact = value
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>();
-    types.contains_at(&compact, offset)
+    types.contains_at(&compact_path(value), offset)
 }
 
 fn file_constructor(file: &RustFile<'_>, start: usize, types: &FileTypes) -> bool {
     let Some(capture) = CONSTRUCTOR.captures(&file.masked[start..]) else {
         return false;
     };
-    let path = capture
-        .get(1)
-        .unwrap()
-        .as_str()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>();
+    let path = compact_path(capture.get(1).unwrap().as_str());
     if !types.contains_at(&path, start) {
         return false;
     }
@@ -473,32 +575,17 @@ fn file_constructor(file: &RustFile<'_>, start: usize, types: &FileTypes) -> boo
     EXTRACTED_RESULT.is_match(&file.masked[close + 1..])
 }
 
-fn standard_file_paths(masked: &str, blocks: &[(usize, usize)]) -> FileTypes {
-    // Discover the few aliases whose competing bindings can affect this rule.
-    // The second pass stores only those imports, not every unrelated use leaf.
-    let mut roots = BTreeSet::from(["std".to_owned(), "writeln".to_owned()]);
-    for capture in IMPORT.captures_iter(masked) {
-        flatten_import(capture.get(1).unwrap().as_str(), |path, alias| {
-            if matches!(
-                path.trim_start_matches("::"),
-                "std" | "std::fs" | "std::fs::File"
-            ) {
-                roots.insert(alias.to_owned());
-            }
-        });
+fn compact_path(value: &str) -> Cow<'_, str> {
+    if value.chars().any(char::is_whitespace) {
+        Cow::Owned(value.chars().filter(|c| !c.is_whitespace()).collect())
+    } else {
+        Cow::Borrowed(value)
     }
-    let mut imports = Vec::new();
-    for capture in IMPORT.captures_iter(masked) {
-        let whole = capture.get(0).unwrap();
-        let mut scope = None;
-        flatten_import(capture.get(1).unwrap().as_str(), |path, alias| {
-            if roots.contains(alias) {
-                let scope =
-                    *scope.get_or_insert_with(|| block_scope(blocks, whole.start(), masked.len()));
-                imports.push((path.to_owned(), alias.to_owned(), scope));
-            }
-        });
-    }
+}
+
+fn standard_file_paths(masked: &str, blocks: &[Scope]) -> FileTypes {
+    let mut roots = type_roots(masked, blocks);
+    index_type_shadows(masked, blocks, &mut roots);
     let modules = MODULE
         .find_iter(masked)
         .filter_map(|module| {
@@ -506,126 +593,140 @@ fn standard_file_paths(masked: &str, blocks: &[(usize, usize)]) -> FileTypes {
             Some((open, matching_delimiter(masked, open, b'{', b'}')?))
         })
         .collect();
-    let mut shadowed: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
-    for capture in TYPE_DECLARATION.captures_iter(masked) {
-        let name = capture.get(1).unwrap();
-        shadowed
-            .entry(name.as_str().to_owned())
-            .or_default()
-            .push(block_scope(blocks, name.start(), masked.len()));
-    }
-    for capture in GENERICS.captures_iter(masked) {
-        let whole = capture.get(0).unwrap();
-        let Some(open) = masked[whole.end()..]
-            .find('{')
-            .map(|open| whole.end() + open)
-        else {
-            continue;
-        };
-        let Some(end) = matching_delimiter(masked, open, b'{', b'}') else {
-            continue;
-        };
-        for parameter in capture.get(1).unwrap().as_str().split(',') {
-            let name = parameter.split(':').next().unwrap_or("").trim();
-            shadowed
-                .entry(name.to_owned())
-                .or_default()
-                .push((whole.start(), end));
-        }
-    }
     let macros = SHADOWED_WRITELN
         .find_iter(masked)
         .map(|definition| {
-            let (_, end) = block_scope(blocks, definition.start(), masked.len());
+            let (_, end) = enclosing_block(blocks, definition.start()).unwrap_or((0, masked.len()));
             (definition.start(), end)
         })
         .collect();
-    let mut result = FileTypes {
-        paths: BTreeMap::new(),
-        imports,
-        shadowed,
+    FileTypes {
+        roots,
         macros,
         modules,
-    };
-    let mut paths = vec![("std::fs::File".to_owned(), (0, masked.len()))];
-    for (path, alias, scope) in &result.imports {
-        let suffix = match path.trim_start_matches("::") {
-            "std::fs::File" => "",
-            "std::fs" => "::File",
-            "std" => "::fs::File",
-            _ => continue,
-        };
-        paths.push((format!("{alias}{suffix}"), *scope));
     }
-    for (path, scope) in paths {
-        if path == "std::fs::File" {
-            result
-                .paths
-                .entry(format!("::{path}"))
-                .or_default()
-                .push(scope);
-        }
-        result.paths.entry(path).or_default().push(scope);
-    }
-    result
 }
 
-// Walk each use tree forward with a reusable path and saved prefix lengths.
-// Nesting adds heap-backed offsets, not recursive frames or suffix rescans.
-// Wildcards are deliberately not binding evidence.
-fn flatten_import(tree: &str, mut emit: impl FnMut(&str, &str)) {
+fn type_roots(masked: &str, blocks: &[Scope]) -> BTreeMap<String, TypeRoot> {
+    // Discover the few aliases whose competing bindings can affect this rule.
+    // The second pass stores only those imports, not every unrelated use leaf.
+    let mut roots = BTreeMap::from([
+        ("std".to_owned(), TypeRoot::default()),
+        ("writeln".to_owned(), TypeRoot::default()),
+    ]);
+    for capture in IMPORT.captures_iter(masked) {
+        flatten_import(&capture[1], |path, alias| {
+            if ImportKind::classify(path).file_suffix().is_some() && !roots.contains_key(alias) {
+                roots.insert(alias.to_owned(), TypeRoot::default());
+            }
+        });
+    }
+    for capture in IMPORT.captures_iter(masked) {
+        let start = capture.get(0).unwrap().start();
+        let mut scope = None;
+        flatten_import(&capture[1], |path, alias| {
+            if let Some(root) = roots.get_mut(alias) {
+                let scope = *scope.get_or_insert_with(|| {
+                    enclosing_block(blocks, start).unwrap_or((0, masked.len()))
+                });
+                root.imports.push(ScopedImport {
+                    kind: ImportKind::classify(path),
+                    scope,
+                });
+            }
+        });
+    }
+    roots
+}
+
+fn index_type_shadows(masked: &str, blocks: &[Scope], roots: &mut BTreeMap<String, TypeRoot>) {
+    for capture in TYPE_DECLARATION.captures_iter(masked) {
+        let name = capture.get(1).unwrap();
+        if let Some(root) = roots.get_mut(name.as_str()) {
+            root.shadows
+                .push(enclosing_block(blocks, name.start()).unwrap_or((0, masked.len())));
+        }
+    }
+    for generics in GENERICS.find_iter(masked) {
+        let open = generics.end() - 1;
+        let Some(close) = matching_delimiter(masked, open, b'<', b'>') else {
+            continue;
+        };
+        let Some(suffix) = masked[close + 1..].find(['{', ';']) else {
+            continue;
+        };
+        let Some(end) = matching_delimiter(masked, close + 1 + suffix, b'{', b'}') else {
+            continue;
+        };
+        for parameter in crate::trivial_wrappers::split_top_level(&masked[open + 1..close]) {
+            let name = parameter.split(':').next().unwrap_or("").trim();
+            if let Some(root) = roots.get_mut(name) {
+                root.shadows.push((generics.start(), end));
+            }
+        }
+    }
+}
+
+fn balanced_use_groups(tree: &str) -> bool {
     let mut depth = 0usize;
     for byte in tree.bytes() {
         match byte {
             b'{' => depth += 1,
-            b'}' if depth == 0 => return,
+            b'}' if depth == 0 => return false,
             b'}' => depth -= 1,
             _ => {}
         }
     }
-    if depth != 0 {
+    depth == 0
+}
+
+// Walk each use tree forward with a reusable path and saved prefix lengths.
+// Nesting adds heap-backed offsets, not recursive frames or suffix rescans.
+fn flatten_import(tree: &str, mut emit: impl FnMut(&str, &str)) {
+    // Do not publish partial import evidence from an unbalanced tree.
+    if !balanced_use_groups(tree) {
         return;
     }
     let mut path = String::new();
     let mut prefixes = Vec::new();
     let mut start = 0;
-    for (offset, byte) in tree.bytes().enumerate().chain([(tree.len(), b',')]) {
-        match byte {
-            b'{' => {
+    for (offset, delimiter) in tree
+        .match_indices(['{', '}', ','])
+        .chain([(tree.len(), ",")])
+    {
+        let part = &tree[start..offset];
+        start = offset + 1;
+        let restore = match delimiter {
+            "{" => {
                 prefixes.push(path.len());
-                path.extend(tree[start..offset].chars().filter(|c| !c.is_whitespace()));
-                start = offset + 1;
+                path.extend(part.chars().filter(|c| !c.is_whitespace()));
+                continue;
             }
-            b',' | b'}' => {
-                let leaf = tree[start..offset].trim();
-                if !leaf.is_empty() {
-                    let prefix_length = path.len();
-                    let mut parts = leaf.split_whitespace();
-                    let mut explicit_alias = None;
-                    while let Some(part) = parts.next() {
-                        if part == "as" {
-                            explicit_alias = parts.next();
-                            break;
-                        }
-                        path.push_str(part);
-                    }
-                    let imported = path.strip_suffix("::self").unwrap_or(&path);
-                    let alias = explicit_alias.or_else(|| imported.rsplit("::").next());
-                    if let Some(alias) = alias.filter(|alias| IDENTIFIER.is_match(alias)) {
-                        emit(imported, alias);
-                    }
-                    path.truncate(prefix_length);
-                }
-                if byte == b'}' {
-                    let Some(prefix_length) = prefixes.pop() else {
-                        return;
-                    };
-                    path.truncate(prefix_length);
-                }
-                start = offset + 1;
+            "}" => {
+                let Some(prefix) = prefixes.pop() else {
+                    return;
+                };
+                prefix
             }
-            _ => {}
-        }
+            _ => path.len(),
+        };
+        emit_import_leaf(part, &mut path, &mut emit);
+        path.truncate(restore);
+    }
+}
+
+fn emit_import_leaf(part: &str, path: &mut String, emit: &mut impl FnMut(&str, &str)) {
+    let part = part.trim_start();
+    if part.is_empty() {
+        return;
+    }
+    let mut pieces = part.split_whitespace();
+    path.extend(pieces.by_ref().take_while(|&piece| piece != "as"));
+    let imported = path.strip_suffix("::self").unwrap_or(path);
+    let alias = pieces.next().or_else(|| imported.rsplit("::").next());
+    // Wildcards are deliberately not binding evidence.
+    if let Some(alias) = alias.filter(|alias| IDENTIFIER.is_match(alias)) {
+        emit(imported, alias);
     }
 }
 
@@ -801,7 +902,7 @@ static MACRO_DEFINITION: LazyLock<Regex> =
 static MODULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bmod\s+[A-Za-z_]\w*\s*\{").unwrap());
 static GENERICS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?:fn\s+[A-Za-z_]\w*|impl)\s*<([^>{}]+)>").unwrap());
+    LazyLock::new(|| Regex::new(r"\b(?:fn\s+[A-Za-z_]\w*|impl)\s*<").unwrap());
 static MATCH_ARM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:[{},]|^)\s*([^;{}=]+)=>").unwrap());
 

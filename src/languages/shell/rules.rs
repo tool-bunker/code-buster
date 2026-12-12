@@ -596,6 +596,53 @@ fn classify_parameter_expansion(bytes: &[u8], index: usize) -> ParameterExpansio
     }
 }
 
+struct WordByte {
+    index: usize,
+    byte: u8,
+    quote: Option<u8>,
+    unquoted: bool,
+}
+
+impl WordByte {
+    fn expands(&self) -> bool {
+        self.quote != Some(b'\'')
+    }
+}
+
+struct WordCursor<'a> {
+    bytes: &'a [u8],
+    quote: Option<u8>,
+    index: usize,
+}
+
+impl<'a> WordCursor<'a> {
+    fn new(word: &'a str) -> Self {
+        Self {
+            bytes: word.as_bytes(),
+            quote: None,
+            index: 0,
+        }
+    }
+
+    fn next(&mut self) -> Option<WordByte> {
+        while let Some(&byte) = self.bytes.get(self.index) {
+            let index = self.index;
+            self.index += 1;
+            if is_shell_escape(byte, self.quote) {
+                self.index += 1;
+                continue;
+            }
+            return Some(WordByte {
+                index,
+                byte,
+                quote: self.quote,
+                unquoted: !consume_shell_quote(byte, &mut self.quote),
+            });
+        }
+        None
+    }
+}
+
 fn is_shell_escape(byte: u8, quote: Option<u8>) -> bool {
     byte == b'\\' && quote != Some(b'\'')
 }

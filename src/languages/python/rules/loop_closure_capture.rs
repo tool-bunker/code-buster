@@ -1,128 +1,156 @@
 use super::return_closed_resource::{
-    Scope, Statement, dynamic_execution, index_scopes, inline_statement, is_identifier,
-    is_scope_header, logical_statements, may_bind_name, returned_identifier, strip_parentheses,
+    Scope, ScopeIndex, Statement, dynamic_execution, for_target_and_iterable, inline_statement,
+    is_identifier, logical_statement_end, may_bind_name, returned_identifier, strip_parentheses,
 };
 use super::{
-    BTreeSet, Cow, Finding, PYTHON_IDENTIFIER, Range, code_before_comment, finding,
-    identifier_token_occurs, is_early_exit_statement, is_raise_statement, mask_strings,
-    parenthesized_body, python_call_arguments, suffix_after_matching_delimiter,
+    BTreeSet, Cow, Finding, PYTHON_IDENTIFIER, Range, code_before_comment, delimited_parts,
+    finding, identifier_token_occurs, is_early_exit_statement, is_raise_statement, mask_strings,
+    python_call_arguments, suffix_after_matching_delimiter,
 };
 use crate::findings::CodeFlowStep;
 
 const RULE: &str = "py-loop-closure-capture";
 
+pub(super) fn is_candidate(
+    sanitized: &[String],
+    declaration_count: usize,
+    disabled: &BTreeSet<&'static str>,
+) -> bool {
+    !disabled.contains(RULE)
+        && sanitized
+            .iter()
+            .any(|line| line.trim_start().starts_with("for "))
+        && sanitized.iter().any(|line| line.contains("append"))
+        && sanitized
+            .iter()
+            .any(|line| line.trim_start().starts_with("return"))
+        && (declaration_count > 1 || sanitized.iter().any(|line| line.contains("lambda")))
+}
+
 pub(super) fn report(
     path: &str,
     raw: &[&str],
-    sanitized: &[String],
     continuations: &[bool],
-    declarations: &[(usize, Range<usize>)],
-    disabled: &BTreeSet<&'static str>,
+    index: &ScopeIndex<'_>,
     findings: &mut Vec<Finding>,
 ) {
-    // Index statements only when all necessary source constructs are present.
-    if disabled.contains(RULE)
-        || declarations.is_empty()
-        || !sanitized
-            .iter()
-            .any(|line| line.trim_start().starts_with("for "))
-        || !sanitized.iter().any(|line| line.contains("append"))
-        || !sanitized
-            .iter()
-            .any(|line| line.trim_start().starts_with("return"))
-        || !(sanitized.iter().any(|line| line.contains("lambda")) || declarations.len() > 1)
-    {
-        return;
-    }
-    let mut statements = logical_statements(raw, sanitized, continuations);
-    let (scopes, escaped) = index_scopes(&mut statements, declarations);
-    for (start, header) in statements.iter().enumerate() {
+    for (start, header) in index.statements.iter().enumerate() {
+        if !index.scopes[header.scope].function {
+            continue;
+        }
         let Some(binding) = loop_binding(header.code.trim(), raw, continuations, header.line)
+            .filter(|binding| !index.escaped_bindings.contains(*binding))
         else {
             continue;
         };
-        if !scopes[header.scope].function || escaped.contains(binding) {
-            continue;
-        }
-        let end = statements[start + 1..]
-            .iter()
-            .position(|statement| statement.indent <= header.indent)
-            .map_or(statements.len(), |offset| start + 1 + offset);
-        // A direct return after the loop is an observable deferred-use boundary.
-        // Conditional returns and further compound suites are intentionally unresolved.
-        let Some(return_index) = (end..statements.len()).find(|&index| {
-            let statement = &statements[index];
-            statement.scope != header.scope
-                || statement.indent != header.indent
-                || statement.code.starts_with("return")
-                || statement.code.ends_with(':')
-        }) else {
+        let end = start
+            + 1
+            + index.statements[start + 1..]
+                .iter()
+                .take_while(|statement| statement.indent > header.indent)
+                .count();
+        let Some(escape) = escaped_list(index, header, start..end, binding) else {
             continue;
         };
-        let returned = &statements[return_index];
-        if returned.scope != header.scope || returned.indent != header.indent {
-            continue;
-        }
-        let Some(container) = returned_identifier(&returned.code) else {
-            continue;
-        };
-        if escaped.contains(container) || container == binding {
-            continue;
-        }
-        let Some(initializer) = (0..start).rev().find(|&index| {
-            let statement = &statements[index];
-            statement.scope == header.scope && may_bind_name(&statement.code, container)
-        }) else {
-            continue;
-        };
-        let initialized = &statements[initializer];
-        if initialized.indent != header.indent
-            || !fresh_list(&initialized.code, container)
-            || statements[..initializer].iter().any(|statement| {
-                scope_descends_from(&scopes, statement.scope, header.scope)
-                    && identifier_token_occurs(&statement.code, container)
-            })
+        if let Some(captures) = escaped_captures(index, &escape, start..end, binding)
+            && let Some(result) = capture_finding(path, header.line, binding, &escape, captures)
         {
-            continue;
+            findings.push(result);
         }
-        let Some(captures) = escaped_captures(
-            &statements,
-            &scopes,
-            initializer + 1..return_index,
-            start..end,
-            binding,
-            container,
-        ) else {
-            continue;
-        };
-        if captures.is_empty() {
-            continue;
-        }
-        let mut result = finding(
-            RULE,
-            path,
-            captures[0],
-            &format!("deferred callbacks capture the shared for-loop binding `{binding}`"),
-        );
-        result.code_flow.push(CodeFlowStep {
-            path: path.to_owned(),
-            line: header.line + 1,
-            message: format!("for-loop iterations update the same `{binding}` binding"),
-        });
-        for line in captures {
-            result.code_flow.push(CodeFlowStep {
-                path: path.to_owned(),
-                line,
-                message: format!("callback stored in `{container}` reads `{binding}` when called"),
-            });
-        }
-        result.code_flow.push(CodeFlowStep {
-            path: path.to_owned(),
-            line: returned.line + 1,
-            message: format!("`{container}` escapes after the loop for deferred use"),
-        });
-        findings.push(result);
     }
+}
+
+struct EscapedList<'a> {
+    container: &'a str,
+    lifetime: Range<usize>,
+    return_line: usize,
+}
+
+fn escaped_list<'a>(
+    index: &'a ScopeIndex<'_>,
+    header: &Statement<'_>,
+    loop_range: Range<usize>,
+    binding: &str,
+) -> Option<EscapedList<'a>> {
+    let statements = &index.statements;
+    let (offset, container) = direct_list_escape(&statements[loop_range.end..], header)?;
+    let return_index = loop_range.end + offset;
+    if container == binding || index.escaped_bindings.contains(container) {
+        return None;
+    }
+    let initializer = statements[..loop_range.start]
+        .iter()
+        .rposition(|statement| {
+            statement.scope == header.scope && may_bind_name(&statement.code, container)
+        })?;
+    let initialized = &statements[initializer];
+    if initialized.indent != header.indent
+        || !fresh_list(&initialized.code, container)
+        || statements[..initializer].iter().any(|statement| {
+            scope_descends_from(&index.scopes, statement.scope, header.scope)
+                && identifier_token_occurs(&statement.code, container)
+        })
+    {
+        return None;
+    }
+    Some(EscapedList {
+        container,
+        lifetime: initializer + 1..return_index,
+        return_line: statements[return_index].line + 1,
+    })
+}
+
+fn direct_list_escape<'a>(
+    statements: &'a [Statement<'_>],
+    header: &Statement<'_>,
+) -> Option<(usize, &'a str)> {
+    // A direct return after the loop is an observable deferred-use boundary.
+    // Conditional returns and further compound suites are intentionally unresolved.
+    let (offset, candidate) = statements
+        .iter()
+        .take_while(|statement| {
+            statement.scope == header.scope && statement.indent == header.indent
+        })
+        .enumerate()
+        .find(|(_, statement)| {
+            statement.code.starts_with("return") || statement.code.ends_with(':')
+        })?;
+    Some((offset, returned_identifier(&candidate.code)?))
+}
+
+fn capture_finding(
+    path: &str,
+    loop_line: usize,
+    binding: &str,
+    escape: &EscapedList<'_>,
+    captures: Vec<usize>,
+) -> Option<Finding> {
+    let &first_capture = captures.first()?;
+    let container = escape.container;
+    let mut result = finding(
+        RULE,
+        path,
+        first_capture,
+        &format!("deferred callbacks capture the shared for-loop binding `{binding}`"),
+    );
+    result.code_flow.push(CodeFlowStep {
+        path: path.to_owned(),
+        line: loop_line + 1,
+        message: format!("for-loop iterations update the same `{binding}` binding"),
+    });
+    for line in captures {
+        result.code_flow.push(CodeFlowStep {
+            path: path.to_owned(),
+            line,
+            message: format!("callback stored in `{container}` reads `{binding}` when called"),
+        });
+    }
+    result.code_flow.push(CodeFlowStep {
+        path: path.to_owned(),
+        line: escape.return_line,
+        message: format!("`{container}` escapes after the loop for deferred use"),
+    });
+    Some(result)
 }
 
 fn loop_binding<'a>(
@@ -132,44 +160,52 @@ fn loop_binding<'a>(
     line: usize,
 ) -> Option<&'a str> {
     let header = code.strip_prefix("for ")?.strip_suffix(':')?;
-    let (target, iterable) = header.split_once(" in ")?;
+    let (target, iterable) = for_target_and_iterable(header)?;
     let target = target.trim();
+    if !is_identifier(target) {
+        return None;
+    }
     // Comprehensions, destructuring and known zero/singleton literal iterables
     // do not establish this rule's changing, ordinary for-loop binding.
-    let iterable = strip_parentheses(iterable.trim());
-    if iterable.starts_with('[')
-        && iterable.ends_with(']')
-        && !iterable.contains(" for ")
-        && python_call_arguments(&iterable[1..iterable.len() - 1]).count() < 2
-    {
+    if list_elements(iterable).is_some_and(has_at_most_one_element) {
         // The binding view removes string literals altogether. Recover only this
-        // logical header with the existing literal mask so values still occupy
-        // argument slots, without exposing quoted commas or source lookalikes.
-        let mut end = line + 1;
-        while end < raw.len()
-            && (continuations[end] || code_before_comment(raw[end - 1]).trim_end().ends_with('\\'))
-        {
-            end += 1;
-        }
-        let literal_header = if end == line + 1 {
-            Cow::Borrowed(code_before_comment(raw[line]))
-        } else {
-            let mut header = String::new();
-            for line in &raw[line..end] {
-                header.push_str(code_before_comment(line).trim().trim_end_matches('\\'));
-                header.push(' ');
-            }
-            Cow::Owned(header)
-        };
-        let literal_header = mask_strings(&literal_header);
-        let (_, literal_iterable) = literal_header.split_once(" in ")?;
-        let literal_iterable = strip_parentheses(literal_iterable.trim().strip_suffix(':')?.trim());
-        let elements = literal_iterable.strip_prefix('[')?.strip_suffix(']')?;
-        if !elements.contains(" for ") && python_call_arguments(elements).count() < 2 {
+        // logical header with the literal mask so values still occupy their slots.
+        let literal_header = literal_loop_header(raw, continuations, line);
+        let (_, iterable) = for_target_and_iterable(&literal_header)?;
+        let iterable = iterable.trim().strip_suffix(':')?;
+        if has_at_most_one_element(list_elements(iterable)?) {
             return None;
         }
     }
-    is_identifier(target).then_some(target)
+    Some(target)
+}
+
+fn list_elements(iterable: &str) -> Option<&str> {
+    strip_parentheses(iterable.trim())
+        .strip_prefix('[')?
+        .strip_suffix(']')
+}
+
+fn has_at_most_one_element(elements: &str) -> bool {
+    !elements.contains(" for ") && python_call_arguments(elements).nth(1).is_none()
+}
+
+fn literal_loop_header<'a>(raw: &[&'a str], continuations: &[bool], start: usize) -> Cow<'a, str> {
+    let end = logical_statement_end(start, continuations, |line| {
+        code_before_comment(raw[line]).trim_end().ends_with('\\')
+    });
+    if end == start + 1 {
+        return mask_strings(code_before_comment(raw[start]));
+    }
+    let mut header = String::new();
+    for line in &raw[start..end] {
+        header.push_str(code_before_comment(line).trim().trim_end_matches('\\'));
+        header.push(' ');
+    }
+    match mask_strings(&header) {
+        Cow::Borrowed(_) => Cow::Owned(header),
+        Cow::Owned(masked) => Cow::Owned(masked),
+    }
 }
 
 fn fresh_list(code: &str, container: &str) -> bool {
@@ -191,44 +227,30 @@ fn scope_descends_from(scopes: &[Scope], mut scope: usize, owner: usize) -> bool
 }
 
 fn escaped_captures(
-    statements: &[Statement<'_>],
-    scopes: &[Scope],
-    lifetime: Range<usize>,
+    index: &ScopeIndex<'_>,
+    escape: &EscapedList<'_>,
     loop_range: Range<usize>,
     binding: &str,
-    container: &str,
 ) -> Option<Vec<usize>> {
+    let statements = &index.statements;
     let owner = statements[loop_range.start].scope;
+    let container = escape.container;
     let mut captures = Vec::new();
-    for index in lifetime {
-        let statement = &statements[index];
+    for position in escape.lifetime.clone() {
+        let statement = &statements[position];
         let code = statement.code.trim();
-        let binding_scope = if is_scope_header(code) {
-            scopes[statement.scope].parent.unwrap_or(statement.scope)
-        } else {
-            statement.scope
-        };
-        if code.contains(';')
-            || code.contains(":=")
-            || dynamic_execution(code)
-            || (identifier_token_occurs(code, "eval") && code.contains('('))
-            || (index != loop_range.start && binding_scope == owner && may_bind_name(code, binding))
-            || (statement.scope == owner && loop_range.contains(&index) && {
-                let executable = inline_statement(code).unwrap_or(code);
-                is_early_exit_statement(executable)
-                    || is_raise_statement(executable)
-                    || executable.starts_with("return(")
-                    || executable.starts_with("raise(")
-            })
-        {
+        let inside_loop = statement.scope == owner && loop_range.contains(&position);
+        let can_rebind_loop_binding =
+            position != loop_range.start && statement.binding_scope == owner;
+        if invalidates_capture_lifetime(code, binding, can_rebind_loop_binding, inside_loop) {
             return None;
         }
         if !identifier_token_occurs(code, container) {
             continue;
         }
-        // Any other list use could consume, clear, alias, replace or expose it.
-        // Even a recognized append outside this loop cannot prove this ownership.
-        if statement.scope != owner || !loop_range.contains(&index) {
+        // Other list uses may consume, clear, alias, replace, or expose it.
+        // Even a recognized append outside this loop cannot prove ownership.
+        if !inside_loop {
             return None;
         }
         let argument = appended_callback(code, container)?;
@@ -237,15 +259,8 @@ fn escaped_captures(
         }
         if lambda_captures(argument, binding) {
             captures.push(statement.line + 1);
-        } else if is_identifier(argument)
-            && let Some(line) = named_capture(
-                statements,
-                scopes,
-                loop_range.clone(),
-                index,
-                argument,
-                binding,
-            )
+        } else if let Some(line) =
+            named_capture(index, loop_range.start, position, argument, binding)
         {
             captures.push(line);
         }
@@ -255,16 +270,45 @@ fn escaped_captures(
     Some(captures)
 }
 
+fn invalidates_capture_lifetime(
+    code: &str,
+    binding: &str,
+    can_rebind_loop_binding: bool,
+    inside_loop: bool,
+) -> bool {
+    has_unresolved_side_effects(code)
+        || (can_rebind_loop_binding && may_bind_name(code, binding))
+        || (inside_loop && exits_iteration(code))
+}
+
+fn has_unresolved_side_effects(code: &str) -> bool {
+    code.contains(';')
+        || code.contains(":=")
+        || dynamic_execution(code)
+        || (identifier_token_occurs(code, "eval") && code.contains('('))
+}
+
+fn exits_iteration(code: &str) -> bool {
+    let executable = inline_statement(code).unwrap_or(code);
+    is_early_exit_statement(executable)
+        || is_raise_statement(executable)
+        || executable.starts_with("return(")
+        || executable.starts_with("raise(")
+}
+
 fn appended_callback<'a>(code: &'a str, container: &str) -> Option<&'a str> {
     let tail = code
         .strip_prefix(container)?
         .trim_start()
         .strip_prefix('.')?;
     let call = tail.trim_start().strip_prefix("append")?.trim_start();
-    if !call.starts_with('(') || !suffix_after_matching_delimiter(call, 0)?.trim().is_empty() {
+    if !call.starts_with('(') {
         return None;
     }
-    let arguments = parenthesized_body(call, 0)?;
+    let (arguments, suffix) = delimited_parts(call, 0)?;
+    if !suffix.trim().is_empty() {
+        return None;
+    }
     let mut arguments = python_call_arguments(arguments);
     let argument = strip_parentheses(arguments.next()?.trim());
     arguments.next().is_none().then_some(argument)
@@ -323,59 +367,69 @@ fn reads_binding(code: &str, binding: &str) -> bool {
 }
 
 fn named_capture(
-    statements: &[Statement<'_>],
-    scopes: &[Scope],
-    loop_range: Range<usize>,
+    index: &ScopeIndex<'_>,
+    loop_start: usize,
     append: usize,
     name: &str,
     binding: &str,
 ) -> Option<usize> {
+    if !is_identifier(name) {
+        return None;
+    }
+    let statements = &index.statements;
     let owner = statements[append].scope;
     // The most recent write must be this iteration's nested declaration.
-    let declaration = (loop_range.start + 1..append).rev().find(|&index| {
-        let statement = &statements[index];
-        let scope = if is_scope_header(&statement.code) {
-            scopes[statement.scope].parent.unwrap_or(statement.scope)
-        } else {
-            statement.scope
-        };
-        scope == owner && may_bind_name(&statement.code, name)
-    })?;
+    let declaration = loop_start
+        + 1
+        + statements[loop_start + 1..append]
+            .iter()
+            .rposition(|statement| {
+                statement.binding_scope == owner && may_bind_name(&statement.code, name)
+            })?;
     let header = &statements[declaration];
-    let definition = header.code.strip_prefix("def ")?.strip_prefix(name)?;
-    let definition = definition.trim_start();
-    if !definition.starts_with('(')
-        || parameter_shadows(parenthesized_body(definition, 0)?, binding)
-        || !suffix_after_matching_delimiter(definition, 0)?
-            .trim()
-            .strip_suffix(':')
-            .is_some_and(|annotation| annotation.is_empty() || annotation.starts_with("->"))
-        || header.scope == owner
-        || !scopes[header.scope].function
-        || statements[..declaration]
-            .last()
-            .is_some_and(|previous| previous.code.starts_with('@'))
+    if header.scope == owner
+        || !index.scopes[header.scope].function
+        || statements[declaration - 1].code.starts_with('@')
     {
         return None;
     }
-    let body = &statements[declaration + 1..append];
-    let mut reads = false;
-    for statement in body {
-        if statement.indent <= header.indent {
-            break;
-        }
-        // Nested scopes, local rebinding, comprehensions and namespace access
-        // cannot establish a free read of this particular enclosing binding.
-        if statement.scope != header.scope
-            || may_bind_name(&statement.code, binding)
-            || statement.code.contains("lambda")
-            || statement.code.contains(" for ")
-        {
-            return None;
-        }
-        reads |= reads_binding(&statement.code, binding);
+    let parameters = callback_parameters(&header.code, name)?;
+    if parameter_shadows(parameters, binding) {
+        return None;
     }
-    reads.then_some(header.line + 1)
+    callback_reads_binding(header, &statements[declaration + 1..append], binding)
+        .then_some(header.line + 1)
+}
+
+fn callback_parameters<'a>(code: &'a str, name: &str) -> Option<&'a str> {
+    let definition = code.strip_prefix("def ")?.strip_prefix(name)?.trim_start();
+    if !definition.starts_with('(') {
+        return None;
+    }
+    let (parameters, suffix) = delimited_parts(definition, 0)?;
+    let annotation = suffix.trim().strip_suffix(':')?;
+    (annotation.is_empty() || annotation.starts_with("->")).then_some(parameters)
+}
+
+fn callback_reads_binding(header: &Statement<'_>, body: &[Statement<'_>], binding: &str) -> bool {
+    let mut reads = false;
+    for statement in body
+        .iter()
+        .take_while(|statement| statement.indent > header.indent)
+    {
+        // Nested scopes, local rebinding, comprehensions and namespace access
+        // cannot establish a free read of this enclosing binding.
+        let code = statement.code.as_ref();
+        if statement.scope != header.scope
+            || may_bind_name(code, binding)
+            || code.contains("lambda")
+            || code.contains(" for ")
+        {
+            return false;
+        }
+        reads = reads || reads_binding(code, binding);
+    }
+    reads
 }
 
 #[cfg(test)]
@@ -490,6 +544,8 @@ mod tests {
             "        callbacks.append((lambda: item)())\n",
             "        callbacks.append(functools.partial(transform, item))\n",
             "        def callback(item=item):\n            return item\n        callbacks.append(callback)\n",
+            "        def callback(item: object = item):\n            return item\n        callbacks.append(callback)\n",
+            "        def callback():\n            if ready: return transform(item=1)\n        callbacks.append(callback)\n",
             "        def callback(item):\n            return item\n        callbacks.append(callback)\n",
             "        def callback():\n            return item\n        callbacks.append(callback())\n",
             "        def callback():\n            item = current()\n            return item\n        callbacks.append(callback)\n",
@@ -508,6 +564,7 @@ mod tests {
             "        callbacks.append(lambda: transform(item=item))\n",
             "        callbacks.append(lambda other=item: item)\n",
             "        def callback(other=item) -> object:\n            return item\n        callbacks.append(callback)\n",
+            "        def callback(other: object = item) -> object:\n            if ready: return transform(item=item)\n        callbacks.append(callback)\n",
         ] {
             let source = factory(body);
             assert_eq!(findings(&source).len(), 1, "{source}");
@@ -639,6 +696,7 @@ mod tests {
             "def make(items):\n    callbacks = []\n    for item in items:\n        def inner():\n            callbacks.append(lambda: item)\n        inner()\n    return callbacks\n",
             "def make(items):\n    callbacks = []\n    for item in items:\n        def callback():\n            def nested(item):\n                return item\n            return nested(1)\n        callbacks.append(callback)\n    return callbacks\n",
             "def make(items):\n    callbacks = []\n    for item in items:\n        def callback():\n            return item\n        callback = safe\n        callbacks.append(callback)\n    return callbacks\n",
+            "def make(items):\n    callbacks = []\n    for item in items:\n        def callback():\n            return item\n        def callback(other=item):\n            return other\n        callbacks.append(callback)\n    return callbacks\n",
             "def make(items):\n    callbacks = []\n    for item in items:\n        @decorate\n        def callback():\n            return item\n        callbacks.append(callback)\n    return callbacks\n",
             "def make(items):\n    callbacks = []\n    for item in items:\n        callbacks.append(lambda: item)\n    def escaped():\n        return callbacks\n    return escaped\n",
         ] {
@@ -698,6 +756,7 @@ def make(items):
             r#"["a,b", "c#d",]"#,
             r#"[transform("a,b"), {"key": ("c", "d")}]"#,
             "[\n        'first', # ignored, comma\n        transform('second', nested('third')),\n    ]",
+            "['first', \\\n        'second']",
         ] {
             let source = format!(
                 "def make():\n    callbacks = []\n    for item in {iterable}:\n        callbacks.append(lambda: item)\n    return callbacks\n"
@@ -741,6 +800,15 @@ def make(items):
         let sources = BTreeMap::from([("callbacks.py".to_owned(), source)]);
         let context = SourceAnalysisContext::unchanged(&sources);
         let all = analyze_with_functions(&context, &[], None);
+        assert_eq!(
+            all.iter()
+                .filter(|finding| {
+                    matches!(finding.code.as_str(), RULE | "py-return-closed-resource")
+                })
+                .map(|finding| finding.code.as_str())
+                .collect::<Vec<_>>(),
+            ["py-return-closed-resource", RULE],
+        );
         for rule in [RULE, "py-return-closed-resource"] {
             let selected = analyze_with_functions(&context, &[], Some(rule));
             assert_eq!(selected.len(), 1);

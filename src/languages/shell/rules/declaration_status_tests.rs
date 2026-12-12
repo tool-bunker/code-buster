@@ -14,6 +14,9 @@ fn reports_declarations_that_mask_substitution_status() {
         "if local value=$(load_value); then :; fi",
         "load() { local value=$(load_value); }",
         "printf '%s' 'π🍜'; local value=\"$(load_value)\"",
+        r"printf '%s' \\; local value=$(load_value)",
+        r"printf '%s' \;local text; local value=$(load_value)",
+        "load(){\tlocal value=$(load_value); }",
     ] {
         let sources = BTreeMap::from([(
             "deploy.sh".to_owned(),
@@ -52,7 +55,10 @@ fn preserves_safe_assignments_and_nonexecuted_declaration_examples() {
         "cat <<'SCRIPT'\nlocal value=$(load_value)\nSCRIPT",
         "printf '%s' 'literal\nlocal value=$(load_value)\ntext'",
         "printf '%s' \\;local value=$(load_value)",
+        r"printf '%s' \\\;local value=$(load_value)",
         "printf '%s' prefix{local value=$(load_value)",
+        "printf '%s' {local value=$(load_value)",
+        "printf '%s' {export value=$(load_value)",
         "local value=\"$(unterminated\"",
         "local value=`unterminated\\`",
     ] {
@@ -129,6 +135,7 @@ fn recognizes_substitutions_after_parameter_expansion_fallback_text() {
         ("export value=${unset:-\"fallback $(load_value)\"}", 1),
         ("export value=\"${unset:-fallback $(load_value)}\"", 1),
         ("export value=${unset:-fallback `load_value`}", 1),
+        ("export value=$(( $(load_value) + 1 ))", 1),
         (
             "export value=${unset:-fallback '$literal $(load_value)'}",
             0,
