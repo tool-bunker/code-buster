@@ -166,7 +166,7 @@ source. Keep these files unchanged when testing a new engine. Run
 statistics and fingerprints. Add a separate directory for each new reference
 version.
 
-Before the first 1.x release, review the upgrade notes. Verify the Action, supported native
+Before each 1.x release, review the upgrade notes. Verify the Action, supported native
 installation paths, and downstream report consumers against the exact release
 artifacts before claiming compatibility.
 
@@ -176,7 +176,7 @@ Add user-visible changes under `## Unreleased`, then prepare the Cargo package
 version, lockfile, same-repository integration Action tag, and changelog heading together:
 
 ```sh
-./tool/prepare-release.sh 1.0.0-rc.1
+./tool/prepare-release.sh 1.0.0
 ```
 
 Before pushing, repeat verification with the toolchain pinned in

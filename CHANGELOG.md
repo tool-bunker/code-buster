@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+## 1.0.0
+
+Code Buster 1.0 is the first stable release. It ships the RC3 analyzer
+unchanged. The [1.x compatibility policy](https://github.com/tool-bunker/code-buster/blob/v1.0.0/CONTRIBUTING.md#compatibility-policy-for-1x)
+covers documented CLI options, configuration, exit codes, report schemas,
+rule IDs and baseline ledgers. Findings can change as detection improves.
+
+Install with `cargo install code-buster --locked --version '=1.0.0'` or pin
+`tool-bunker/code-buster@v1.0.0` in GitHub Actions.
+
+### Upgrading from 0.16.0
+
+- Keep your configuration and schema 2 ledger. Run `cb baseline stats`
+  before regenerating it. Each active entry now counts once, so totals
+  may decrease even when suppression is unchanged.
+- To review changed complexity and JSX fingerprints, run
+  `cb baseline migrate --baseline old.json --output proposed.json` on
+  the original source revision. Compare the files before adopting the
+  copy. The command keeps decision history and refuses to overwrite a file.
+  See the [migration criteria](https://github.com/tool-bunker/code-buster/blob/v1.0.0/docs/rc1-validation.md#reviewing-the-rc2-migration).
+- Review advisory budgets before enabling blocking checks. The default
+  mode changed from `report` to `count` for `java-empty-catch`,
+  `py-exception-swallowed`, `py-raise-destroys-traceback`, `py-resource-not-closed`,
+  `py-subprocess-no-timeout`, `py-unbounded-retry-loop`, `py-unsafe-archive-extract`,
+  `shell-ignored-command-failure`, `shell-unquoted-expansion`,
+  `spring-async-self-invocation` and `spring-transactional-self-invocation`.
+  Inspect effective modes with `cb rules --format json`.
+- `cb review --ci` fails on partial analysis after saving the report.
+  Git scope errors now fail explicitly. A verified empty change scope
+  remains a successful scan.
+
+### Highlights
+
+- Published [JSON schemas](https://github.com/tool-bunker/code-buster/tree/v1.0.0/schemas)
+  for schema 3 reports, source metrics and baseline ledgers.
+- Added React hook, list key and interval cleanup checks. Reduced false
+  positives in SolidJS components and destructured React properties.
+- Added security and reliability checks for C, C++, Go, Java, JavaScript,
+  TypeScript, Rust and GitHub Actions. Added checks for missing reusable
+  workflows, unknown inline suppression IDs and invalid Agent Skills metadata.
+- Improved complexity analysis, unused generic parameter checks and
+  language-specific fixes. Preserved UTF-8 offsets in Lua dependency scans
+  and stopped linking external Rust imports to unrelated nested modules.
+- Hardened file replacement for reports, ledgers and fixes. Updated the
+  minimum `serde_json` version and the locked `rustix` dependency.
+
 ## 1.0.0-rc.3
 
 This third candidate improves Rust dependency analysis. To try the packaged

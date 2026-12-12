@@ -108,7 +108,7 @@ Pin the engine version in CI. Before upgrading a blocking check, compare
 Check `cb baseline stats` before updating an existing baseline. Each active
 ledger entry counts once, even when it has both a fingerprint and a message.
 
-Starting with 1.0.0-rc.2, you can preview the migration of 0.16.0
+Starting with 1.0.0, you can preview the migration of 0.16.0
 complexity and JSX fingerprints on the same source revision. Use the same
 analysis configuration as the original scan and a new output file.
 

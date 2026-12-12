@@ -1,6 +1,6 @@
 [package]
 name = "code-buster"
-version = "1.0.0-rc.3"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Repository-aware static analysis for AI-assisted development"
