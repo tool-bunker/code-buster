@@ -1,3 +1,6 @@
+use regex::Regex;
+use std::sync::LazyLock;
+
 pub(crate) mod bevy;
 pub(crate) mod fastapi;
 pub(crate) mod flutter;
@@ -7,6 +10,29 @@ pub(crate) mod react;
 pub(crate) mod spring;
 pub(crate) mod spring_project;
 pub(crate) mod svelte;
+
+static FRAMEWORK_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^[\t ]*(?P<keyword>import)\s+(?P<bindings>(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^{}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s+from\s+(?P<module>"(?:react|svelte)"|'(?:react|svelte)')"#).unwrap()
+});
+
+fn framework_imports<'a>(
+    script: &'a str,
+    code: &'a str,
+    module: &'static str,
+) -> impl Iterator<Item = (std::ops::Range<usize>, &'a str)> {
+    FRAMEWORK_IMPORT
+        .captures_iter(script)
+        .filter_map(move |import| {
+            let keyword = import.name("keyword")?;
+            let specifier = import.name("module")?.as_str();
+            if code.get(keyword.range()) != Some("import")
+                || &specifier[1..specifier.len() - 1] != module
+            {
+                return None;
+            }
+            Some((import.get(0)?.range(), import.name("bindings")?.as_str()))
+        })
+}
 
 pub(crate) fn mask_javascript(source: &str, strings: bool, html_comments: bool) -> String {
     JavascriptMasker::new(source, strings, html_comments).mask()

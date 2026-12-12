@@ -1,0 +1,41 @@
+# Optional repository-specific overrides.
+# Code Buster already detects languages, frameworks, generated files, and
+# production source conventions when this file is absent.
+languages = ["auto"]
+
+# Everything below is inactive until you remove the leading `#`.
+
+# Select or exclude repository paths.
+# [files]
+# exclude = ["vendor/**", "generated/**"]
+# entry_points = ["src/main.rs"]
+
+# Tune broad analysis thresholds.
+# [analysis]
+# duplication_min_lines = 15
+# complexity_threshold = 10
+# cognitive_complexity_threshold = 15
+
+# Enforce a physical source layout.
+# [structure]
+# source_roots = ["src"]
+# max_root_files = 0
+# allowed_root_files = ["lib.rs", "main.rs"]
+# required_directories = ["domain", "infrastructure"]
+
+# Enforce dependency direction. Unlisted cross-layer edges are rejected.
+# [architecture]
+# layers = ["presentation", "application", "domain"]
+# allowed_dependencies = [
+#   "presentation -> application",
+#   "application -> domain",
+# ]
+
+# Promote advisory groups to actionable findings, or turn groups off.
+# [rules.groups]
+# performance = "report"
+# style = "off"
+
+# Select stricter built-in quality gates.
+# [quality]
+# profile = "strict"

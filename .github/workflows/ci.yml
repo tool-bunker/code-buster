@@ -42,6 +42,22 @@ jobs:
           '${{ matrix.binary }}' config --files --root tests/fixtures/preview --format json > files.json
           '${{ matrix.binary }}' summary --root tests/fixtures/preview --format json --advisory --allow-empty > summary.json
           '${{ matrix.binary }}' completions '${{ matrix.completion-shell }}' > completion.txt
+      - name: Validate report and upgrade contracts
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contract-env"
+          "$RUNNER_TEMP/contract-env/bin/python" -m pip install jsonschema==4.23.0
+          "$RUNNER_TEMP/contract-env/bin/python" tool/check_contracts.py target/release/cb
+      - name: Measure cold and warm scans
+        if: runner.os == 'Linux'
+        run: python3 tool/benchmark.py . > "$RUNNER_TEMP/benchmark.json"
+      - name: Retain scan measurements
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: code-buster-benchmark
+          path: ${{ runner.temp }}/benchmark.json
+          if-no-files-found: error
       - name: Review Code Buster with the just-built engine
         id: self-review
         uses: ./

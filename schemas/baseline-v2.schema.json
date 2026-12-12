@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolbunker.dev/codebuster/schemas/baseline-v2.schema.json",
+  "title": "Code Buster triage ledger emitted by cb baseline",
+  "type": "object",
+  "required": ["kind", "schemaVersion", "entries"],
+  "properties": {
+    "kind": {"const": "code-buster-triage-ledger"},
+    "schemaVersion": {"const": 2},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "path", "line", "message", "fingerprint", "rule_version", "status", "history"],
+        "properties": {
+          "code": {"type": "string", "minLength": 1},
+          "path": {"type": "string"},
+          "line": {"type": "integer", "minimum": 0},
+          "message": {"type": "string"},
+          "fingerprint": {"type": "string", "pattern": "^[0-9A-F]{12}$"},
+          "rule_version": {"type": "integer", "minimum": 1},
+          "status": {"type": "string"},
+          "history": {"type": "array", "items": {"type": "object"}}
+        }
+      }
+    }
+  }
+}

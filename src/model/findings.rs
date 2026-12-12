@@ -178,55 +178,61 @@ pub fn rule_suggestion(code: &str) -> &'static str {
 }
 
 pub fn read_baseline(path: Option<&Path>) -> Result<BTreeSet<String>, String> {
-    let Some(path) = path else {
-        return Ok(BTreeSet::new());
-    };
+    let mut keys = BTreeSet::new();
+    if let Some(path) = path {
+        visit_baseline(path, |key, alias| {
+            keys.insert(key.to_owned());
+            if let Some(alias) = alias {
+                keys.insert(alias.to_owned());
+            }
+        })?;
+    }
+    Ok(keys)
+}
+
+pub(crate) fn baseline_counts(
+    path: &Path,
+    current: &BTreeSet<String>,
+) -> Result<(usize, usize), String> {
+    let mut entries = 0;
+    let mut matched = 0;
+    visit_baseline(path, |key, alias| {
+        entries += 1;
+        if current.contains(key) || alias.is_some_and(|alias| current.contains(alias)) {
+            matched += 1;
+        }
+    })?;
+    Ok((entries, matched))
+}
+
+// A ledger row can have two equivalent lookup keys. Keep them together until
+// the caller chooses between counting rows and indexing suppression keys.
+fn visit_baseline(path: &Path, mut visit: impl FnMut(&str, Option<&str>)) -> Result<(), String> {
     if !path.is_file() {
-        return Ok(BTreeSet::new());
+        return Ok(());
     }
     let content = fs::read_to_string(path)
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
-    Ok(normalize_baseline(parse_baseline_document(&content)))
-}
-
-enum BaselineDocument<'a> {
-    Ledger(Value),
-    Legacy(&'a str),
-}
-
-fn parse_baseline_document(content: &str) -> BaselineDocument<'_> {
-    match serde_json::from_str(content) {
-        Ok(document) => BaselineDocument::Ledger(document),
-        Err(_) => BaselineDocument::Legacy(content),
-    }
-}
-
-fn normalize_baseline(document: BaselineDocument<'_>) -> BTreeSet<String> {
-    match document {
-        BaselineDocument::Ledger(document) => normalize_ledger(&document),
-        BaselineDocument::Legacy(content) => content
+    let Ok(document) = serde_json::from_str::<Value>(&content) else {
+        let keys = content
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(str::to_owned)
-            .collect(),
-    }
-}
-
-fn normalize_ledger(document: &Value) -> BTreeSet<String> {
-    let mut result = BTreeSet::new();
-    let Some(entries) = select_baseline_entries(document) else {
-        return result;
+            .collect::<BTreeSet<_>>();
+        for key in keys {
+            visit(key, None);
+        }
+        return Ok(());
     };
+    let entries = select_baseline_entries(&document).unwrap_or_default();
     for entry in entries.iter().filter_map(convert_baseline_entry) {
         if let Some((code, path, message)) = entry.identity {
-            result.insert(format!("{code}|{path}|{message}"));
-        }
-        if let Some(fingerprint) = entry.fingerprint {
-            result.insert(fingerprint.to_owned());
+            visit(&format!("{code}|{path}|{message}"), entry.fingerprint);
+        } else if let Some(fingerprint) = entry.fingerprint {
+            visit(fingerprint, None);
         }
     }
-    result
+    Ok(())
 }
 
 fn select_baseline_entries(document: &Value) -> Option<&[Value]> {

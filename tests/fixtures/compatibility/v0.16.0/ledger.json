@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "code": "tab-indent",
+      "confidence": "high",
+      "end_line": 2,
+      "expiry": "",
+      "fingerprint": "32B62E93F489",
+      "history": [
+        {
+          "from": null,
+          "reason": "baseline snapshot",
+          "to": "accepted"
+        }
+      ],
+      "line": 2,
+      "message": "tab character used for indentation/alignment",
+      "owner": "",
+      "path": "lib/main.dart",
+      "reason": "baseline snapshot",
+      "related_files": [],
+      "rule_version": 6,
+      "severity": "warn",
+      "snippet": "",
+      "source_fingerprint": "32B62E93F489",
+      "status": "accepted",
+      "suggestion": "Use spaces for indentation.",
+      "why": "Tabs render differently across editors and many project styles forbid tab indentation."
+    },
+    {
+      "code": "dart-print",
+      "confidence": "medium",
+      "end_line": 2,
+      "expiry": "",
+      "fingerprint": "E2D189AD34AC",
+      "history": [
+        {
+          "from": null,
+          "reason": "baseline snapshot",
+          "to": "accepted"
+        }
+      ],
+      "line": 2,
+      "message": "print call left in application code",
+      "owner": "",
+      "path": "lib/main.dart",
+      "reason": "baseline snapshot",
+      "related_files": [],
+      "rule_version": 2,
+      "severity": "info",
+      "snippet": "",
+      "source_fingerprint": "E2D189AD34AC",
+      "status": "accepted",
+      "suggestion": "Use the safer typed asynchronous Dart pattern described by the rule.",
+      "why": "This Dart construct can weaken static safety, reliability, or security."
+    }
+  ],
+  "kind": "code-buster-triage-ledger",
+  "schemaVersion": 2
+}

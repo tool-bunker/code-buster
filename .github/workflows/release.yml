@@ -7,6 +7,11 @@ on:
         description: Cargo package version already prepared on main, without the v prefix
         required: true
         type: string
+      resume:
+        description: Resume after crate publication by verifying the existing crate
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: code-buster-release
@@ -20,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - name: Require the main branch
         if: github.ref != 'refs/heads/main'
@@ -61,6 +67,9 @@ jobs:
           if [[ "$ACTION_REFS" != "        uses: tool-bunker/code-buster@v$REQUESTED_VERSION" ]]; then
             echo "GitHub integration must reference tool-bunker/code-buster@v$REQUESTED_VERSION exactly once" >&2
             exit 1
+          fi
+          if [[ "${REQUESTED_VERSION%%+*}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=v$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
       - name: Verify reviewed changelog release notes
@@ -148,6 +157,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path '${{ matrix.executable }}',LICENSE,README.md -DestinationPath '${{ matrix.archive }}'
+      - name: Extract Unix archive
+        if: runner.os != 'Windows'
+        run: mkdir smoke && tar -xzf '${{ matrix.archive }}' -C smoke
+      - name: Extract Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path '${{ matrix.archive }}' -DestinationPath smoke
+      - name: Validate packaged JSON and SARIF with the Action
+        uses: ./
+        with:
+          executable: ${{ runner.os == 'Windows' && 'smoke/cb.exe' || 'smoke/cb' }}
+          path: action
+          fail-on-issues: 'false'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}
@@ -166,10 +188,22 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.tag }}
       - uses: dtolnay/rust-toolchain@360a4e93673de6630fac2478bc9e35244b01a759 # 1.88.0
+      - name: Verify previously published crate
+        if: inputs.resume
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          cargo package --locked --no-verify
+          archive="code-buster-$VERSION.crate"
+          curl --fail --silent --show-error --retry 3 \
+            "https://static.crates.io/crates/code-buster/$archive" -o "$RUNNER_TEMP/$archive"
+          cmp "target/package/$archive" "$RUNNER_TEMP/$archive"
       - name: Authenticate with crates.io
+        if: ${{ !inputs.resume }}
         id: crates-auth
         uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
       - name: Publish crate
+        if: ${{ !inputs.resume }}
         run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
@@ -195,6 +229,7 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
+          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
           body_path: release-notes.md
           files: |
             dist/*

@@ -9,21 +9,13 @@ fn rules_list_the_complete_catalog_and_effective_policy() {
     assert_eq!(report["schemaVersion"], 3);
     assert_eq!(report["command"], "rules");
     let all_rules = report["rules"].as_array().expect("rules must be an array");
-    for expected in [
-        "rust-binary-without-lockfile",
-        "rust-hardcoded-secret",
-        "rust-impl-into-instead-of-from",
-        "rust-missing-clippy-ci",
-        "rust-missing-dependency-audit",
-        "rust-missing-format-ci",
-        "rust-missing-rust-version",
-        "rust-unlocked-ci-command",
-        "rust-wildcard-dependency-version",
-    ] {
-        assert!(
-            all_rules.iter().any(|rule| rule["id"] == expected),
-            "missing rule {expected}"
-        );
+    let current = all_rules
+        .iter()
+        .map(|rule| rule["id"].as_str().expect("rule ID must be text"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(current.len(), all_rules.len(), "duplicate rule ID");
+    for expected in include_str!("../fixtures/compatibility/v0.16.0/rule-ids.txt").lines() {
+        assert!(current.contains(expected), "missing 0.16.0 rule {expected}");
     }
     assert_eq!(
         all_rules.first().unwrap()["id"],
@@ -1217,6 +1209,8 @@ fn baseline_writes_a_compatible_ledger_and_reports_current_statistics() {
     let statistics: serde_json::Value =
         serde_json::from_slice(&stats.stdout).expect("statistics must emit JSON");
     assert_eq!(statistics["command"], "baseline stats");
+    assert_eq!(statistics["entries"], entries.len());
+    assert_eq!(statistics["matched"], entries.len());
     assert_eq!(statistics["stale"], 0);
     assert_eq!(
         statistics["current_findings"].as_u64().unwrap() as usize,
@@ -1323,4 +1317,96 @@ fn fix_previews_then_applies_only_safe_whitespace_changes() {
         fs::read(root.path.join("src/main.nim")).unwrap(),
         b"import json\r\n"
     );
+}
+
+#[test]
+fn baseline_upgrades_v0_16_config_and_ledger_without_changing_fingerprints() {
+    let root = TempDirectory::new("cb-upgrade");
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compatibility/v0.16.0");
+    for name in ["code-buster.toml", "lib/main.dart", "ledger.json"] {
+        root.write(name, &fs::read(fixtures.join(name)).unwrap());
+    }
+    let ledger = root.path.join("ledger.json");
+    let path = ledger.to_str().unwrap();
+    let stats = || {
+        let output = run_root_view(
+            "baseline",
+            &root.path,
+            &["stats"],
+            &["--output", path, "--no-cache"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(
+        stats(),
+        serde_json::json!({
+            "version": 1, "command": "baseline stats", "entries": 2, "matched": 2,
+            "stale": 0, "current_findings": 2
+        })
+    );
+    let output = run_summary(
+        &root.path,
+        &[
+            "--baseline",
+            path,
+            "--format",
+            "json",
+            "--all-findings",
+            "--no-cache",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schemaVersion"], 3);
+    assert_eq!(report["detailedFindingCount"], 0);
+    let update = run_root_view(
+        "baseline",
+        &root.path,
+        &["update"],
+        &["--output", path, "--no-cache"],
+    );
+    assert!(update.status.success(), "{update:?}");
+    let updated: serde_json::Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    assert_eq!(updated["schemaVersion"], 2);
+    assert_eq!(updated["entries"][0]["fingerprint"], "32B62E93F489");
+    assert_eq!(updated["entries"][1]["fingerprint"], "E2D189AD34AC");
+
+    root.write("lib/main.dart", b"void main() {\n  print('debug');\n}\n");
+    let partial = stats();
+    assert_eq!(partial["matched"], 1);
+    assert_eq!(partial["stale"], 1);
+}
+
+#[test]
+fn baseline_stats_match_either_identifier_and_ignore_inactive_rows() {
+    let root = TempDirectory::new("cb-baseline-keys");
+    root.write("lib/main.dart", b"void main() {\n\tprint('debug');\n}\n");
+    let path = root.path.join("ledger");
+    let stats = |content: &[u8]| {
+        root.write("ledger", content);
+        let output = run_root_view(
+            "baseline",
+            &root.path,
+            &["stats"],
+            &["--output", path.to_str().unwrap(), "--no-cache"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let mixed = stats(br#"[
+        {"code":"tab-indent","path":"lib/main.dart","message":"tab character used for indentation/alignment","fingerprint":"old"},
+        {"code":"old","path":"lib/main.dart","message":"old","fingerprint":"E2D189AD34AC"},
+        {"fingerprint":"stale","expiry":"2000-01-01"},
+        {"fingerprint":"pending","status":"open"},
+        {}
+    ]"#);
+    assert_eq!(mixed["entries"], 2);
+    assert_eq!(mixed["matched"], 2);
+    assert_eq!(mixed["stale"], 0);
+    let legacy = stats(b"# accepted\n32B62E93F489\n32B62E93F489\nobsolete\n");
+    assert_eq!(legacy["entries"], 2);
+    assert_eq!(legacy["matched"], 1);
+    assert_eq!(legacy["stale"], 1);
 }

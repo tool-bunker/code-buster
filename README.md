@@ -101,9 +101,16 @@ Go, Shell, and other languages. See the
 [language matrix](https://toolbunker.dev/codebuster/docs/reference/languages)
 for current coverage.
 
-Code Buster remains pre-1.0. Evaluate its findings and integrations before
-using it as a blocking production quality gate.
-See the proposed [1.x compatibility policy](CONTRIBUTING.md#compatibility-policy-for-1x).
+## Upgrading
+
+Pin the engine version in CI. Before upgrading a blocking check, compare
+`cb review --advisory --format json` on the same revision with both versions.
+Check `cb baseline stats` before updating an existing baseline. Each active
+ledger entry counts once, even when it has both a fingerprint and a message.
+
+See the [changelog](CHANGELOG.md) for changes to findings and the
+[1.x compatibility policy](CONTRIBUTING.md#compatibility-policy-for-1x)
+for the CLI, configuration, reports and GitHub Action.
 
 ## Documentation
 

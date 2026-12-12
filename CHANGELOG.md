@@ -2,8 +2,37 @@
 
 ## Unreleased
 
+## 1.0.0-rc.1
+
+This is the first release candidate for Code Buster 1.0. To try it alongside
+your existing installation, use a separate installation directory.
+
+```sh
+cargo install code-buster --locked --version '=1.0.0-rc.1' --root ./cb-rc
+./cb-rc/bin/cb version
+```
+
+For GitHub Actions, pin `tool-bunker/code-buster@v1.0.0-rc.1` in a test workflow.
+Compare reports on the same revision before enabling blocking checks.
+
+### Upgrade notes
+
+- Existing 0.16.0 configuration and schema 2 ledgers can be used directly.
+  Run `cb baseline stats` before regenerating a ledger. The corrected totals
+  may be lower even when the underlying findings are unchanged.
+- The default catalog mode changes from `report` to `count` for
+  `java-empty-catch`, `py-exception-swallowed`, `py-raise-destroys-traceback`,
+  `py-resource-not-closed`, `py-subprocess-no-timeout`, `py-unbounded-retry-loop`,
+  `py-unsafe-archive-extract`, `shell-ignored-command-failure`, `shell-unquoted-expansion`,
+  `spring-async-self-invocation` and `spring-transactional-self-invocation`.
+  Review effective modes with `cb rules --format json` under your project configuration.
+- The [upgrade rehearsal](docs/release-validation.md) found additional
+  complexity advisories on Python and JavaScript projects. Check advisory
+  budgets before upgrading.
+
 ### Added
 
+- Publish JSON schemas for summary and review reports, source metrics and baseline ledgers.
 - Add dedicated React framework checks for asynchronous effects, hooks in control flow, and missing list keys.
 - Report browser intervals started in React effects without cleanup for the same handle. This rule is advisory by default.
 - Add C and C++ security checks (`c-format-string-nonliteral`, `cpp-command-execution`, and `cpp-hardcoded-secret`) and run `cpp-unsafe-c-string` across pure C and Objective-C files while preserving C++-only modernization dialect gating.
@@ -29,6 +58,9 @@
 
 ### Fixed
 
+- Require file-level React evidence before treating custom `use*` calls in plain scripts as conditional React hooks. This avoids flagging unrelated composables such as Vue Router’s `useRoute`.
+- Count each active ledger entry once in `cb baseline stats`. Either its
+  fingerprint or its finding identity can match. Suppression behavior is unchanged.
 - Require `serde_json` 1.0.157 or newer for builds and runtime to address RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
 - Do not treat braces glued to shell arguments, such as `{local`, as grouped declaration commands.
 - Fail explicitly when Git change scope cannot be determined. Report a verified empty change scope separately from a failed scan, and make `cb review --ci` fail on partial analysis after saving the report.

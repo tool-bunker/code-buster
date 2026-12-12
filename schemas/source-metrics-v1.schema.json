@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolbunker.dev/codebuster/schemas/source-metrics-v1.schema.json",
+  "title": "Code Buster verbose source metrics",
+  "type": "object",
+  "required": ["schemaVersion", "codeLines", "fileCodeLines"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "codeLines": {"type": "integer", "minimum": 0},
+    "fileCodeLines": {
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    }
+  }
+}

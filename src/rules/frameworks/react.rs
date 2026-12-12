@@ -82,6 +82,12 @@ fn intervals(source: &ReactSource<'_>, findings: &mut Vec<Finding>) {
 }
 
 fn conditional_or_loop_hooks(source: &ReactSource<'_>, findings: &mut Vec<Finding>) {
+    let path = source.path.to_ascii_lowercase();
+    let custom_hooks = path.ends_with(".jsx")
+        || path.ends_with(".tsx")
+        || super::framework_imports(&source.comment_masked, &source.masked, "react")
+            .next()
+            .is_some();
     let mut scopes = Vec::<bool>::new();
     let mut pending_control = false;
     let mut byte_offset = 0usize;
@@ -90,7 +96,7 @@ fn conditional_or_loop_hooks(source: &ReactSource<'_>, findings: &mut Vec<Findin
         let trimmed = line.trim();
         let in_control = scopes.iter().copied().any(std::convert::identity) || pending_control;
         if in_control {
-            report_conditional_hook(source, line, byte_offset, findings);
+            report_conditional_hook(source, line, byte_offset, custom_hooks, findings);
         }
         update_react_control_scopes(line, trimmed, &mut scopes, &mut pending_control);
         byte_offset += line.len() + 1;
@@ -101,11 +107,13 @@ fn report_conditional_hook(
     source: &ReactSource<'_>,
     line: &str,
     byte_offset: usize,
+    custom_hooks: bool,
     findings: &mut Vec<Finding>,
 ) {
     if let Some(hook) = REACT_HOOK_CALL.captures(line)
         && let Some(hook_name) = hook.get(1)
-        && is_canonical_react_hook(hook_name.as_str())
+        && (is_canonical_react_hook(hook_name.as_str())
+            || (custom_hooks && hook_name.as_str() != "useStrict"))
     {
         findings.push(finding(
             "react-hook-in-condition-or-loop",
@@ -157,9 +165,10 @@ fn is_canonical_react_hook(name: &str) -> bool {
             | "useSyncExternalStore"
             | "useActionState"
             | "useOptimistic"
-    ) || (name.starts_with("use")
-        && name.as_bytes().get(3).is_some_and(u8::is_ascii_uppercase)
-        && !matches!(name, "useStrict" | "use client" | "use server"))
+            | "useId"
+            | "useDebugValue"
+            | "useFormStatus"
+    )
 }
 
 fn missing_mapped_keys(source: &ReactSource<'_>, findings: &mut Vec<Finding>) {
@@ -303,5 +312,50 @@ export function SafeDashboard({ items }: Props) {
         let sources = BTreeMap::from([("src/SafeDashboard.tsx".to_owned(), source.to_owned())]);
         let context = SourceAnalysisContext::unchanged(&sources);
         assert!(analyze(&context).is_empty());
+    }
+
+    #[test]
+    fn custom_hook_names_require_react_evidence_in_plain_scripts() {
+        let cases = [
+            (
+                "src/router.ts",
+                "import { useRoute } from 'vue-router';",
+                "useRoute",
+                false,
+            ),
+            (
+                "src/demo.js",
+                "// import React from 'react';",
+                "useFeature",
+                false,
+            ),
+            (
+                "src/sample.ts",
+                "const example = `\nimport React from 'react';\n`;",
+                "useFeature",
+                false,
+            ),
+            (
+                "src/panel.ts",
+                "import { useState } from 'react';",
+                "useFeature",
+                true,
+            ),
+            ("src/widget.jsx", "", "useFeature", true),
+            ("src/state.ts", "", "useState", true),
+        ];
+        for (path, prelude, hook, expected) in cases {
+            let source = format!("{prelude}\nif (ready) {{\n  {hook}();\n}}");
+            let sources = BTreeMap::from([(path.to_owned(), source)]);
+            let context = SourceAnalysisContext::unchanged(&sources);
+            let findings = analyze(&context);
+            assert_eq!(findings.len(), usize::from(expected), "{path}");
+            if let Some(finding) = findings.first() {
+                assert_eq!(finding.code, "react-hook-in-condition-or-loop");
+                assert_eq!(finding.path, path);
+                assert_eq!(finding.line, 3);
+                assert_eq!(finding.confidence, "high");
+            }
+        }
     }
 }

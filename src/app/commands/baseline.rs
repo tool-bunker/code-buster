@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::cli::RepositoryViewOptions;
-use crate::findings::{Finding, read_baseline};
+use crate::findings::{Finding, baseline_counts, read_baseline};
 use crate::rule_catalog;
 use crate::summary_command;
 use crate::write_target::WriteTarget;
@@ -35,17 +35,16 @@ pub fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, Strin
     let mut findings = run.findings;
     match target {
         Some("stats") => {
-            let existing = read_baseline(Some(output))?;
             let current = finding_keys(&findings);
-            let matched = existing.intersection(&current).count();
+            let (entries, matched) = baseline_counts(output, &current)?;
             println!(
                 "{}",
                 serde_json::to_string(&json!({
                     "version": 1,
                     "command": "baseline stats",
-                    "entries": existing.len(),
+                    "entries": entries,
                     "matched": matched,
-                    "stale": existing.difference(&current).count(),
+                    "stale": entries - matched,
                     "current_findings": findings.len(),
                 }))
                 .map_err(|error| format!("failed to encode baseline statistics: {error}"))?

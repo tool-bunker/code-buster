@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolbunker.dev/codebuster/schemas/report-v3.schema.json",
+  "title": "Code Buster summary and review JSON",
+  "type": "object",
+  "required": ["schemaVersion", "version", "command", "root", "files", "actionableFindingCount", "detailedFindingCount", "advisorySummary", "manifest", "findings"],
+  "properties": {
+    "schemaVersion": {"const": 3},
+    "version": {"const": 1},
+    "command": {"enum": ["summary", "review"]},
+    "root": {"type": "string"},
+    "files": {"$ref": "#/$defs/count"},
+    "actionableFindingCount": {"$ref": "#/$defs/count"},
+    "detailedFindingCount": {"$ref": "#/$defs/count"},
+    "advisorySummary": {
+      "type": "object",
+      "required": ["total", "groups"],
+      "properties": {
+        "total": {"$ref": "#/$defs/count"},
+        "groups": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "required": ["schemaVersion", "status", "command", "root", "sourceHash", "configHash", "selectedFileCount", "languages", "coverage"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "status": {"enum": ["complete", "partial"]},
+        "command": {"enum": ["summary", "review"]},
+        "root": {"type": "string"},
+        "sourceHash": {"type": "string"},
+        "configHash": {"type": "string"},
+        "selectedFileCount": {"$ref": "#/$defs/count"},
+        "languages": {"type": "array", "items": {"type": "string"}},
+        "coverage": {"type": "object"}
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "sourceMetrics": {"$ref": "source-metrics-v1.schema.json"}
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "finding": {
+      "type": "object",
+      "required": ["code", "path", "line", "end_line", "severity", "confidence", "mode", "message", "why", "suggestion", "related_files", "snippet"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "path": {"type": "string"},
+        "line": {"$ref": "#/$defs/count"},
+        "end_line": {"$ref": "#/$defs/count"},
+        "severity": {"type": "string"},
+        "confidence": {"type": "string"},
+        "mode": {"type": "string"},
+        "message": {"type": "string"},
+        "why": {"type": "string"},
+        "suggestion": {"type": "string"},
+        "related_files": {"type": "array", "items": {"type": "string"}},
+        "snippet": {"type": "string"}
+      }
+    }
+  }
+}

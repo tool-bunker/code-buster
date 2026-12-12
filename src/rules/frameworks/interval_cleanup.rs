@@ -38,7 +38,7 @@ pub(super) fn missing_cleanup(script: &str, lifecycle: Lifecycle) -> Vec<usize> 
 
 fn lifecycle_bindings<'a>(
     script: &'a str,
-    code: &str,
+    code: &'a str,
     lifecycle: Lifecycle,
 ) -> Vec<(&'a str, Range<usize>, Option<&'static str>)> {
     let (module, hook) = match lifecycle {
@@ -46,16 +46,7 @@ fn lifecycle_bindings<'a>(
         Lifecycle::Svelte => ("svelte", "onMount"),
     };
     let mut result = Vec::new();
-    for import in IMPORT.captures_iter(script) {
-        let keyword = import.name("keyword").unwrap();
-        let specifier = import.name("module").unwrap().as_str();
-        if code.get(keyword.range()) != Some("import")
-            || &specifier[1..specifier.len() - 1] != module
-        {
-            continue;
-        }
-        let range = import.get(0).unwrap().range();
-        let clause = import.name("bindings").unwrap().as_str();
+    for (range, clause) in super::framework_imports(script, code, module) {
         if let Some((_, named)) = clause.split_once('{') {
             result.extend(
                 named
@@ -314,9 +305,6 @@ fn keyword(text: &str, word: &str) -> bool {
     })
 }
 
-static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^[\t ]*(?P<keyword>import)\s+(?P<bindings>(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^{}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s+from\s+(?P<module>"(?:react|svelte)"|'(?:react|svelte)')"#).unwrap()
-});
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$]*$").unwrap());
 static CALLBACK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:async\s+)?(?:\(\s*\)\s*=>|function\s*\(\s*\))\s*\{").unwrap()
