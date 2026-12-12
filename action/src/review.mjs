@@ -55,7 +55,14 @@ export function validateReport(report) {
   for (const [name, count] of Object.entries(counts)) {
     if (!Number.isSafeInteger(count) || count < 0) throw new Error(`CB report has invalid ${name} measurement.`);
   }
-  if (counts.files === 0) throw new Error('No supported source files were analyzed; this is not a clean scan.');
+  if (counts.files === 0) {
+    const base = report.manifest.changedBase;
+    const verifiedBase = typeof base === 'string'
+      && (base.length === 40 || base.length === 64) && !/[^0-9a-f]/.test(base);
+    if (counts.codeLines !== 0 || !verifiedBase) {
+      throw new Error('No supported source files were analyzed and no verified Git change scope was reported.');
+    }
+  }
   return counts;
 }
 
@@ -140,6 +147,7 @@ export async function runAction(env = process.env) {
         `## Code Buster\n\nRoot: <code>${safeText(relative(workspace, root) || '.')}</code> · Engine: <code>${safeText(version)}</code>\n\n`
         + '| Analyzed files | Code lines | Actionable | Advisory |\n| ---: | ---: | ---: | ---: |\n'
         + `| ${counts.files} | ${counts.codeLines} | ${counts.actionable} | ${counts.advisory} |\n\n`
+        + (counts.files === 0 ? '\nNo supported source files were selected by the Git change scope. This is not a full repository scan.\n' : '')
         + `Policy: ${inputs.failOnIssues ? 'fail on actionable findings' : 'report only'}. Advisories remain review evidence, not proven defects.\n`
         + (inputs.executable ? '\nEngine source: explicitly supplied executable; no release checksum claim.\n' : '\nEngine source: checksum-verified published release.\n'));
     }

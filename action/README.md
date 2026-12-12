@@ -35,7 +35,7 @@ Pin a Code Buster release containing the Action, or its immutable commit SHA. Om
 - Downloads the requested published native CB archive and `SHA256SUMS`; rejects missing, ambiguous, or mismatched checksums before extraction or execution. Only the executable is extracted, and its reported version must match.
 - Runs uncached `cb review` using the repository's normal configuration and supported-source discovery. It does not execute project code, install project dependencies, or include tests/vendor/examples by force.
 - Saves complete JSON and SARIF 2.1.0 reports plus native stderr diagnostics. Capturing CB stdout supports the published engine independently of its optional `--output` behavior.
-- Reports source files and code lines actually analyzed, not the whole repository's size. Unsupported/empty scans and incomplete or incompatible reports fail rather than looking clean.
+- Reports source files and code lines actually analyzed, not the whole repository's size. An empty selection is accepted only when the engine reports a complete, verified Git change scope. An empty full scan or an incomplete or incompatible report fails rather than looking clean.
 - Fails on actionable findings when requested. Advisories stay visible as review evidence; severity is not used to infer actionable/advisory mode. Setup and analysis failures always fail, including in report-only mode.
 
 Use `fail-on-issues: 'false'` for an initial evidence review before making a project blocking. Do not suppress findings merely to obtain a passing check.

@@ -57,12 +57,20 @@ test('default release version comes from the package table, not dependencies or 
   assert.throws(() => packageVersion('[package]\nversion.workspace = true\n'));
 });
 
-test('incomplete, unsupported, empty and malformed measurements never pass as clean reports', () => {
+test('only a complete verified Git scope can report zero selected files', () => {
   assert.deepEqual(validateReport(report()), { actionable: 2, advisory: 5, files: 7, codeLines: 100 });
+  const empty = { ...report(), files: 0, sourceMetrics: { codeLines: 0 } };
+  const changedBase = 'a'.repeat(40);
+  assert.deepEqual(validateReport({ ...empty, manifest: { status: 'complete', changedBase } }),
+    { actionable: 2, advisory: 5, files: 0, codeLines: 0 });
   for (const invalid of [
     { ...report(), schemaVersion: 4 },
     { ...report(), manifest: { status: 'failed' } },
-    { ...report(), files: 0 },
+    empty,
+    { ...empty, manifest: { status: 'complete', changedBase: 'HEAD' } },
+    { ...empty, manifest: { status: 'complete', changedBase: `${changedBase}\n` } },
+    { ...empty, manifest: { status: 'partial', changedBase } },
+    { ...report(), files: 0, manifest: { status: 'complete', changedBase } },
     { ...report(), actionableFindingCount: -1 },
     { ...report(), advisorySummary: { total: '0' } },
     { ...report(), sourceMetrics: undefined },
