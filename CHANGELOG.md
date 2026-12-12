@@ -29,6 +29,7 @@
 
 ### Fixed
 
+- Require `serde_json` 1.0.157 or newer for builds and runtime to address RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
 - Do not treat braces glued to shell arguments, such as `{local`, as grouped declaration commands.
 - Fail explicitly when Git change scope cannot be determined. Report a verified empty change scope separately from a failed scan, and make `cb review --ci` fail on partial analysis after saving the report.
 - Replace report, baseline, and fix destinations without truncating symlink targets or other hard links to the old file.
