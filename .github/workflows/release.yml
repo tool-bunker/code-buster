@@ -83,7 +83,7 @@ jobs:
       - name: Smoke local Action with the published engine
         uses: ./
         with:
-          version: '0.14.6'
+          version: '1.0.0'
           path: action
           fail-on-issues: 'false'
       - run: cargo fmt --all -- --check

@@ -92,7 +92,7 @@ jobs:
         id: action-review
         uses: ./
         with:
-          version: '0.14.6'
+          version: '1.0.0'
           path: action
           advisory: 'true'
           fail-on-issues: 'false'

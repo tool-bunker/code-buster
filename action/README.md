@@ -16,7 +16,7 @@ steps:
       fetch-depth: 0
   - name: Review repository
     id: cb
-    uses: tool-bunker/code-buster@v0.15.0
+    uses: tool-bunker/code-buster@v1.0.0
     with:
       advisory: 'true'
       fail-on-issues: 'true'
