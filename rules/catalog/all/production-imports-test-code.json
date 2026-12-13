@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Production code that depends on tests, fixtures, mocks, benchmarks, or examples can fail in packaged builds and reverses the intended dependency direction.",
   "suggestion": "Move shared behavior into production code and import it from both production and test code.",
-  "version": 7,
+  "version": 9,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -28,6 +28,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Repeated imports of the same excluded file are grouped at the first resolved import site.",
     "Go imports resolve to packages. A package with selected Go implementation files does not establish a dependency on excluded helpers alongside them. Individual symbol use and build tags are not resolved.",
     "Only imports resolved by Code Buster's static dependency graph are reported.",
     "The rule is disabled when tests or examples are explicitly included in the analysis.",

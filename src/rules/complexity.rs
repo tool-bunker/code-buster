@@ -21,9 +21,40 @@ pub fn analyze(
     sources: &BTreeMap<String, String>,
     config: &Config,
 ) -> Vec<Finding> {
+    analyze_with_contexts(
+        functions,
+        sources,
+        config,
+        RustComplexityContext::for_sources(sources),
+    )
+}
+
+pub(crate) fn analyze_in_context(
+    functions: &[FunctionSource],
+    context: &crate::source_analysis_context::SourceAnalysisContext<'_>,
+    config: &Config,
+) -> Vec<Finding> {
+    let masks = context
+        .sources()
+        .keys()
+        .filter(|path| path.ends_with(".rs"))
+        .map(|path| (path.as_str(), context.rust_facts(path).0.as_str()));
+    analyze_with_contexts(
+        functions,
+        context.sources(),
+        config,
+        RustComplexityContext::for_masks(masks),
+    )
+}
+
+fn analyze_with_contexts(
+    functions: &[FunctionSource],
+    sources: &BTreeMap<String, String>,
+    config: &Config,
+    rust_contexts: BTreeMap<String, RustComplexityContext>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut localization = None;
-    let rust_contexts = RustComplexityContext::for_sources(sources);
     for function in functions {
         let rust_context = rust_contexts.get(&function.path);
         let in_quote_template =

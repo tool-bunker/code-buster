@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 1.0.2
+
+- Report `production-imports-test-code` at the first resolved import of each
+  excluded file, even when a comment or unrelated identifier mentions the
+  filename earlier.
+
+- Resolve each Python import in comma-separated and parenthesized lists,
+  including aliases and relative imports. This can reveal cycles and make
+  previously unreachable files reachable. Nim graph labels and dependencies
+  now share parsing for grouped imports, aliases and `include` directives.
+  CB rebuilds cached graphs and findings on the first scan after upgrading.
+- Fix `cb graph` so Dart imports and exports no longer add a spurious `;`
+  target in text and JSON. Mermaid file diagrams now link resolved files
+  and omit unresolved imports instead of drawing arrows to `null`.
+- Use the dependency parsers for `cb graph` text and JSON labels. Include
+  conditional Dart imports, C++ `#import`, and JavaScript runtime imports
+  such as `require()`. Exclude exported string values, TypeScript type-only
+  imports, and Python imports in docstrings, functions, classes and
+  `TYPE_CHECKING` blocks.
+- Speed up cached scans on ARM64 processors with SHA-256 acceleration.
+  The hashing change preserves report hashes and baseline fingerprints.
+- Fix `--only large-file` so it reports files above the configured
+  `[analysis].max_file_lines` limit just as a full scan does.
+- Make `cb inspect` follow discovery’s case-sensitive filename checks and
+  classification overrides. When patterns overlap, generated takes precedence
+  over production, and production takes precedence over test.
+- Plan rule packs and shared analysis once per scan. Focused scans skip the
+  Dart index when no selected pack targets Dart.
+
 ## 1.0.1
 
 - Fix Go dependency edges from comments and string examples. Importing a

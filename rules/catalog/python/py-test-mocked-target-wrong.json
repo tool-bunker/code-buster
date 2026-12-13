@@ -23,7 +23,7 @@
   "packs": [
     "python"
   ],
-  "implementation": "src/languages/python/rules.rs",
+  "implementation": "src/languages/python/rules/mock_targets.rs",
   "languages": [
     "python"
   ],

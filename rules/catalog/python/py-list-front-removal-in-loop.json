@@ -15,7 +15,7 @@
   "taxonomy": ["performance"],
   "requirements": ["sourceText"],
   "packs": ["python"],
-  "implementation": "src/languages/python/rules.rs",
+  "implementation": "src/languages/python/rules/performance.rs",
   "languages": ["python"],
   "frameworks": [],
   "languageVersions": [],

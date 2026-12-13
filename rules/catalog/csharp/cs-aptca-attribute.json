@@ -21,7 +21,7 @@
   "packs": [
     "csharp"
   ],
-  "implementation": "src/languages/csharp/rules.rs",
+  "implementation": "src/languages/csharp/rules/interop.rs",
   "languages": [
     "csharp"
   ],

@@ -3,13 +3,14 @@ use std::fs;
 
 use serde_json::{Map, Value, json};
 
-use crate::cli::ConfigOptions;
+use crate::app::cli::ConfigOptions;
+use crate::app::{CommandResult, Outcome};
 use crate::config::{Config, absolute_root, migrate, ordered_rule_groups, validate};
 use crate::languages;
 use crate::options::ReportFormat;
 use crate::repository_defaults::RepositoryDefaults;
 
-pub fn execute(options: &ConfigOptions) -> Result<(), String> {
+pub fn execute(options: &ConfigOptions) -> CommandResult {
     let root = absolute_root(&options.root)?;
     let path = root.join("code-buster.toml");
     match options.target.as_deref() {
@@ -17,7 +18,8 @@ pub fn execute(options: &ConfigOptions) -> Result<(), String> {
         Some("explain") => explain(&root, &path, options),
         Some("migrate") => migrate_file(&path, options.dry_run),
         _ => show(&root, options),
-    }
+    }?;
+    Ok(Outcome::Success)
 }
 
 fn validate_file(path: &std::path::Path) -> Result<(), String> {

@@ -1,14 +1,15 @@
 use serde::Serialize;
 
+use crate::app::{CommandResult, Outcome};
 use crate::discovery::prepare;
 use crate::model::analysis::{
     GeneratedProvenance, PreparedPreview, ProcessingDiagnostic, SourceFile,
 };
 use crate::options::{PreviewOptions, ReportFormat};
 
-pub fn execute(options: &PreviewOptions) -> Result<(), String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     if !matches!(options.format, ReportFormat::Text | ReportFormat::Json) {
-        return Err("config --files supports text and json formats".to_owned());
+        return Err("config --files supports text and json formats".into());
     }
     let prepared = prepare(options)?;
     match options.format {
@@ -17,7 +18,8 @@ pub fn execute(options: &PreviewOptions) -> Result<(), String> {
             print_text(writer, &prepared, options.verbose)
         }),
         _ => unreachable!("unsupported format returned before preparation"),
-    }
+    }?;
+    Ok(Outcome::Success)
 }
 
 fn print_json(options: &PreviewOptions, prepared: &PreparedPreview) -> Result<(), String> {

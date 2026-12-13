@@ -12,7 +12,7 @@ use crate::findings::{CodeFlowStep, Finding, Severity};
 use crate::model::analysis::PreparedPreview;
 use crate::options::PreviewOptions;
 
-const CACHE_SCHEMA_VERSION: u64 = 3;
+const CACHE_SCHEMA_VERSION: u64 = 4;
 const STYLE_CONFIG_NAMES: [&str; 7] = [
     ".prettierrc",
     ".prettierrc.json",
@@ -94,6 +94,13 @@ impl<'source> AnalysisCache<'source> {
     }
 
     pub fn graph(&mut self, prepared: &PreparedPreview) -> DependencyGraph {
+        self.graph_with_sources(prepared).0
+    }
+
+    pub(crate) fn graph_with_sources(
+        &mut self,
+        prepared: &PreparedPreview,
+    ) -> (DependencyGraph, crate::dependency_graph::RustGraphSources) {
         if !self.enabled {
             return DependencyGraph::build(prepared);
         }
@@ -101,12 +108,12 @@ impl<'source> AnalysisCache<'source> {
         let path = self.directory.join(format!("graph-{key}.json"));
         if let Some(graph) = load_graph(&path) {
             self.graph_hit = true;
-            return graph;
+            return (graph, BTreeMap::new());
         }
         let _ = fs::remove_file(&path);
-        let graph = DependencyGraph::build(prepared);
+        let (graph, sources) = DependencyGraph::build(prepared);
         store_graph(&path, &graph);
-        graph
+        (graph, sources)
     }
 
     pub fn findings(&mut self, prepared: &PreparedPreview, family: &str) -> Option<Vec<Finding>> {
@@ -177,7 +184,7 @@ impl<'source> AnalysisCache<'source> {
         if include_finding_inputs && let Some(inputs) = self.finding_inputs {
             inputs.hash_into(&mut hasher);
         }
-        format!("{:x}", hasher.finalize())
+        hex::encode(hasher.finalize())
     }
 }
 
@@ -226,10 +233,7 @@ pub(crate) fn default_directory(project_root: &Path) -> PathBuf {
             }
         })
         .collect::<String>();
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(normalized.to_string_lossy().as_bytes())
-    );
+    let fingerprint = hex::encode(Sha256::digest(normalized.to_string_lossy().as_bytes()));
     base.join("code-buster")
         .join("projects")
         .join(format!("{project_name}-{}", &fingerprint[..16]))
@@ -250,7 +254,7 @@ pub(crate) fn metric_digest(
         source.as_bytes(),
     );
     hash_bytes(&mut hasher, &lines.to_le_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn fingerprint_sources(prepared: &PreparedPreview) -> [u8; 32] {
@@ -410,7 +414,7 @@ fn cache_finding(finding: &Finding) -> Value {
 }
 
 fn load_graph(path: &Path) -> Option<DependencyGraph> {
-    let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let mut value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     if value.get("schemaVersion")?.as_u64()? != CACHE_SCHEMA_VERSION
         || value.get("kind")?.as_str()? != "graph"
     {
@@ -421,14 +425,18 @@ fn load_graph(path: &Path) -> Option<DependencyGraph> {
         .get("cycleEdges")
         .and_then(parse_edges)
         .unwrap_or_else(|| edges.clone());
-    let classified_edges = value
-        .get("classifiedEdges")
-        .and_then(parse_edges)
-        .unwrap_or_else(|| edges.clone());
+    let excluded_imports: crate::dependency_graph::ExcludedImports =
+        serde_json::from_value(value.get_mut("excludedImports")?.take()).ok()?;
+    if excluded_imports
+        .values()
+        .any(|targets| targets.values().any(|&line| line == 0))
+    {
+        return None;
+    }
     Some(DependencyGraph::from_edges(
         edges,
         cycle_edges,
-        classified_edges,
+        excluded_imports,
     ))
 }
 
@@ -450,7 +458,7 @@ fn parse_edges(value: &Value) -> Option<BTreeMap<String, BTreeSet<String>>> {
 fn store_graph(path: &Path, graph: &DependencyGraph) {
     let mut edges = Map::new();
     let mut cycle_edges = Map::new();
-    let mut classified_edges = Map::new();
+
     for node in graph.nodes() {
         edges.insert(
             node.to_owned(),
@@ -460,10 +468,6 @@ fn store_graph(path: &Path, graph: &DependencyGraph) {
             node.to_owned(),
             json!(graph.cycle_dependencies(node).collect::<Vec<_>>()),
         );
-        classified_edges.insert(
-            node.to_owned(),
-            json!(graph.classified_dependencies(node).collect::<Vec<_>>()),
-        );
     }
     store_value(
         path,
@@ -472,7 +476,7 @@ fn store_graph(path: &Path, graph: &DependencyGraph) {
             "kind": "graph",
             "edges": edges,
             "cycleEdges": cycle_edges,
-            "classifiedEdges": classified_edges,
+            "excludedImports": graph.excluded_imports(),
         }),
     );
 }

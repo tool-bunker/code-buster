@@ -12,7 +12,7 @@ use crate::constant_arguments::{
 use crate::findings::{Finding, Severity};
 use crate::function_sources::FunctionSource;
 use crate::rule_catalog;
-use crate::rust_rules::function_lexical_facts;
+use crate::rust_rules::source_lexical_mask;
 use crate::trivial_wrappers::{
     direct_returned_expression, forwarded_parameter_names, mask_comments_and_strings,
     matching_delimiter, source_language, split_top_level,
@@ -187,7 +187,7 @@ pub(crate) fn single_concrete_generics(
         .filter_map(|(path, source)| {
             generic_language(path).map(|language| {
                 let masked = match language {
-                    GenericLanguage::Rust => function_lexical_facts(source).0,
+                    GenericLanguage::Rust => source_lexical_mask(source),
                     GenericLanguage::Cpp => mask_comments_and_strings(source),
                 };
                 (path.clone(), masked)

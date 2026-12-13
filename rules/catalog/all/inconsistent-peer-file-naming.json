@@ -21,7 +21,7 @@
   "packs": [
     "clean-code"
   ],
-  "implementation": "src/rules/clean_code.rs",
+  "implementation": "src/rules/clean_code/peer_naming.rs",
   "languages": [],
   "frameworks": [],
   "languageVersions": [],

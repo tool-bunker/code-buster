@@ -4,11 +4,12 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
-use super::{BaselineOutcome, RepositoryViewOptions, WriteTarget, summary_command};
+use super::{RepositoryViewOptions, WriteTarget, summary};
+use crate::app::{CommandResult, Outcome};
 use crate::findings::{Finding, active_ledger_identity, complexity_parts};
 use crate::rule_catalog;
 
-pub(super) fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, String> {
+pub(super) fn execute(options: &RepositoryViewOptions) -> CommandResult {
     let mut scan = options.common.clone();
     let (Some(input), Some(output)) = (scan.baseline.take(), scan.output.take()) else {
         return Err("baseline migrate requires --baseline <ledger> and --output <new-file>".into());
@@ -17,7 +18,7 @@ pub(super) fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome
         return Err("baseline migrate requires a repository scan without imported reports".into());
     }
     if !input.is_file() {
-        return Err(format!("expected a baseline file at {}", input.display()));
+        return Err(format!("expected a baseline file at {}", input.display()).into());
     }
     let bytes = fs::read(&input).map_err(|e| format!("cannot read {}: {e}", input.display()))?;
     let mut ledger: Value =
@@ -29,7 +30,7 @@ pub(super) fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome
         .get_mut("entries")
         .and_then(Value::as_array_mut)
         .ok_or("missing ledger entries")?;
-    let run = summary_command::analyze(&scan)?;
+    let run = summary::analyze(&scan)?;
     if run.prepared.files.is_empty() || !run.prepared.diagnostics.is_empty() {
         return Err("baseline migration requires a complete, nonempty scan".into());
     }
@@ -42,7 +43,7 @@ pub(super) fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome
         "migrated {changed} entries for review in {}",
         output.display()
     );
-    Ok(BaselineOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn compatible(code: &str, version: u64, old: &str, current: &str) -> bool {

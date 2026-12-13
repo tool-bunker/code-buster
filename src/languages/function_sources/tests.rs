@@ -541,6 +541,23 @@ while (next()) {
     }
 
     #[test]
+    fn cpp_extraction_sees_stringifying_macros_in_later_headers() {
+        let functions = extract(&BTreeMap::from([
+            (
+                "app.cpp".to_owned(),
+                "TEXT(\nint fake() { return 1; }\n)\nint real() { return 2; }\n".to_owned(),
+            ),
+            (
+                "text.h".to_owned(),
+                "#define TEXT(value) #value\n".to_owned(),
+            ),
+        ]));
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].name, "real");
+        assert_eq!(functions[0].line, 4);
+    }
+
+    #[test]
     fn cpp_extraction_ignores_inactive_and_stringified_functions() {
         let functions = extract(&BTreeMap::from([(
             "worker.c".to_owned(),

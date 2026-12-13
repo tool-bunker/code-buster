@@ -15,7 +15,7 @@
   "taxonomy": ["reliability"],
   "requirements": ["sourceText"],
   "packs": ["java"],
-  "implementation": "src/languages/java/rules.rs",
+  "implementation": "src/languages/java/rules/futures.rs",
   "languages": ["java"],
   "frameworks": [],
   "languageVersions": [],

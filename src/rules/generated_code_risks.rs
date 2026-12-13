@@ -7,10 +7,23 @@ use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
-pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
-    let mut findings = comment_findings(context);
-    findings.extend(single_method_delegating_classes(context));
-    findings.extend(parallel_schema_definitions(context));
+const DENSITY: &str = "excessive-comment-density";
+const NARRATION_RULE: &str = "narrating-implementation-comment";
+const RESTATEMENT: &str = "trivial-comment-restatement";
+const DELEGATION: &str = "single-method-delegating-class";
+const SCHEMA: &str = "parallel-schema-definition";
+
+pub fn analyze(
+    context: &SourceAnalysisContext<'_>,
+    enabled: impl Fn(&str) -> bool,
+) -> Vec<Finding> {
+    let mut findings = comment_findings(context, &enabled);
+    if enabled(DELEGATION) {
+        findings.extend(single_method_delegating_classes(context));
+    }
+    if enabled(SCHEMA) {
+        findings.extend(parallel_schema_definitions(context));
+    }
     findings
 }
 
@@ -20,6 +33,7 @@ pub(crate) struct LineFacts {
     pub(super) comment: String,
     pub(super) documentation: bool,
     commented: bool,
+    blank: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +92,7 @@ fn scan_line(line: &str, syntax: CommentSyntax, state: &mut CommentScanState) ->
     {
         return LineFacts {
             code: line.to_owned(),
+            blank: line.trim().is_empty(),
             ..Default::default()
         };
     }
@@ -138,6 +153,7 @@ fn scan_delimited_line(
         comment,
         documentation,
         commented,
+        blank: line.trim().is_empty(),
     }
 }
 
@@ -432,7 +448,16 @@ struct CommentFile<'a> {
     first: usize,
 }
 
-fn comment_findings(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+fn comment_findings(
+    context: &SourceAnalysisContext<'_>,
+    enabled: impl Fn(&str) -> bool,
+) -> Vec<Finding> {
+    let density = enabled(DENSITY);
+    let narrate = enabled(NARRATION_RULE);
+    let restate = enabled(RESTATEMENT);
+    if !(density || narrate || restate) {
+        return Vec::new();
+    }
     let mut files = Vec::new();
     let mut narration = Vec::new();
     let mut restatements = Vec::new();
@@ -449,14 +474,16 @@ fn comment_findings(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
                 &local
             }
         };
-        let informative = informative_comment_lines(facts, source);
-        if !COMMENT_DENSITY_MANIFEST_PATH.is_match(path)
-            && let Some(file) = summarize_comment_file(path, source, facts, &informative)
-        {
-            files.push(file);
+        let informative = std::cell::LazyCell::new(|| informative_comment_lines(facts));
+        if density {
+            files.extend(summarize_comment_file(path, source, facts, &informative));
         }
-        append_narration(&mut narration, path, facts, &informative);
-        restatements.extend(qualified_restatements(path, facts).map(emit_restatement_finding));
+        if narrate {
+            append_narration(&mut narration, path, facts, &informative);
+        }
+        if restate {
+            restatements.extend(qualified_restatements(path, facts).map(emit_restatement_finding));
+        }
     }
     let mut findings = excessive_comment_density(&files);
     findings.extend(narration);
@@ -484,6 +511,9 @@ fn summarize_comment_file<'a>(
     facts: &[LineFacts],
     informative: &[bool],
 ) -> Option<CommentFile<'a>> {
+    if COMMENT_DENSITY_MANIFEST_PATH.is_match(path) {
+        return None;
+    }
     let mut file = CommentFile {
         path,
         code: 0,
@@ -546,7 +576,7 @@ fn qualify_density_outlier(file: &CommentFile<'_>, median: f64) -> Option<f64> {
 
 fn emit_density_finding(file: &CommentFile<'_>, ratio: f64, median: f64) -> Finding {
     finding(
-        "excessive-comment-density",
+        DENSITY,
         file.path,
         file.first,
         format!(
@@ -647,7 +677,7 @@ fn append_narration(
             && !informative[index]
         {
             findings.push(finding(
-                "narrating-implementation-comment",
+                NARRATION_RULE,
                 path,
                 index + 1,
                 "comment narrates the implementation sequence".to_owned(),
@@ -658,18 +688,18 @@ fn append_narration(
     }
 }
 
-fn informative_comment_lines(facts: &[LineFacts], source: &str) -> Vec<bool> {
+fn informative_comment_lines(facts: &[LineFacts]) -> Vec<bool> {
     let mut informative = vec![false; facts.len()];
-    let mut lines = facts.iter().zip(source.split('\n')).enumerate().peekable();
-    while let Some((start, (fact, _))) = lines.next() {
+    let mut lines = facts.iter().enumerate().peekable();
+    while let Some((start, fact)) = lines.next() {
         if !comment_only_line(fact) {
             informative[start] = comment_explains_intent(&fact.comment);
             continue;
         }
         let mut end = start + 1;
         let mut explains_intent = comment_explains_intent(&fact.comment);
-        while let Some((index, (fact, line))) = lines.peek()
-            && (comment_only_line(fact) || line.trim().is_empty())
+        while let Some((index, fact)) = lines.peek()
+            && (comment_only_line(fact) || fact.blank)
         {
             end = *index + 1;
             explains_intent |= comment_explains_intent(&fact.comment);
@@ -711,7 +741,7 @@ fn qualify_restatement<'a>(
     index: usize,
 ) -> Option<CommentRestatement<'a>> {
     let fact = &facts[index];
-    if fact.documentation || !fact.code.trim().is_empty() {
+    if fact.comment.is_empty() || fact.documentation || !fact.code.trim().is_empty() {
         return None;
     }
     let captures = COMMENT_SHAPE.captures(&fact.comment)?;
@@ -748,7 +778,7 @@ fn emit_restatement_finding(restatement: CommentRestatement<'_>) -> Finding {
         restatement.code.to_owned()
     };
     finding(
-        "trivial-comment-restatement",
+        RESTATEMENT,
         restatement.path,
         restatement.line,
         format!("comment restates `{displayed}`"),
@@ -862,7 +892,7 @@ fn qualify_delegating_class(
 
 fn emit_delegating_class_finding(delegation: QualifiedDelegation<'_>) -> Finding {
     finding(
-        "single-method-delegating-class",
+        DELEGATION,
         delegation.path,
         delegation.line,
         format!(
@@ -892,79 +922,77 @@ fn arguments(source: &str) -> Vec<String> {
         .collect()
 }
 
-struct SchemaLiteral {
-    path: String,
-    line: usize,
-    key_count: usize,
+// A schema candidate is the text between consecutive opening and closing
+// braces. Nested objects contribute only their innermost literals.
+fn schema_literals(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut open = None;
+    source
+        .match_indices(['{', '}'])
+        .filter_map(move |(offset, brace)| {
+            if brace == "{" {
+                open = Some(offset);
+                return None;
+            }
+            let start = open.take()?;
+            let body = &source[start + 1..offset];
+            // The size limit counts Unicode scalar values.
+            (body.len() <= 4000 || body.chars().nth(4000).is_none()).then_some((start, body))
+        })
 }
 
 fn parallel_schema_definitions(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
-    let mut by_signature = BTreeMap::<String, Vec<SchemaLiteral>>::new();
+    let mut by_signature = BTreeMap::<Vec<&str>, BTreeMap<&str, usize>>::new();
     for (path, source) in context.sources() {
-        if excluded_schema_path(path) {
+        if excluded_schema_path(path) || !source.contains(['\'', '"']) {
             continue;
         }
-        for literal in SCHEMA_LITERAL.captures_iter(source) {
-            let Some(body) = literal.get(1).map(|capture| capture.as_str()) else {
+        let mut line = 1;
+        let mut previous = 0;
+        for (start, body) in schema_literals(source) {
+            if !body.contains(':') {
                 continue;
-            };
+            }
             let mut keys = SCHEMA_KEY
                 .captures_iter(body)
-                .filter_map(|capture| capture.get(1).map(|key| key.as_str().to_owned()))
+                .filter_map(|capture| capture.get(1).map(|key| key.as_str()))
                 .collect::<Vec<_>>();
-            keys.sort();
+            keys.sort_unstable();
             keys.dedup();
             if keys.len() < 5 {
                 continue;
             }
-            let Some(start) = literal.get(0).map(|capture| capture.start()) else {
-                continue;
-            };
-            let line = source[..start]
+            line += source[previous..start]
                 .bytes()
                 .filter(|byte| *byte == b'\n')
-                .count()
-                + 1;
-            let signature = keys.join("\0");
-            by_signature
-                .entry(signature)
-                .or_default()
-                .push(SchemaLiteral {
-                    path: path.clone(),
-                    line,
-                    key_count: keys.len(),
-                });
+                .count();
+            previous = start;
+            // Keep the last occurrence in each file, in deterministic path order.
+            by_signature.entry(keys).or_default().insert(path, line);
         }
     }
-    let mut findings = Vec::new();
-    for matches in by_signature.into_values() {
-        let mut by_path = BTreeMap::new();
-        for item in matches {
-            by_path.insert(item.path.clone(), item);
-        }
-        if by_path.len() < 2 {
-            continue;
-        }
-        let distinct = by_path.into_values().collect::<Vec<_>>();
-        let primary = &distinct[0];
-        findings.push(finding(
-            "parallel-schema-definition",
-            &primary.path,
-            primary.line,
-            format!(
-                "{}-key contract is repeated in {} files",
-                primary.key_count,
-                distinct.len()
-            ),
-            "medium",
-            distinct
-                .iter()
-                .skip(1)
-                .map(|item| format!("{}:{}", item.path, item.line))
-                .collect(),
-        ));
-    }
-    findings
+    by_signature
+        .into_iter()
+        .filter(|(_, paths)| paths.len() >= 2)
+        .filter_map(|(keys, paths)| {
+            let file_count = paths.len();
+            let mut locations = paths.into_iter();
+            let (path, line) = locations.next()?;
+            Some(finding(
+                SCHEMA,
+                path,
+                line,
+                format!(
+                    "{}-key contract is repeated in {} files",
+                    keys.len(),
+                    file_count
+                ),
+                "medium",
+                locations
+                    .map(|(path, line)| format!("{path}:{line}"))
+                    .collect(),
+            ))
+        })
+        .collect()
 }
 
 fn excluded_comment_path(path: &str) -> bool {
@@ -1070,8 +1098,6 @@ static COMMENT_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
 static DELEGATING_CLASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ms)class\s+(?P<class>[A-Za-z_]\w*)\s*\{\s*(?:final\s+)?[A-Za-z_]\w*(?:<[^;{}]+>)?\s+(?P<field>[A-Za-z_]\w*)\s*;\s*(?P<constructor>[A-Za-z_]\w*)\s*\(\s*this\.(?P<constructor_field>[A-Za-z_]\w*)\s*\)\s*;\s*(?:Future(?:<[^>{}]+>)?|[A-Za-z_]\w*(?:<[^>{}]+>)?|void)\s+(?P<method>[A-Za-z_]\w*)\s*\((?P<parameters>[^{};]*)\)\s*(?:async\s*)?=>\s*(?:await\s+)?(?P<receiver>[A-Za-z_]\w*)\.(?P<forwarded_method>[A-Za-z_]\w*)\s*\((?P<arguments>[^{};]*)\)\s*;\s*\}").unwrap()
 });
-static SCHEMA_LITERAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)\{([^{}]{0,4000})\}").unwrap());
 static SCHEMA_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[\"']([A-Za-z_][A-Za-z0-9_-]*)[\"']\s*:"#).unwrap());
 static SCHEMA_ASSET_PATH: LazyLock<Regex> =
@@ -1137,7 +1163,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = analyze(&context);
+        let findings = analyze(&context, |_| true);
 
         let finding = findings
             .iter()
@@ -1386,7 +1412,7 @@ mod tests {
             ),
         ]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = comment_findings(&context);
+        let findings = comment_findings(&context, |_| true);
 
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 1);
@@ -1399,7 +1425,7 @@ mod tests {
             "// Return result.\nreturn result;\n// Increment count\ncount++;\n// Set timeout\nthis.timeout = timeout;\n// Retry because the endpoint is eventually consistent.\nretry();\n/// Returns the public result.\nObject result() => value;".to_owned(),
         )]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = comment_findings(&context);
+        let findings = comment_findings(&context, |_| true);
 
         assert_eq!(
             findings
@@ -1463,6 +1489,26 @@ mod tests {
     }
 
     #[test]
+    fn schema_matches_keep_unicode_limits_and_last_location_per_path() {
+        let keys = "'a':1, 'b':2, 'c':3, 'd':4, 'e':5";
+        let body = format!("{keys}{}", "é".repeat(4000 - keys.len()));
+        let sources = BTreeMap::from([
+            (
+                "a.ts".to_owned(),
+                format!("{{{keys}}}\r\n{{outer: {{\n{keys}}}}}"),
+            ),
+            ("b.ts".to_owned(), format!("\n{{{body}}}\n{{{body}é}}")),
+            ("c.ts".to_owned(), format!("{{{body}é}}")),
+        ]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let findings = analyze(&context, |code| code == SCHEMA);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].path, "a.ts");
+        assert_eq!(findings[0].line, 2);
+        assert_eq!(findings[0].related_files, ["b.ts:2"]);
+    }
+
+    #[test]
     fn excludes_raw_samples_and_template_contents_from_comment_advice() {
         let sources = BTreeMap::from([
             (
@@ -1493,7 +1539,7 @@ mod tests {
             ),
         ]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = analyze(&context);
+        let findings = analyze(&context, |_| true);
         assert_eq!(
             findings
                 .iter()
@@ -1533,7 +1579,7 @@ mod tests {
             format!("// First, we load the cache.\nload();\n{code}"),
         );
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = analyze(&context);
+        let findings = analyze(&context, |_| true);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "narrating-implementation-comment");
         assert_eq!(findings[0].path, "src/narrated.rs");
@@ -1633,7 +1679,7 @@ mod tests {
             "let sample = r###\"\n// First, we load the cache.\n\"###;".to_owned(),
         );
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = analyze(&context);
+        let findings = analyze(&context, |_| true);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "narrating-implementation-comment");
         assert_eq!(findings[0].path, "src/live.rs");
@@ -1666,7 +1712,7 @@ mod tests {
             ),
         ]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = analyze(&context);
+        let findings = analyze(&context, |_| true);
         assert_eq!(
             findings
                 .iter()
@@ -1696,7 +1742,7 @@ mod tests {
     }
 
     fn density_findings(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
-        comment_findings(context)
+        comment_findings(context, |code| code == DENSITY)
             .into_iter()
             .filter(|finding| finding.code == "excessive-comment-density")
             .collect()

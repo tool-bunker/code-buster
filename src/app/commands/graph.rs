@@ -1,21 +1,15 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::LazyLock;
 
+use crate::app::{CommandResult, Outcome};
 use crate::architecture_graph;
-use regex::Regex;
 use serde_json::json;
 
 use crate::analysis_cache::AnalysisCache;
-use crate::dependency_graph::DependencyGraph;
+use crate::dependency_graph::{self, DependencyGraph};
 use crate::discovery::prepare;
 use crate::model::analysis::PreparedPreview;
 use crate::options::{PreviewOptions, ReportFormat};
-
-pub enum GraphOutcome {
-    Success,
-    Empty,
-}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct DisplayEdge {
@@ -23,27 +17,23 @@ struct DisplayEdge {
     target: String,
 }
 
-pub fn execute(options: &PreviewOptions) -> Result<GraphOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let prepared = prepare(options)?;
-    if prepared.files.is_empty() && !options.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(GraphOutcome::Empty);
-    }
+    super::require_sources(&prepared, options)?;
     let mut cache = AnalysisCache::new(options, std::path::Path::new(&prepared.root));
     let graph = cache.graph(&prepared);
-    let edges = display_edges(&prepared, &graph);
     match options.format {
         ReportFormat::Mermaid => {
             let output = if prepared.config.architecture_layers.is_empty() {
-                dependency_mermaid(&graph, &edges)
+                dependency_mermaid(&graph)
             } else {
                 architecture_mermaid(&graph, &prepared.config.architecture_layers)
             };
             super::write_report(options, |writer| write!(writer, "{output}"))?;
         }
         ReportFormat::Json => {
-            let edges = edges
-                .iter()
+            let edges = display_edges(&prepared, &graph)
+                .into_iter()
                 .map(|edge| json!({"source": edge.source, "target": edge.target}))
                 .collect::<Vec<_>>();
             let output = serde_json::to_string(&json!({
@@ -59,14 +49,14 @@ pub fn execute(options: &PreviewOptions) -> Result<GraphOutcome, String> {
         _ => {
             super::write_report(options, |writer| {
                 writeln!(writer, "Code Buster graph: {} files", prepared.files.len())?;
-                for edge in edges {
+                for edge in display_edges(&prepared, &graph) {
                     writeln!(writer, "{} -> {}", edge.source, edge.target)?;
                 }
                 Ok(())
             })?;
         }
     }
-    Ok(GraphOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn display_edges(prepared: &PreparedPreview, graph: &DependencyGraph) -> Vec<DisplayEdge> {
@@ -75,183 +65,64 @@ fn display_edges(prepared: &PreparedPreview, graph: &DependencyGraph) -> Vec<Dis
         let Some(source) = prepared.sources.get(&file.path) else {
             continue;
         };
-        render_file_display_edges(
-            &file.path,
-            file.language.as_str(),
-            source,
-            graph,
-            &mut edges,
-        );
+        let path = &file.path;
+        match file.language.as_str() {
+            "dart" => append_labels(
+                &mut edges,
+                path,
+                dependency_graph::dart_directive_uris(source),
+            ),
+            "cpp" => append_labels(
+                &mut edges,
+                path,
+                dependency_graph::cpp_include_labels(source),
+            ),
+            "python" => append_labels(
+                &mut edges,
+                path,
+                dependency_graph::python_import_labels(source),
+            ),
+            "nim" => append_labels(
+                &mut edges,
+                path,
+                dependency_graph::nim_import_labels(source),
+            ),
+            "javascript" | "typescript" => append_labels(
+                &mut edges,
+                path,
+                dependency_graph::javascript_specifiers(source),
+            ),
+            _ => append_labels(&mut edges, path, graph.dependencies(path)),
+        }
     }
     edges.sort();
     edges
 }
 
-struct DisplayEdgeRenderer<'a> {
-    source: &'a str,
-    edges: &'a mut Vec<DisplayEdge>,
-}
-
-impl<'a> DisplayEdgeRenderer<'a> {
-    fn new(source: &'a str, edges: &'a mut Vec<DisplayEdge>) -> Self {
-        Self { source, edges }
-    }
-
-    fn render(&mut self, target: impl Into<String>) {
-        self.edges.push(DisplayEdge {
-            source: self.source.to_owned(),
-            target: target.into(),
-        });
-    }
-}
-
-fn render_file_display_edges(
-    path: &str,
-    language: &str,
-    source: &str,
-    graph: &DependencyGraph,
+fn append_labels(
     edges: &mut Vec<DisplayEdge>,
+    path: &str,
+    targets: impl IntoIterator<Item = impl Into<String>>,
 ) {
-    let mut renderer = DisplayEdgeRenderer::new(path, edges);
-    match language {
-        "dart" => for_each_regex_target(source, &DART_DISPLAY, |target| {
-            renderer.render(";");
-            renderer.render(target);
-        }),
-        "cpp" => {
-            for_each_regex_target(source, &CPP_DISPLAY, |target| renderer.render(target));
-        }
-        "python" => python_display_edges(source, &mut renderer),
-        "nim" => nim_display_edges(source, &mut renderer),
-        "javascript" | "typescript" => quoted_display_edges(source, &mut renderer),
-        _ => {
-            for target in graph.dependencies(path) {
-                renderer.render(target);
-            }
-        }
-    }
+    edges.extend(targets.into_iter().map(|target| DisplayEdge {
+        source: path.to_owned(),
+        target: target.into(),
+    }));
 }
 
-fn for_each_regex_target(source: &str, pattern: &Regex, mut render: impl FnMut(&str)) {
-    for capture in pattern.captures_iter(source) {
-        let Some(target) = capture.get(1) else {
-            continue;
-        };
-        render(target.as_str());
-    }
-}
-
-fn quoted_display_edges(source: &str, renderer: &mut DisplayEdgeRenderer<'_>) {
-    for raw in source.lines() {
-        let line = raw.trim();
-        if line.starts_with("import ") || line.starts_with("export ") {
-            for_each_regex_target(line, &QUOTED, |target| renderer.render(target));
-        }
-    }
-}
-
-fn python_display_edges(source: &str, renderer: &mut DisplayEdgeRenderer<'_>) {
-    for raw in source.split('\n') {
-        let line = raw.trim();
-        if let Some(body) = line.strip_prefix("import ") {
-            for module in body.split(',') {
-                if let Some(target) = module.split_whitespace().next() {
-                    renderer.render(target);
-                }
-            }
-        } else if let Some(target) = from_import_target(line) {
-            renderer.render(target);
-        }
-    }
-}
-
-fn nim_display_edges(source: &str, renderer: &mut DisplayEdgeRenderer<'_>) {
-    for raw in source.split('\n') {
-        let line = raw.trim();
-        if let Some(body) = line.strip_prefix("import ") {
-            nim_import_display_edges(body, renderer);
-        } else if let Some(target) = from_import_target(line) {
-            renderer.render(target);
-        }
-    }
-}
-
-fn from_import_target(line: &str) -> Option<&str> {
-    let body = line.strip_prefix("from ")?;
-    let (module, _) = body.split_once(" import ")?;
-    Some(module.trim())
-}
-
-fn nim_import_display_edges(body: &str, renderer: &mut DisplayEdgeRenderer<'_>) {
-    if let Some((prefix, modules)) = nim_grouped_import(body) {
-        for item in modules.split(',') {
-            renderer.render(nim_grouped_target(prefix, item));
-        }
-        return;
-    }
-    for module in body.split(',') {
-        renderer.render(normalize_nim_target(module.to_owned()));
-    }
-}
-
-fn nim_grouped_import(body: &str) -> Option<(&str, &str)> {
-    let open = body.find('[')?;
-    let close = body.rfind(']')?;
-    (close > open).then_some((&body[..open], &body[open + 1..close]))
-}
-
-fn nim_grouped_target(prefix: &str, item: &str) -> String {
-    let item = item.trim();
-    let mut target = String::with_capacity(prefix.len() + item.len());
-    target.push_str(prefix);
-    target.push_str(item);
-    normalize_nim_target(target)
-}
-
-fn normalize_nim_target(mut target: String) -> String {
-    let Some(start) = target
-        .char_indices()
-        .find_map(|(index, character)| (!character.is_whitespace()).then_some(index))
-    else {
-        target.clear();
-        return target;
-    };
-    let end = if let Some(index) = target[start..]
-        .char_indices()
-        .find_map(|(index, character)| character.is_whitespace().then_some(index))
-    {
-        start + index
-    } else {
-        target.len()
-    };
-    target.truncate(end);
-    if start > 0 {
-        target.drain(..start);
-    }
-    if target.starts_with("../src/")
-        && let Some(separator) = target.rfind('/')
-    {
-        target.drain(..=separator);
-    }
-    target
-}
-
-fn dependency_mermaid(graph: &DependencyGraph, edges: &[DisplayEdge]) -> String {
+fn dependency_mermaid(graph: &DependencyGraph) -> String {
     let mut output = String::from("flowchart LR\n");
     let mut identifiers = BTreeMap::new();
     for (index, node) in graph.nodes().enumerate() {
-        let id = format!("n{index}");
-        identifiers.insert(node, id.clone());
-        let _ = writeln!(output, "  {id}[\"{}\"]", node.replace('"', "&quot;"));
+        identifiers.insert(node, index);
+        let _ = writeln!(output, "  n{index}[\"{}\"]", node.replace('"', "&quot;"));
     }
-    for edge in edges {
-        let source = identifiers
-            .get(edge.source.as_str())
-            .map_or("null", String::as_str);
-        let target = identifiers
-            .get(edge.target.as_str())
-            .map_or("null", String::as_str);
-        let _ = writeln!(output, "  {source} --> {target}");
+    for (source, index) in &identifiers {
+        for dependency in graph.dependencies(source) {
+            if let Some(target) = identifiers.get(dependency) {
+                let _ = writeln!(output, "  n{index} --> n{target}");
+            }
+        }
     }
     output
 }
@@ -265,9 +136,3 @@ fn architecture_mermaid(graph: &DependencyGraph, layers: &[String]) -> String {
     }
     output
 }
-
-static DART_DISPLAY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?m)^\s*(?:import|export)\s+["']([^"']+)["']\s*;"#).unwrap());
-static CPP_DISPLAY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?m)^\s*#\s*include\s*[<"]([^>"]+)[>"]"#).unwrap());
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"["']([^"']+)["']"#).unwrap());

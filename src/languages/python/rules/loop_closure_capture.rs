@@ -2,11 +2,11 @@ use super::return_closed_resource::{
     Scope, ScopeIndex, Statement, dynamic_execution, for_target_and_iterable, inline_statement,
     is_identifier, logical_statement_end, may_bind_name, returned_identifier, strip_parentheses,
 };
-use super::{
-    BTreeSet, Cow, Finding, PYTHON_IDENTIFIER, Range, code_before_comment, delimited_parts,
-    finding, identifier_token_occurs, is_early_exit_statement, is_raise_statement, mask_strings,
-    python_call_arguments, suffix_after_matching_delimiter,
+use super::syntax::{
+    code_before_comment, delimited_parts, identifier_token_occurs, is_early_exit_statement,
+    is_raise_statement, mask_strings, python_call_arguments, suffix_after_matching_delimiter,
 };
+use super::{BTreeSet, Cow, Finding, PYTHON_IDENTIFIER, Range, finding};
 use crate::findings::CodeFlowStep;
 
 const RULE: &str = "py-loop-closure-capture";

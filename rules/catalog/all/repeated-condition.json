@@ -21,7 +21,7 @@
   "packs": [
     "duplication"
   ],
-  "implementation": "src/rules/duplication.rs",
+  "implementation": "src/rules/duplication/conditions.rs",
   "languages": [],
   "frameworks": [],
   "languageVersions": [],

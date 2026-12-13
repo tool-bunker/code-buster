@@ -38,18 +38,16 @@ fn production_imports_test_code(
         .map(|file| file.path.as_str())
         .collect::<BTreeSet<_>>();
     let mut findings = Vec::new();
-    for source in graph.nodes() {
-        if excluded.contains(source) {
+    for (source, targets) in graph.excluded_imports() {
+        if !graph.contains(source) || excluded.contains(source.as_str()) {
             continue;
         }
-        for target in graph
-            .classified_dependencies(source)
-            .filter(|target| excluded.contains(target))
-        {
-            if is_intentional_test_dependency(prepared, source, target) {
+        for (target, &line) in targets {
+            if !excluded.contains(target.as_str())
+                || is_intentional_test_dependency(prepared, source, target)
+            {
                 continue;
             }
-            let line = dependency_line(&prepared.sources, source, target);
             findings.push(Finding {
                 code: "production-imports-test-code".to_owned(),
                 severity: Severity::Error,
@@ -112,7 +110,7 @@ fn exports_rust_test_attribute(source_path: &str, target_path: &str, source: Opt
     else {
         return false;
     };
-    let (masked, _) = crate::languages::rust::rules::function_lexical_facts(source);
+    let masked = crate::languages::rust::rules::source_lexical_mask(source);
     RUST_TEST_ATTRIBUTE_EXPORT
         .captures_iter(&masked)
         .any(|export| {
@@ -306,24 +304,6 @@ fn explicitly_exports_test_support(
             .any(|export| export == module)
     });
     imported && exported
-}
-
-fn dependency_line(sources: &BTreeMap<String, String>, path: &str, target: &str) -> usize {
-    let source = sources.get(path);
-    if path.ends_with(".go")
-        && let Some(source) = source
-    {
-        return crate::dependency_graph::go_import_line(sources, source, target).unwrap_or(1);
-    }
-    let stem = Path::new(target)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or(target);
-    source
-        .into_iter()
-        .flat_map(|source| source.lines())
-        .position(|line| line.contains(stem))
-        .map_or(1, |index| index + 1)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

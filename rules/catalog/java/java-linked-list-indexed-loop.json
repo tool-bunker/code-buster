@@ -15,7 +15,7 @@
   "taxonomy": ["performance"],
   "requirements": ["sourceText"],
   "packs": ["java"],
-  "implementation": "src/languages/java/rules.rs",
+  "implementation": "src/languages/java/rules/performance.rs",
   "languages": ["java"],
   "frameworks": [],
   "languageVersions": [],

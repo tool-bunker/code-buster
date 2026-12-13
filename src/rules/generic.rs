@@ -748,21 +748,14 @@ fn append_large_inline_lists(
     {
         return;
     }
-    let rust_test_lines = if path.ends_with(".rs") {
-        crate::languages::rust::test_scopes::test_lines(
-            source,
-            &context.masked_lines(path).join("\n"),
-        )
-    } else {
-        BTreeSet::new()
-    };
+    let rust_test_lines = path.ends_with(".rs").then(|| &context.rust_facts(path).1);
     let mut in_block_comment = false;
     for index in 0..lines.raw.len() {
-        if rust_test_lines.contains(&index) {
+        if rust_test_lines.is_some_and(|tests| tests.contains(&index)) {
             continue;
         }
         // Skipped test lines must not advance this consumer's block-comment state.
-        let code = if rust_test_lines.is_empty() {
+        let code = if rust_test_lines.is_none_or(BTreeSet::is_empty) {
             Cow::Borrowed(lines.code(index))
         } else {
             strip_comments(&lines.stripped()[index], &mut in_block_comment)
@@ -829,20 +822,11 @@ pub(crate) fn mask_rust_test_regions(path: &str, source: &str) -> String {
     if !path.ends_with(".rs") {
         return source.to_owned();
     }
-    let lines = source.split('\n').collect::<Vec<_>>();
     let test_lines = function_lexical_facts(source).1;
-    lines
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            if test_lines.contains(&index) {
-                " ".repeat(line.len())
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    if test_lines.is_empty() {
+        return source.to_owned();
+    }
+    crate::rust_rules::blank_test_lines(source, &test_lines)
 }
 
 fn append_needless_bool_branches(

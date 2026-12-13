@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(test)]
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 
@@ -9,13 +8,14 @@ use crate::generic_rules::{mask_generic_rule_strings, mask_rust_test_regions};
 
 #[derive(Default)]
 struct FileLexicalFacts {
+    rust: OnceLock<(String, BTreeSet<usize>)>,
     masked: OnceLock<Vec<String>>,
     comments: OnceLock<Vec<LineFacts>>,
 }
 
 pub struct SourceAnalysisContext<'a> {
     raw_sources: &'a BTreeMap<String, String>,
-    sources: BTreeMap<String, String>,
+    sources: Cow<'a, BTreeMap<String, String>>,
     lexical_facts: BTreeMap<String, FileLexicalFacts>,
     base_sources: BTreeMap<String, String>,
     changed_paths: &'a BTreeSet<String>,
@@ -48,14 +48,25 @@ impl<'a> SourceAnalysisContext<'a> {
         Self::new(sources, &EMPTY_SOURCES, &EMPTY_PATHS, false)
     }
 
-    /// Exercise individual rule consumers before repository-level test masking.
-    #[cfg(test)]
+    /// Standalone commands run on the original source, including test regions.
     pub(crate) fn unmasked(sources: &'a BTreeMap<String, String>) -> Self {
-        let mut context = Self::unchanged(sources);
-        context.sources.clone_from(sources);
-        context
+        static EMPTY_SOURCES: LazyLock<BTreeMap<String, String>> = LazyLock::new(BTreeMap::new);
+        static EMPTY_PATHS: LazyLock<BTreeSet<String>> = LazyLock::new(BTreeSet::new);
+        Self {
+            raw_sources: sources,
+            sources: Cow::Borrowed(sources),
+            lexical_facts: sources
+                .keys()
+                .map(|path| (path.clone(), FileLexicalFacts::default()))
+                .collect(),
+            base_sources: BTreeMap::new(),
+            changed_paths: &EMPTY_PATHS,
+            auxiliary_files: &EMPTY_SOURCES,
+            changed_base: false,
+        }
     }
 
+    #[cfg(test)]
     pub fn with_auxiliary(
         sources: &'a BTreeMap<String, String>,
         base_sources: &'a BTreeMap<String, String>,
@@ -63,22 +74,54 @@ impl<'a> SourceAnalysisContext<'a> {
         changed_base: bool,
         auxiliary_files: &'a BTreeMap<String, String>,
     ) -> Self {
+        Self::with_graph_sources(
+            sources,
+            base_sources,
+            changed_paths,
+            changed_base,
+            auxiliary_files,
+            BTreeMap::new(),
+        )
+    }
+
+    pub fn with_graph_sources(
+        sources: &'a BTreeMap<String, String>,
+        base_sources: &'a BTreeMap<String, String>,
+        changed_paths: &'a BTreeSet<String>,
+        changed_base: bool,
+        auxiliary_files: &'a BTreeMap<String, String>,
+        mut rust_sources: crate::dependency_graph::RustGraphSources,
+    ) -> Self {
         let raw_sources = sources;
-        let sources = sources
-            .iter()
-            .map(|(path, source)| (path.clone(), mask_test_regions(path, source).into_owned()))
-            .collect::<BTreeMap<_, _>>();
+        let mut sources = BTreeMap::new();
+        let mut lexical_facts = BTreeMap::new();
+        for (path, source) in raw_sources {
+            let mut facts = FileLexicalFacts::default();
+            let filtered = if path.ends_with(".rs") {
+                let (mask, tests) = match rust_sources.remove(path) {
+                    Some(rust) => (rust.code, rust.test_lines),
+                    None => crate::rust_rules::function_lexical_facts(source),
+                };
+                if tests.is_empty() {
+                    facts.rust = OnceLock::from((mask, tests));
+                    source.clone()
+                } else {
+                    // Removing whole test lines can change lexical state. Re-scan on demand.
+                    crate::rust_rules::blank_test_lines(source, &tests)
+                }
+            } else {
+                mask_test_regions(path, source).into_owned()
+            };
+            sources.insert(path.clone(), filtered);
+            lexical_facts.insert(path.clone(), facts);
+        }
         let base_sources = base_sources
             .iter()
             .map(|(path, source)| (path.clone(), mask_test_regions(path, source).into_owned()))
             .collect::<BTreeMap<_, _>>();
-        let lexical_facts = sources
-            .keys()
-            .map(|path| (path.clone(), FileLexicalFacts::default()))
-            .collect();
         Self {
             raw_sources,
-            sources,
+            sources: Cow::Owned(sources),
             lexical_facts,
             base_sources,
             changed_paths,
@@ -95,13 +138,28 @@ impl<'a> SourceAnalysisContext<'a> {
         self.raw_sources
     }
 
+    // Use the same test-filtered source as the rule packs, never the raw input.
+    pub(crate) fn rust_facts(&self, path: &str) -> &(String, BTreeSet<usize>) {
+        self.lexical_facts[path]
+            .rust
+            .get_or_init(|| crate::rust_rules::function_lexical_facts(&self.sources[path]))
+    }
+
     pub fn masked_lines(&self, path: &str) -> &[String] {
         let Some(facts) = self.lexical_facts.get(path) else {
             return &[];
         };
-        facts
-            .masked
-            .get_or_init(|| mask_generic_rule_strings(&self.sources[path], path))
+        facts.masked.get_or_init(|| {
+            if path.ends_with(".rs") {
+                self.rust_facts(path)
+                    .0
+                    .split('\n')
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                mask_generic_rule_strings(&self.sources[path], path)
+            }
+        })
     }
 
     pub(crate) fn comment_cache(&self, path: &str) -> &OnceLock<Vec<LineFacts>> {
@@ -218,6 +276,65 @@ fn after() {}\n";
         assert!(masked.contains("fn production() {}"));
         assert!(masked.contains("fn after() {}"));
         assert!(!masked.contains("fn fixture()"));
+    }
+
+    #[test]
+    fn graph_masks_are_reused_only_for_unchanged_rule_sources() {
+        let production = "fn live() { show(\"é\"); }\r\n";
+        // Removing the test line also removes the start of the block comment.
+        let mixed = "#[test]\r\nfn sample() {} /*\r\nfn live() {}\r\n*/\r\n";
+        let sources = BTreeMap::from([
+            ("live.rs".to_owned(), production.to_owned()),
+            ("mixed.rs".to_owned(), mixed.to_owned()),
+        ]);
+        let masks = sources
+            .iter()
+            .map(|(path, source)| {
+                (
+                    path.clone(),
+                    crate::rust_rules::RustProductionSource::new(source),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let original = masks["live.rs"].code.as_ptr();
+        let empty = BTreeMap::new();
+        let paths = BTreeSet::new();
+        let fresh = SourceAnalysisContext::with_graph_sources(
+            &sources, &empty, &paths, false, &empty, masks,
+        );
+        let cached = SourceAnalysisContext::unchanged(&sources);
+        assert_eq!(fresh.rust_facts("live.rs").0.as_ptr(), original);
+        assert!(fresh.rust_facts("mixed.rs").0.contains("fn live"));
+        assert_eq!(fresh.sources(), cached.sources());
+        for path in sources.keys() {
+            assert_eq!(fresh.rust_facts(path), cached.rust_facts(path));
+        }
+    }
+
+    #[test]
+    fn rust_masks_follow_the_context_and_preserve_byte_offsets() {
+        let path = "lib.rs";
+        let source = "#[test]\r\nfn sample() { show(\"é\"); }\r\nfn live() { show(\"中\"); }\r\n";
+        let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+        let filtered = SourceAnalysisContext::unchanged(&sources);
+        let raw = SourceAnalysisContext::unmasked(&sources);
+        assert!(filtered.rust_facts(path).1.is_empty());
+        assert_eq!(raw.rust_facts(path).1, BTreeSet::from([0, 1]));
+        for context in [&filtered, &raw] {
+            let masked = context.masked_lines(path).join("\n");
+            assert_eq!(masked, context.rust_facts(path).0);
+            assert_eq!(masked.len(), source.len());
+            assert_eq!(masked.find("fn live"), source.find("fn live"));
+            assert!(!masked.contains('中'));
+            assert!(masked.ends_with("\r\n"));
+            let functions = crate::function_sources::extract_in_context(context);
+            assert_eq!(
+                functions,
+                crate::function_sources::extract(context.sources())
+            );
+            assert_eq!(functions.len(), 1);
+            assert_eq!(functions[0].line, 3);
+        }
     }
 
     #[test]

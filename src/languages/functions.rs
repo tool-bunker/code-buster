@@ -21,8 +21,28 @@ pub struct FunctionSource {
 }
 
 pub fn extract(sources: &BTreeMap<String, String>) -> Vec<FunctionSource> {
+    extract_with_rust(sources, |path, source| {
+        let (masked, tests) = function_lexical_facts(source);
+        rust_functions(path, source, &masked, &tests)
+    })
+}
+
+pub(crate) fn extract_in_context(
+    context: &crate::source_analysis_context::SourceAnalysisContext<'_>,
+) -> Vec<FunctionSource> {
+    extract_with_rust(context.sources(), |path, source| {
+        let (masked, tests) = context.rust_facts(path);
+        rust_functions(path, source, masked, tests)
+    })
+}
+
+fn extract_with_rust(
+    sources: &BTreeMap<String, String>,
+    rust: impl Fn(&str, &str) -> Vec<FunctionSource>,
+) -> Vec<FunctionSource> {
     let mut groups: [Vec<FunctionSource>; SourceFamily::Rust as usize + 1] = Default::default();
-    let cpp_stringifiers = cpp_stringifying_macros(sources.values().map(String::as_str));
+    let cpp_stringifiers =
+        std::cell::LazyCell::new(|| cpp_stringifier_pattern(sources.values().map(String::as_str)));
     for (path, source) in sources {
         let extension = Path::new(path)
             .extension()
@@ -38,7 +58,8 @@ pub fn extract(sources: &BTreeMap<String, String>) -> Vec<FunctionSource> {
         let Some(family) = SourceFamily::from_extension(extension) else {
             continue;
         };
-        let mut functions = family.extract(path, source, extension, &cpp_stringifiers);
+        let mut functions =
+            family.extract(path, source, extension, &rust, || cpp_stringifiers.as_ref());
         functions.sort_by(|left, right| {
             left.line
                 .cmp(&right.line)
@@ -108,15 +129,16 @@ impl SourceFamily {
             .map(|index| FAMILIES[index].1)
     }
 
-    fn extract(
+    fn extract<'a>(
         self,
         path: &str,
         source: &str,
         extension: &str,
-        cpp_stringifiers: &BTreeSet<String>,
+        rust: impl Fn(&str, &str) -> Vec<FunctionSource>,
+        cpp_stringifiers: impl FnOnce() -> Option<&'a Regex>,
     ) -> Vec<FunctionSource> {
         match self {
-            Self::Cpp => cpp_functions(path, source, cpp_stringifiers),
+            Self::Cpp => cpp_functions(path, source, cpp_stringifiers()),
             Self::CSharp => csharp_functions(path, source),
             Self::Dart => dart_functions(path, source),
             Self::Go => go_functions(path, source),
@@ -124,7 +146,7 @@ impl SourceFamily {
             Self::JavaScript => javascript_functions(path, source),
             Self::Nim | Self::Mojo | Self::Python => indentation_functions(path, source, extension),
             Self::Wren => brace_functions(path, source, &[&BRACE_METHOD]),
-            Self::Rust => rust_functions(path, source),
+            Self::Rust => rust(path, source),
         }
     }
 }

@@ -8,17 +8,15 @@ pub(crate) fn test_lines(source: &str, masked: &str) -> BTreeSet<usize> {
     }
     let mut lines = BTreeSet::new();
     let bytes = masked.as_bytes();
-    let line_starts: Vec<_> = std::iter::once(0)
-        .chain(
-            bytes
-                .iter()
-                .enumerate()
-                .filter_map(|(offset, byte)| (*byte == b'\n').then_some(offset + 1)),
-        )
-        .collect();
+    let line_starts = std::cell::LazyCell::new(|| {
+        std::iter::once(0)
+            .chain(masked.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect::<Vec<_>>()
+    });
     let mut cursor = 0;
 
-    while cursor < bytes.len() {
+    while let Some(offset) = masked[cursor..].find('#') {
+        cursor += offset;
         let Some(attribute) = outer_attribute(masked, cursor) else {
             cursor += 1;
             continue;

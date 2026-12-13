@@ -17,14 +17,39 @@ cargo run -- version
 
 ## Project layout
 
+- File roles and scope overrides: `src/engine/discovery/classification.rs`
+- Rule pack scheduling and shared resources: `src/engine/execution_plan.rs`
+- Finding order and duplicate handling: `src/engine/finding_order.rs`
 - Language analyzers: `src/languages/<language>/`
 - Repository-wide analyzers: `src/rules/`
 - Auto-discovered execution packs: `src/rule_packs/`
 - Canonical rule definitions: `rules/catalog/<language>/<rule-id>.json`
 - CLI argument contract: `src/app/cli.rs` (`clap` declarations)
+- CLI validation and option conversion: `src/app/cli/validation.rs` and `src/app/cli/options.rs`
+- Pull request base resolution: `src/app/cli/revisions.rs`
+- CLI routing and exit codes: `src/app/dispatch.rs` and `src/app/mod.rs`
 - CLI command implementations: `src/app/commands/`
 - Integration tests: `tests/`
 - GitHub Action: root `action.yml`, implementation and Node tests under `action/`
+
+For C#, Java, Python, Rust and TypeScript, start in
+`src/languages/<language>/rules.rs` to see the scan order and shared per-file
+state. Put detectors in the relevant
+module under `rules/` and point each catalog entry at the file that emits its
+rule ID. Keep cross-family tests in `rules/tests.rs` and focused cases under
+`rules/tests/` or beside the detector. Cross-language clean code checks follow the
+same layout in `src/rules/clean_code.rs` and `src/rules/clean_code/`.
+
+Rust's `regex_contracts/` modules share one parsed source and binding index.
+Keep local checks for guarded panic calls in `panic_guards/`. For dependency
+edges, start in `src/graph/dependency.rs` and follow the language resolver in
+`dependency/`. For duplicate detection, `src/rules/duplication.rs` matches
+windows and selects spans. The modules under `duplication/` handle source
+normalization, exclusions and repeated conditions.
+
+CB's own advisory reviews flag files above the 2,000-line limit set in
+`code-buster.toml`. Other projects can opt in by setting `max_file_lines`
+under `[analysis]`. The default of zero disables the check.
 
 The repository's own `code-buster.toml` checks dependencies between the app,
 reporting, engine, graph and model layers. Keep shared scan data in
@@ -46,11 +71,28 @@ in detail and summarizes count-mode advisory findings unless `--advisory` or
 `--all-findings` is supplied. The default text report keeps scope and stage
 timings behind `--verbose`; machine-readable report contracts are unchanged.
 
+`src/app/commands/summary.rs` coordinates the shared analysis pipeline.
+In `summary/`, `preparation.rs` keeps the selected report scope separate
+from the full project used for changed-file analysis. Discovery builds both
+inventories in one walk, keeping coverage, diagnostics and language detection
+specific to each scope. Only the full project can infer test-only data from
+references. `metadata.rs` collects
+auxiliary and base-revision inputs. `execution.rs` reuses the engine's graph
+and findings caches and runs rules on a findings miss. `report.rs` imports
+SARIF, filters the review scope and applies finding controls on every run,
+including cache hits.
+
 Shared summary analysis uses the delayed progress renderer in
 `src/reporting/progress.rs`. Progress is written to stderr only after 180 ms and
 is cleared before the final report. It is disabled for redirected streams,
 machine formats, `--ci`, `--output`, `CI`, `NO_COLOR`, and `TERM=dumb`.
 Human-readable reports use ANSI color only when stdout is interactive.
+
+Command handlers return `CommandResult`. Use `Outcome::for_issues` for
+`--fail-on-issues` and return `CliError` for diagnostics. The app writes the
+diagnostic once and selects the exit code. Use `CliError::WithUsage` when an
+argument error needs the short usage hint. Help and shell completions share
+the command names in `src/app/cli/help.rs`.
 
 Report-producing commands share `src/reporting/report.rs::write_report`: `--output`
 selects a file-only sink, preserves the renderer's bytes and final newline, and

@@ -1170,9 +1170,9 @@ mod tests {
         let path = "src/orphan.js".to_owned();
         let edges = BTreeMap::from([(path.clone(), BTreeSet::new())]);
         let graph = DependencyGraph::from_edges(
-            edges.clone(),
-            BTreeMap::from([(path.clone(), BTreeSet::from([path.clone()]))]),
             edges,
+            BTreeMap::from([(path.clone(), BTreeSet::from([path.clone()]))]),
+            BTreeMap::new(),
         );
 
         let findings = cycle_findings(&graph);
@@ -1198,7 +1198,7 @@ mod tests {
                 BTreeSet::from(["package/__init__.py".to_owned()]),
             ),
         ]);
-        let graph = DependencyGraph::from_edges(edges.clone(), edges.clone(), edges);
+        let graph = DependencyGraph::from_edges(edges.clone(), edges, BTreeMap::new());
 
         let findings = cycle_findings(&graph);
 
@@ -1222,7 +1222,7 @@ mod tests {
             ..crate::options::PreviewOptions::default()
         })
         .expect("prepared repository");
-        DependencyGraph::build(&prepared)
+        DependencyGraph::build(&prepared).0
     }
 
     #[test]
@@ -1341,7 +1341,7 @@ mod tests {
             ..crate::options::PreviewOptions::default()
         })
         .expect("prepared repository");
-        let graph = DependencyGraph::build(&prepared);
+        let graph = DependencyGraph::build(&prepared).0;
         assert!(graph.contains("build_support.rs"));
         assert!(graph.contains("src/public.ts"));
         assert_eq!(

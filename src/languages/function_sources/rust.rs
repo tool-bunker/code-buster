@@ -1,8 +1,12 @@
-fn rust_functions(path: &str, source: &str) -> Vec<FunctionSource> {
-    let (masked, test_lines) = function_lexical_facts(source);
+fn rust_functions(
+    path: &str,
+    source: &str,
+    masked: &str,
+    test_lines: &BTreeSet<usize>,
+) -> Vec<FunctionSource> {
     let mut functions = Vec::new();
     let mut scan = RustFunctionScan::default();
-    for captures in RUST_FUNCTION.captures_iter(&masked) {
+    for captures in RUST_FUNCTION.captures_iter(masked) {
         let complete = captures
             .get(0)
             .expect("Rust function pattern must include a complete match");
@@ -13,11 +17,11 @@ fn rust_functions(path: &str, source: &str) -> Vec<FunctionSource> {
             continue;
         };
         let opening = complete.start() + opening_offset;
-        let line = scan.advance_to(&masked, complete.start());
+        let line = scan.advance_to(masked, complete.start());
         if test_lines.contains(&(line - 1)) {
             continue;
         }
-        let Some(closing) = matching_masked_brace(&masked, opening) else {
+        let Some(closing) = matching_masked_brace(masked, opening) else {
             continue;
         };
         functions.push(FunctionSource {
@@ -30,7 +34,7 @@ fn rust_functions(path: &str, source: &str) -> Vec<FunctionSource> {
                     .filter(|byte| *byte == b'\n')
                     .count(),
             contract_signature: scan.contract_signature(
-                &masked,
+                masked,
                 complete.start(),
                 complete.as_str(),
             ),
@@ -102,14 +106,18 @@ pub(crate) struct RustComplexityContext {
 
 impl RustComplexityContext {
     pub(crate) fn for_sources(sources: &BTreeMap<String, String>) -> BTreeMap<String, Self> {
-        // Index declarations once per analysis, not once per extracted function.
-        let files = sources
-            .iter()
+        let masks = sources.iter()
             .filter(|(path, _)| path.ends_with(".rs"))
-            .map(|(path, source)| {
-                let masked = crate::rust_rules::source_lexical_mask(source);
-                (path.as_str(), RustQuoteFile::new(masked))
-            })
+            .map(|(path, source)| (path.as_str(), crate::rust_rules::source_lexical_mask(source)))
+            .collect::<Vec<_>>();
+        Self::for_masks(masks.iter().map(|(path, mask)| (*path, mask.as_str())))
+    }
+
+    pub(crate) fn for_masks<'a>(
+        masks: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> BTreeMap<String, Self> {
+        // Index declarations once per analysis, not once per extracted function.
+        let files = masks.map(|(path, masked)| (path, RustQuoteFile::new(masked)))
             .collect::<BTreeMap<_, _>>();
         files
             .iter()
@@ -128,7 +136,7 @@ impl RustComplexityContext {
                     return (path.to_owned(), Self::default());
                 }
                 let mut templates = Vec::new();
-                for captures in RUST_MACRO_INVOCATION.captures_iter(&file.masked) {
+                for captures in RUST_MACRO_INVOCATION.captures_iter(file.masked) {
                     let name = captures.name("name").expect("macro name").as_str();
                     let prefix = captures.name("path").expect("macro path").as_str();
                     let opening = captures.name("opening").expect("macro opening").start();
@@ -136,14 +144,14 @@ impl RustComplexityContext {
                     else {
                         continue;
                     };
-                    let Some(closing) = matching_delimiter(&file.masked, opening, open, close)
+                    let Some(closing) = matching_delimiter(file.masked, opening, open, close)
                     else {
                         continue;
                     };
                     if let Some(spanned) = file.quote_macro(prefix, name, opening) {
                         let start = if spanned {
                             let Some(start) =
-                                rust_quote_span_end(&file.masked, opening + 1, closing)
+                                rust_quote_span_end(file.masked, opening + 1, closing)
                             else {
                                 continue;
                             };
@@ -166,7 +174,7 @@ impl RustComplexityContext {
                     {
                         continue;
                     }
-                    let Some(arguments) = rust_macro_tokens(&file.masked, opening + 1, closing, 0)
+                    let Some(arguments) = rust_macro_tokens(file.masked, opening + 1, closing, 0)
                     else {
                         continue;
                     };
@@ -179,7 +187,7 @@ impl RustComplexityContext {
                 }
                 (
                     path.to_owned(),
-                    Self::from_templates(&file.masked, templates),
+                    Self::from_templates(file.masked, templates),
                 )
             })
             .collect()
@@ -211,8 +219,8 @@ impl RustComplexityContext {
     }
 }
 
-struct RustQuoteFile {
-    masked: String,
+struct RustQuoteFile<'a> {
+    masked: &'a str,
     scopes: Vec<(usize, usize)>,
     imports: Vec<(usize, String, String)>,
     definitions: Vec<(usize, String, Option<RustQuoteWrapper>)>,
@@ -246,24 +254,24 @@ struct RustVisibleBinding<'a, T> {
     value: Option<&'a T>,
 }
 
-impl RustQuoteFile {
-    fn new(masked: String) -> Self {
-        let scopes = rust_quote_scopes(&masked);
-        let imports = rust_macro_imports(&masked);
+impl<'source> RustQuoteFile<'source> {
+    fn new(masked: &'source str) -> Self {
+        let scopes = rust_quote_scopes(masked);
+        let imports = rust_macro_imports(masked);
         let definitions = RUST_MACRO_DEFINITION
-            .captures_iter(&masked)
+            .captures_iter(masked)
             .map(|captures| {
                 let declaration = captures.get(0).expect("macro definition");
                 let name = captures["name"].to_owned();
                 (
                     declaration.start(),
                     name,
-                    rust_forwarding_quote(&masked, declaration.end()),
+                    rust_forwarding_quote(masked, declaration.end()),
                 )
             })
             .collect();
         let namespaces = RUST_QUOTE_NAMESPACE
-            .captures_iter(&masked)
+            .captures_iter(masked)
             .filter_map(|captures| {
                 let declaration = captures.get(0)?.start();
                 if let Some(module) = captures.name("module") {
@@ -445,13 +453,13 @@ fn rust_imported_quote_wrapper<'a>(
             .filter_map(|parent| files.get(parent.as_str())),
     )?;
     let declared = RUST_QUOTE_MODULE
-        .captures_iter(&parent.masked)
+        .captures_iter(parent.masked)
         .filter(|captures| parent.scope(captures.get(0).expect("module").start()).0 == 0)
         .map(|captures| captures["name"].to_owned())
         .collect::<BTreeSet<_>>();
     // An explicitly path-mapped module or a competing conventional source
     // invalidates this deliberately small conventional-module proof.
-    if RUST_QUOTE_PATH_ATTRIBUTE.is_match(&parent.masked)
+    if RUST_QUOTE_PATH_ATTRIBUTE.is_match(parent.masked)
         || files.contains_key(format!("{directory}/{consumer}/mod.rs").as_str())
     {
         return None;
@@ -469,7 +477,7 @@ fn rust_imported_quote_wrapper<'a>(
             .filter_map(|provider| files.get(provider.as_str())),
     )?;
     let exports = RUST_QUOTE_EXPORT
-        .captures_iter(&provider.masked)
+        .captures_iter(provider.masked)
         .filter(|captures| {
             captures
                 .name("alias")

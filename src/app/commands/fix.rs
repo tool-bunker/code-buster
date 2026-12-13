@@ -2,22 +2,15 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path};
 
+use super::summary;
+use crate::app::{CommandResult, Outcome};
 use crate::options::PreviewOptions;
-use crate::summary_command;
 use crate::write_target::WriteTarget;
 
-pub enum FixOutcome {
-    Success,
-    Empty,
-}
-
-pub fn execute(options: &PreviewOptions) -> Result<FixOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let canonical_root = options.root.canonicalize();
-    let run = summary_command::analyze(options)?;
-    if run.prepared.files.is_empty() && !options.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(FixOutcome::Empty);
-    }
+    let run = summary::analyze(options)?;
+    super::require_sources(&run.prepared, options)?;
     let root = Path::new(&run.prepared.root);
     let canonical_root = canonical_root
         .map_err(|error| format!("failed to resolve root {}: {error}", root.display()))?;
@@ -63,7 +56,7 @@ pub fn execute(options: &PreviewOptions) -> Result<FixOutcome, String> {
             }
         );
     }
-    Ok(FixOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn selected_source<'a>(

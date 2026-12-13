@@ -5,26 +5,36 @@ use crate::model::analysis::PreparedPreview;
 use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render, write_report};
 
-pub(crate) mod baseline;
-pub(crate) mod completions;
-pub(crate) mod complexity;
-pub(crate) mod config;
-pub(crate) mod dead;
-pub(crate) mod doctor;
-pub(crate) mod duplication;
-pub(crate) mod explain;
-pub(crate) mod fix;
-pub(crate) mod graph;
-pub(crate) mod hotspots;
-pub(crate) mod init;
-pub(crate) mod preview;
-pub(crate) mod quality;
-pub(crate) mod repository_view;
-pub(crate) mod rules;
-pub(crate) mod structure;
-pub(crate) mod summary;
-pub(crate) mod update;
-pub(crate) mod workflow;
+pub(super) mod baseline;
+pub(super) mod completions;
+pub(super) mod complexity;
+pub(super) mod config;
+pub(super) mod dead;
+pub(super) mod doctor;
+pub(super) mod duplication;
+pub(super) mod explain;
+pub(super) mod fix;
+pub(super) mod graph;
+pub(super) mod hotspots;
+pub(super) mod init;
+pub(super) mod preview;
+pub(super) mod quality;
+pub(super) mod repository_view;
+pub(super) mod rules;
+pub(super) mod structure;
+pub(super) mod summary;
+pub(super) mod update;
+pub(super) mod workflow;
+
+fn require_sources(
+    prepared: &PreparedPreview,
+    options: &PreviewOptions,
+) -> Result<(), super::CliError> {
+    if prepared.files.is_empty() && !options.allow_empty {
+        return Err(super::CliError::EmptySources);
+    }
+    Ok(())
+}
 
 fn print_quality_report(
     options: &PreviewOptions,

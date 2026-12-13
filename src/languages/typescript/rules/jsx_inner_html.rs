@@ -4,10 +4,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{
-    Finding, JAVASCRIPT_IDENTIFIERS, StaticHtmlContext, finding, is_static_inner_html_expression,
-    line_number, matching_block_close, matching_delimiter, skip_ascii_whitespace,
-};
+use super::security::{StaticHtmlContext, is_static_inner_html_expression};
+use super::syntax::{matching_block_close, matching_delimiter, skip_ascii_whitespace};
+use super::{Finding, JAVASCRIPT_IDENTIFIERS, finding, line_number};
 
 const PROP: &str = "dangerouslySetInnerHTML";
 

@@ -3,13 +3,9 @@ use std::process::Command;
 
 use serde::Serialize;
 
+use crate::app::{CommandResult, Outcome};
 use crate::discovery::prepare;
 use crate::options::{PreviewOptions, ReportFormat};
-
-pub enum HotspotsOutcome {
-    Success,
-    Empty,
-}
 
 #[derive(Clone, Debug, Serialize)]
 struct Hotspot {
@@ -37,12 +33,9 @@ struct HotspotsReport<'a> {
     hotspots: &'a [Hotspot],
 }
 
-pub fn execute(options: &PreviewOptions) -> Result<HotspotsOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let prepared = prepare(options)?;
-    if prepared.files.is_empty() && !options.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(HotspotsOutcome::Empty);
-    }
+    super::require_sources(&prepared, options)?;
 
     let allowed = prepared.sources.keys().cloned().collect::<BTreeSet<_>>();
     let mut hotspots = from_git(&prepared.root, &allowed);
@@ -63,7 +56,7 @@ pub fn execute(options: &PreviewOptions) -> Result<HotspotsOutcome, String> {
     } else {
         super::write_report(options, |writer| print_text(writer, &hotspots))?;
     }
-    Ok(HotspotsOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn from_git(root: &str, allowed: &BTreeSet<String>) -> Vec<Hotspot> {

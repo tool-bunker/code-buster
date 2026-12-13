@@ -1,15 +1,15 @@
-use crate::cli::RepositoryViewOptions;
-use crate::repository_view_command::RepositoryViewOutcome;
+use crate::app::cli::RepositoryViewOptions;
+use crate::app::{CliError, CommandResult, Outcome};
 use crate::rule_catalog;
 
-pub fn execute(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome, String> {
+pub fn execute(options: &RepositoryViewOptions) -> CommandResult {
     let Some(code) = options.targets.first().filter(|code| !code.is_empty()) else {
-        eprintln!("rules requires a rule ID");
-        return Ok(RepositoryViewOutcome::Usage);
+        return Err(CliError::MissingTarget("rules requires a rule ID"));
     };
     let Some(rule) = rule_catalog::metadata(code) else {
-        eprintln!("unknown or unimplemented rule: {code}");
-        return Ok(RepositoryViewOutcome::NotFound);
+        return Err(CliError::NotFound(format!(
+            "unknown or unimplemented rule: {code}"
+        )));
     };
 
     super::write_report(&options.common, |writer| {
@@ -55,5 +55,5 @@ pub fn execute(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome,
         writeln!(writer, "Suggested fixes:")?;
         writeln!(writer, "  {}", rule.suggestion)
     })?;
-    Ok(RepositoryViewOutcome::Success)
+    Ok(Outcome::Success)
 }

@@ -21,7 +21,7 @@
   "packs": [
     "java"
   ],
-  "implementation": "src/languages/java/rules.rs",
+  "implementation": "src/languages/java/rules/security.rs",
   "languages": [
     "java"
   ],

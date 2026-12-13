@@ -1,22 +1,17 @@
 use std::fs;
 
-use crate::cli::InitOptions;
+use crate::app::cli::InitOptions;
+use crate::app::{CliError, CommandResult, Outcome};
 use crate::config::starter_config;
 
-pub enum InitOutcome {
-    Created,
-    Exists,
-}
-
-pub fn execute(options: &InitOptions) -> Result<InitOutcome, String> {
+pub fn execute(options: &InitOptions) -> CommandResult {
     let root = options.target.as_ref().unwrap_or(&options.root);
     let path = root.join("code-buster.toml");
     if path.exists() && !options.force {
-        eprintln!("config exists (use --force)");
-        return Ok(InitOutcome::Exists);
+        return Err(CliError::ConfigExists);
     }
     fs::write(&path, starter_config(options.profile.as_deref()))
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
     println!("created {}", path.display());
-    Ok(InitOutcome::Created)
+    Ok(Outcome::Success)
 }

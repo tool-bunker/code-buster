@@ -1,6 +1,6 @@
 use crate::findings::{Finding, Severity};
 use crate::function_sources::FunctionSource;
-use crate::rust_rules::function_lexical_facts;
+use crate::rust_rules::source_lexical_mask;
 
 pub fn analyze(functions: &[FunctionSource]) -> Vec<Finding> {
     let mut ordered = functions.iter().collect::<Vec<_>>();
@@ -449,7 +449,7 @@ pub(crate) fn matching_delimiter(
 
 fn calls_function(function: &FunctionSource, name: &str) -> bool {
     let code = if function.path.ends_with(".rs") {
-        function_lexical_facts(&function.source).0
+        source_lexical_mask(&function.source)
     } else {
         mask_comments_and_strings(&function.source)
     };

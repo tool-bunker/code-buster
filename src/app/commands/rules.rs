@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::app::{CommandResult, Outcome};
 use crate::config::{Config, absolute_root};
 use crate::finding_controls;
 use crate::languages::registry::{Language, select};
@@ -25,7 +26,7 @@ struct RenderedRule {
     inactive_reason: Option<&'static str>,
 }
 
-pub fn execute(options: &PreviewOptions) -> Result<(), String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let root = absolute_root(&options.root)?;
     let config = Config::load_from_root(root)?;
     let languages = select(&config.language, &config.languages)?;
@@ -34,7 +35,8 @@ pub fn execute(options: &PreviewOptions) -> Result<(), String> {
     match &options.format {
         ReportFormat::Json => print_json(options, &rules),
         _ => super::write_report(options, |writer| print_text(writer, &rules)),
-    }
+    }?;
+    Ok(Outcome::Success)
 }
 
 fn select_catalog_rules(

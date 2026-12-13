@@ -176,9 +176,9 @@ pub fn rule_suggestion(code: &str) -> &'static str {
     }
 }
 
-fn fingerprint(key: &str) -> String {
+pub(crate) fn fingerprint(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
-    format!("{digest:X}")[..12].to_owned()
+    hex::encode_upper(&digest[..6])
 }
 
 pub(crate) fn active_ledger_identity(value: &Value) -> Option<(&str, &str, &str)> {

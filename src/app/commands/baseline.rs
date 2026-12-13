@@ -5,20 +5,16 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::cli::RepositoryViewOptions;
+use super::summary;
+use crate::app::cli::RepositoryViewOptions;
+use crate::app::{CommandResult, Outcome};
 use crate::findings::{Finding, baseline_counts, read_baseline};
 use crate::rule_catalog;
-use crate::summary_command;
 use crate::write_target::WriteTarget;
 
 mod migration;
 
-pub enum BaselineOutcome {
-    Success,
-    Empty,
-}
-
-pub fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, String> {
+pub fn execute(options: &RepositoryViewOptions) -> CommandResult {
     let target = options.targets.first().map(String::as_str);
     if target == Some("migrate") {
         return migration::execute(options);
@@ -26,17 +22,11 @@ pub fn execute(options: &RepositoryViewOptions) -> Result<BaselineOutcome, Strin
     snapshot(options, target)
 }
 
-fn snapshot(
-    options: &RepositoryViewOptions,
-    target: Option<&str>,
-) -> Result<BaselineOutcome, String> {
+fn snapshot(options: &RepositoryViewOptions, target: Option<&str>) -> CommandResult {
     let default_root = (target != Some("stats") && options.common.output.is_none())
         .then(|| options.common.root.canonicalize());
-    let run = summary_command::analyze(&options.common)?;
-    if run.prepared.files.is_empty() && !options.common.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(BaselineOutcome::Empty);
-    }
+    let run = summary::analyze(&options.common)?;
+    super::require_sources(&run.prepared, &options.common)?;
     let default_output;
     let output = if let Some(output) = &options.common.output {
         output.as_path()
@@ -83,7 +73,7 @@ fn snapshot(
             println!("{action} {}", output.display());
         }
     }
-    Ok(BaselineOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn finding_keys(findings: &[Finding]) -> BTreeSet<String> {

@@ -60,6 +60,10 @@ To focus on one rule, use its exact ID, for example
 `cb review --only rust-dbg-macro --advisory`. Run `cb rules` to list built-in
 IDs. An unknown ID exits with status 2 before writing a report.
 
+Use `cb inspect src/main.rs` to see how CB classifies a source path.
+If several `[classification]` patterns match, `generated` takes priority
+over `production`, which takes priority over `test`.
+
 Configuration is optional. Run `cb init` for a commented starter configuration,
 or choose an opinionated profile such as `cb init rust`, `cb init bevy`,
 `cb init python`, or `cb init typescript`.

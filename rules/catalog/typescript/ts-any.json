@@ -21,7 +21,7 @@
   "packs": [
     "typescript"
   ],
-  "implementation": "src/languages/typescript/rules.rs",
+  "implementation": "src/languages/typescript/rules/style.rs",
   "languages": [
     "typescript"
   ],

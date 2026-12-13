@@ -1,8 +1,9 @@
+use crate::app::{CommandResult, Outcome};
 use crate::discovery::prepare;
 use crate::duplication;
 use crate::options::PreviewOptions;
 
-pub fn execute(options: &PreviewOptions) -> Result<(), String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let prepared = prepare(options)?;
     let duplicate_count = if duplicate_rule_enabled(options, &prepared.config) {
         duplication::exact_group_count(&prepared.sources, prepared.config.min_duplication_lines)
@@ -39,7 +40,8 @@ pub fn execute(options: &PreviewOptions) -> Result<(), String> {
             )?;
         }
         Ok(())
-    })
+    })?;
+    Ok(Outcome::Success)
 }
 
 fn duplicate_rule_enabled(options: &PreviewOptions, config: &crate::config::Config) -> bool {

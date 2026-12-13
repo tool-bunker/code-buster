@@ -5,7 +5,7 @@ use regex::Regex;
 
 use crate::findings::{Finding, Severity};
 use crate::function_sources::FunctionSource;
-use crate::rust_rules::function_lexical_facts;
+use crate::rust_rules::source_lexical_mask;
 use crate::trivial_wrappers::{mask_comments_and_strings, matching_delimiter, split_top_level};
 use crate::yagni_call_index::{Call, YagniCallIndex};
 
@@ -128,7 +128,7 @@ fn emit_constant_argument_finding(
 
 pub(crate) fn code_without_comments_and_strings(function: &FunctionSource) -> String {
     if function.path.ends_with(".rs") {
-        return function_lexical_facts(&function.source).0;
+        return source_lexical_mask(&function.source);
     }
     if function.path.ends_with(".nim") || function.path.ends_with(".nims") {
         return crate::languages::nim::mask_comments_and_literals(&function.source);

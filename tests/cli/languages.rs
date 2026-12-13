@@ -2485,6 +2485,15 @@ fn summary_reports_files_above_the_configured_line_limit() {
         finding["suggestion"],
         "Split the file along cohesive module responsibilities."
     );
+
+    let focused = run_summary(
+        &root.path,
+        &["--only", "large-file", "--format", "json", "--no-cache"],
+    );
+    assert!(focused.status.success());
+    let focused_report: serde_json::Value =
+        serde_json::from_slice(&focused.stdout).expect("focused summary must emit JSON");
+    assert_eq!(focused_report["findings"], serde_json::json!([finding]));
 }
 
 #[test]
@@ -2901,4 +2910,91 @@ import org.springframework.scheduling.annotation.Async;\n\
     assert_eq!(suppressed.status.code(), Some(0), "{suppressed:?}");
     let report: serde_json::Value = serde_json::from_slice(&suppressed.stdout).unwrap();
     assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn excluded_imports_point_to_resolved_tokens_even_after_a_graph_cache_hit() {
+    let root = TempDirectory::new("cb-import-sites");
+    let cache = TempDirectory::new("cb-import-sites-cache");
+    root.write("src/main.ts", b"// fixture\r\nimport {\r\n  val\r\n} from '../tests/fixture';\r\nimport '../tests/fixture';\r\n");
+    root.write("tests/fixture.ts", b"export const val = 1;");
+    root.write(
+        "main.py",
+        b"# helper\r\nimport os, \\\r\n    sys\r\nfrom tests import (\r\n    helper as h,\r\n)\r\n",
+    );
+    root.write("tests/helper.py", b"value = 1");
+    root.write("src/lib.rs", b"// mod\n\nmod tests;\n");
+    root.write("src/tests/mod.rs", b"pub fn work() {}");
+    root.write(
+        "src/main.dart",
+        b"// helper\n\nimport '../tests/helper.dart';",
+    );
+    root.write("tests/helper.dart", b"void f() {}");
+    root.write("src/main.cpp", b"// api\n\n#include \"../tests/api.h\"");
+    root.write("tests/api.h", b"#pragma once");
+    root.write("main.nim", b"# helper\n\nimport tests/helper");
+    root.write("tests/helper.nim", b"discard");
+    root.write(
+        "main.lua",
+        b"-- helper\n\nlocal obj = require('tests.helper')",
+    );
+    root.write("tests/helper.lua", b"return {}");
+    root.write("main.mojo", b"# helper\n\nimport helper");
+    root.write("tests/helper.mojo", b"fn work(): pass");
+    root.write("main.odin", b"// helper\npackage main\nimport \"tests\"");
+    root.write("tests/helper.odin", b"package tests");
+    root.write(
+        "main.wren",
+        b"// helper\n\nimport \"tests/helper\" for Work",
+    );
+    root.write("tests/helper.wren", b"class Work {}");
+    root.write("go.mod", b"module example.com/app\n");
+    root.write(
+        "main.go",
+        b"package main\nimport (\n  \"example.com/app/tests\"\n)",
+    );
+    root.write("tests/helper.go", b"package tests");
+    let cache_dir = cache.path.to_str().expect("UTF-8 path");
+    let graph = run_graph(&root.path, &["--format", "json", "--cache-dir", cache_dir]);
+    assert!(graph.status.success());
+    let args = [
+        "--format",
+        "json",
+        "--verbose",
+        "--only",
+        "production-imports-test-code",
+    ];
+    let read = |extra: &[&str]| {
+        let output = run_summary(&root.path, &[args.as_slice(), extra].concat());
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("summary JSON")
+    };
+    let cached = read(&["--cache-dir", cache_dir]);
+    assert_eq!(
+        cached["manifest"]["cache"],
+        serde_json::json!({"graphHit":true, "findingsHit":false})
+    );
+    assert_eq!(cached["findings"], read(&["--no-cache"])["findings"]);
+    let findings = cached["findings"].as_array().expect("findings");
+    let expected = [
+        ("main.go", "tests/helper.go", 3),
+        ("main.lua", "tests/helper.lua", 3),
+        ("main.mojo", "tests/helper.mojo", 3),
+        ("main.nim", "tests/helper.nim", 3),
+        ("main.odin", "tests/helper.odin", 3),
+        ("main.py", "tests/helper.py", 5),
+        ("main.wren", "tests/helper.wren", 3),
+        ("src/lib.rs", "src/tests/mod.rs", 3),
+        ("src/main.cpp", "tests/api.h", 3),
+        ("src/main.dart", "tests/helper.dart", 3),
+        ("src/main.ts", "tests/fixture.ts", 4),
+    ];
+    assert_eq!(findings.len(), expected.len());
+    for (finding, (path, target, line)) in findings.iter().zip(expected) {
+        assert_eq!(finding["path"], path);
+        assert_eq!(finding["line"], line, "{path}");
+        assert_eq!(finding["related_files"], serde_json::json!([target]));
+        assert_eq!(finding["confidence"], "high");
+    }
 }

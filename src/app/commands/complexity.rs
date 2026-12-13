@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::print_quality_report;
 use crate::analysis_cache::AnalysisCache;
+use crate::app::{CommandResult, Outcome};
 use crate::complexity;
 use crate::discovery::prepare;
 use crate::finding_controls;
@@ -9,18 +10,9 @@ use crate::function_sources;
 use crate::options::PreviewOptions;
 use crate::sarif_ingestion;
 
-pub enum ComplexityOutcome {
-    Success,
-    Empty,
-    Findings,
-}
-
-pub fn execute(options: &PreviewOptions) -> Result<ComplexityOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let mut prepared = prepare(options)?;
-    if prepared.files.is_empty() && !options.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(ComplexityOutcome::Empty);
-    }
+    super::require_sources(&prepared, options)?;
     let mut cache = AnalysisCache::new(options, Path::new(&prepared.root));
     let mut findings = if let Some(findings) = cache.findings(&prepared, "command.complexity") {
         findings
@@ -51,11 +43,7 @@ pub fn execute(options: &PreviewOptions) -> Result<ComplexityOutcome, String> {
         actionable_count,
         &advisory_summary,
     )?;
-    if options.fail_on_issues && actionable_count > 0 {
-        Ok(ComplexityOutcome::Findings)
-    } else {
-        Ok(ComplexityOutcome::Success)
-    }
+    Ok(Outcome::for_issues(options, actionable_count > 0))
 }
 
 fn complexity_group(code: &str) -> &'static str {

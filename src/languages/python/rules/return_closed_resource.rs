@@ -1,8 +1,8 @@
-use super::{
-    BTreeSet, COMPOUND_HEADER, Cow, Finding, Range, finding, first_call_argument,
-    identifier_token_occurs, is_python_token_boundary, leading_indent, python_call_arguments,
-    suffix_after_matching_delimiter,
+use super::syntax::{
+    first_call_argument, identifier_token_occurs, is_python_token_boundary, leading_indent,
+    python_call_arguments, suffix_after_matching_delimiter,
 };
+use super::{BTreeSet, COMPOUND_HEADER, Cow, Finding, Range, finding};
 
 const RULE: &str = "py-return-closed-resource";
 

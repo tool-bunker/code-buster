@@ -1,7 +1,7 @@
 fn cpp_functions(
     path: &str,
     source: &str,
-    stringifying_macros: &BTreeSet<String>,
+    stringifying_macros: Option<&Regex>,
 ) -> Vec<FunctionSource> {
     let masked = mask_comments_and_strings(source);
     let raw_lines = masked.split('\n').collect::<Vec<_>>();
@@ -225,25 +225,28 @@ fn cpp_stringifying_macros<'a>(sources: impl Iterator<Item = &'a str>) -> BTreeS
     result
 }
 
-fn mask_cpp_stringifying_arguments(
-    lines: Vec<String>,
-    macro_names: &BTreeSet<String>,
-) -> Vec<String> {
+fn cpp_stringifier_pattern<'a>(sources: impl Iterator<Item = &'a str>) -> Option<Regex> {
+    let macro_names = cpp_stringifying_macros(sources);
     if macro_names.is_empty() {
-        return lines;
+        return None;
     }
-    let source = lines.join("\n");
-    let mut masked = source.as_bytes().to_vec();
-    let Ok(invocation) = Regex::new(&format!(
+    Regex::new(&format!(
         r"\b(?:{})\s*\(",
         macro_names
             .iter()
             .map(|name| regex::escape(name))
             .collect::<Vec<_>>()
             .join("|")
-    )) else {
+    ))
+    .ok()
+}
+
+fn mask_cpp_stringifying_arguments(lines: Vec<String>, invocation: Option<&Regex>) -> Vec<String> {
+    let Some(invocation) = invocation else {
         return lines;
     };
+    let source = lines.join("\n");
+    let mut masked = source.as_bytes().to_vec();
     for matched in invocation.find_iter(&source) {
         let line_start = source[..matched.start()]
             .rfind('\n')

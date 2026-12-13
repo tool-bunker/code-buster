@@ -93,6 +93,94 @@ fn removed_top_level_commands_are_not_retained_as_aliases() {
 }
 
 #[test]
+fn command_errors_preserve_usage_hints_streams_and_status() {
+    let usage = "Usage: cb <command> [options]\nRun `cb --help` for commands, options, and examples.\n";
+    for (arguments, code, message, hint) in [
+        (&["unknown-command"][..], 2, "Unknown Code Buster command: unknown-command", usage),
+        (
+            &["summary", "--no-cache", "--cache-dir", "unused"],
+            2,
+            "--no-cache cannot be combined with --cache-dir",
+            usage,
+        ),
+        (
+            &["summary", "--profile", "--cache-dir", "unused"],
+            2,
+            "--profile cannot be combined with --cache-dir",
+            "",
+        ),
+        (&["inspect"], 64, "inspect requires a project-relative source path", ""),
+        (&["rules", "missing-id"], 1, "unknown or unimplemented rule: missing-id", ""),
+    ] {
+        let output = run(arguments);
+        assert_eq!(output.status.code(), Some(code), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert_eq!(output.stderr, format!("{message}\n{hint}").as_bytes(), "{arguments:?}");
+    }
+}
+
+#[test]
+fn empty_source_commands_report_a_single_diagnostic() {
+    let root = TempDirectory::new("cb-empty-sources");
+    for (command, args) in [
+        ("summary", &[][..]),
+        ("review", &[]),
+        ("dead", &[]),
+        ("graph", &[]),
+        ("duplication", &[]),
+        ("quality", &["--complexity"]),
+        ("quality", &["--structure"]),
+        ("quality", &["--hotspots"]),
+        ("baseline", &[]),
+        ("fix", &[]),
+    ] {
+        let output = run_root_command(command, &root.path, args);
+        assert_eq!(output.status.code(), Some(1), "{command} {args:?}");
+        assert!(output.stdout.is_empty(), "{command} {args:?}");
+        assert_eq!(
+            output.stderr,
+            b"no source files found (use --allow-empty to allow this)\n",
+            "{command} {args:?}"
+        );
+    }
+}
+
+#[test]
+fn conflicting_arguments_keep_diagnostic_order_before_git_lookup() {
+    for (arguments, expected) in [
+        (
+            &["review", "--profile", "--cache", "--files", "--score"][..],
+            "--profile cannot be combined with --cache",
+        ),
+        (
+            &["summary", "--structure", "--score", "--complexity", "--format", "plan"],
+            "--score, --complexity, --structure are mutually exclusive",
+        ),
+        (
+            &["inspect", "--path", "--why", "--related"],
+            "--related, --why, --path are mutually exclusive",
+        ),
+        (
+            &["review", "--pr", "--profile", "--format", "bad"],
+            "Unknown Code Buster report format: bad",
+        ),
+        (
+            &["review", "--pr", "--profile"],
+            "invalid pull-request target for GITHUB_BASE_REF \"-invalid\"; use a branch name",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cb"))
+            .args(arguments)
+            .env("GITHUB_BASE_REF", "-invalid")
+            .output()
+            .expect("cb must execute");
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert_eq!(output.stderr, format!("{expected}\n").as_bytes(), "{arguments:?}");
+    }
+}
+
+#[test]
 fn consolidated_views_reject_ambiguous_or_misplaced_options() {
     for (arguments, message) in [
         (
@@ -856,6 +944,47 @@ fn no_cache_neither_reads_nor_writes_the_analysis_cache() {
             .unwrap()
             .contains("--no-cache cannot be combined with --cache-dir")
     );
+}
+
+#[test]
+fn cached_summary_reloads_sarif_findings_and_diagnostics() {
+    let root = TempDirectory::new("cb-cached-sarif");
+    let cache = TempDirectory::new("cb-cached-sarif-cache");
+    root.write("src/lib.rs", b"pub fn run() {}\n");
+    let external = root.path.join("external.sarif");
+    let scan = || {
+        let output = run_summary(
+            &root.path,
+            &[
+                "--format", "json", "--verbose", "--all-findings",
+                "--cache-dir", cache.path.to_str().unwrap(),
+                "--ingest-sarif", external.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    root.write("external.sarif", br#"{"runs":[{"results":[{
+        "ruleId":"external-check",
+        "locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/lib.rs"}}}]
+    }]}]}"#);
+    let first = scan();
+    assert_eq!(first["manifest"]["cache"]["findingsHit"], false);
+    assert_eq!(first["findings"][0]["code"], "external:external-sarif:external-check");
+
+    root.write("external.sarif", b"{");
+    let invalid = scan();
+    assert_eq!(invalid["manifest"]["cache"]["findingsHit"], true);
+    assert_eq!(invalid["findings"], serde_json::json!([]));
+    assert_eq!(invalid["processingDiagnostics"][0]["code"], "sarif-ingestion-failed");
+
+    root.write("external.sarif", br#"{"runs":[]}"#);
+    let repaired = scan();
+    assert_eq!(repaired["manifest"]["cache"]["findingsHit"], true);
+    assert_eq!(repaired["findings"], serde_json::json!([]));
+    assert_eq!(repaired["manifest"]["status"], "complete");
 }
 
 #[test]
@@ -1736,6 +1865,32 @@ fn only_rejects_misspelled_ids_before_writing_a_report() {
         assert!(!report.exists());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("rust-dbg-mcaro") && error.contains("rust-dbg-macro"));
+    }
+}
+
+#[test]
+fn focused_scan_builds_the_dart_index_only_for_dart_packs() {
+    let root = TempDirectory::new("cb-focused-dart");
+    root.write("lib/sample.dart", b"String value(String? s) => s!;\n");
+    for (rule, needs_index) in [("tab-indent", false), ("dart-null-assertion", true)] {
+        let output = run_summary(
+            &root.path,
+            &["--only", rule, "--profile", "--format", "json"],
+        );
+        assert!(
+            output.status.success(),
+            "{rule}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let shared = report["manifest"]["profile"]["sharedAnalysis"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            shared.iter().any(|entry| entry["name"] == "dart-index"),
+            needs_index,
+            "{rule}"
+        );
     }
 }
 

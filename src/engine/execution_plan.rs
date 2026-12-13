@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use super::rule_packs::{RULE_PACKS, RulePack, RulePackPhase};
 use crate::config::Config;
 use crate::finding_controls;
 use crate::options::PreviewOptions;
@@ -39,42 +40,63 @@ pub(super) fn validate_selection(options: &PreviewOptions, config: &Config) -> R
 }
 
 pub struct ExecutionPlan<'a> {
-    languages: BTreeSet<&'a str>,
-    only_families: Option<&'static [&'static str]>,
     selected_rule: Option<&'a str>,
-    selected_rule_active: bool,
+    main: Vec<&'static RulePack>,
+    after_main: Vec<&'static RulePack>,
+    pub(super) needs_functions: bool,
+    pub(super) needs_yagni_index: bool,
+    pub(super) needs_dart_index: bool,
+    needs_graph: bool,
 }
 
 impl<'a> ExecutionPlan<'a> {
-    pub fn new(
+    pub fn new<'lang>(
         options: &'a PreviewOptions,
         config: &Config,
-        languages: impl Iterator<Item = &'a str>,
+        languages: impl Iterator<Item = &'lang str>,
     ) -> Self {
-        let only_families = if options.only.is_empty() {
-            None
-        } else {
-            packs_for_rule(&options.only)
+        let languages = languages.collect::<BTreeSet<_>>();
+        let selected_rule = (!options.only.is_empty()).then_some(options.only.as_str());
+        let only_families = selected_rule.and_then(packs_for_rule);
+        let active = selected_rule.is_none_or(|id| rule_active(id, config, &options.finding_group));
+        let allows = |family: &str| {
+            active && only_families.is_none_or(|families| families.contains(&family))
         };
-        let selected_rule_active =
-            options.only.is_empty() || rule_active(&options.only, config, &options.finding_group);
-        Self {
-            languages: languages.collect(),
-            only_families,
-            selected_rule: (!options.only.is_empty()).then_some(options.only.as_str()),
-            selected_rule_active,
+
+        // Custom and imported rules retain the full schedule. A selected pack can emit
+        // more than the requested rule, so honor every rule owned by that pack.
+        let needs_graph = only_families.is_none()
+            || rule_catalog::RULE_METADATA.iter().any(|metadata| {
+                metadata.requirements.contains(&"graph")
+                    && metadata.packs.iter().any(|family| allows(family))
+            });
+        let mut plan = Self {
+            selected_rule,
+            main: Vec::new(),
+            after_main: Vec::new(),
+            needs_functions: false,
+            needs_yagni_index: false,
+            needs_dart_index: false,
+            needs_graph,
+        };
+        let has_dart = languages.contains("dart");
+        for pack in RULE_PACKS {
+            if !allows(pack.family) || !pack.applies_to(&languages, &config.frameworks) {
+                continue;
+            }
+            plan.needs_dart_index |= has_dart && pack.languages.contains(&"dart");
+            plan.needs_functions |= (pack.needs_functions)(selected_rule);
+            plan.needs_yagni_index |= pack.needs_yagni_index;
+            match pack.phase {
+                RulePackPhase::Main => plan.main.push(pack),
+                RulePackPhase::AfterMain => plan.after_main.push(pack),
+            }
         }
+        plan
     }
 
-    pub fn allows(&self, family: &str) -> bool {
-        self.selected_rule_active
-            && self
-                .only_families
-                .is_none_or(|families| families.contains(&family))
-    }
-
-    pub fn selects_language(&self, language: &str) -> bool {
-        self.languages.contains(language)
+    pub(super) fn packs(&self) -> impl Iterator<Item = &'static RulePack> + '_ {
+        self.main.iter().chain(&self.after_main).copied()
     }
 
     pub fn selected_rule(&self) -> Option<&str> {
@@ -82,17 +104,11 @@ impl<'a> ExecutionPlan<'a> {
     }
 
     pub fn needs_graph(&self) -> bool {
-        // Custom and imported rules retain the full schedule. A selected pack can emit
-        // more than the requested rule, so honor every rule owned by that pack.
-        self.only_families.is_none()
-            || rule_catalog::RULE_METADATA.iter().any(|metadata| {
-                metadata.requirements.contains(&"graph")
-                    && metadata.packs.iter().any(|family| self.allows(family))
-            })
+        self.needs_graph
     }
 }
 
-fn rule_active(code: &str, config: &Config, requested_group: &str) -> bool {
+pub(super) fn rule_active(code: &str, config: &Config, requested_group: &str) -> bool {
     if config.disabled_rules.contains(code) {
         return false;
     }

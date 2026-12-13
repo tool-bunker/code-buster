@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::app::{CliError, CommandResult, Outcome};
 use crate::options::PreviewOptions;
 
 #[cfg(not(windows))]
@@ -13,13 +14,6 @@ const INSTALLER_URL: &str = "https://toolbunker.dev/codebuster/install";
 const WINDOWS_INSTALLER_URL: &str = "https://toolbunker.dev/codebuster/install.ps1";
 const INSTALL_MARKER: &str = "share/code-buster/install.toml";
 const NATIVE_EXECUTABLE_NAME: &str = if cfg!(windows) { "cb.exe" } else { "cb" };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UpdateOutcome {
-    Success,
-    Refused,
-    Failed(u8),
-}
 
 #[derive(Debug, Eq, PartialEq)]
 enum UpdatePlan {
@@ -80,7 +74,7 @@ impl UpdateCommand {
     }
 }
 
-pub fn execute(options: &PreviewOptions) -> Result<UpdateOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let home = home_directory();
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -92,10 +86,11 @@ pub fn execute(options: &PreviewOptions) -> Result<UpdateOutcome, String> {
         cargo_home,
         home,
     };
-    execute_plan(plan(&context), options.dry_run)
+    execute_plan(plan(&context), options.dry_run)?;
+    Ok(Outcome::Success)
 }
 
-fn execute_plan(plan: UpdatePlan, dry_run: bool) -> Result<UpdateOutcome, String> {
+fn execute_plan(plan: UpdatePlan, dry_run: bool) -> Result<(), CliError> {
     match plan {
         UpdatePlan::Homebrew => {
             println!("Update Code Buster with Homebrew");
@@ -137,12 +132,9 @@ fn execute_plan(plan: UpdatePlan, dry_run: bool) -> Result<UpdateOutcome, String
             println!("Update Code Buster with the verified native installer");
             execute_native_installer(&prefix, dry_run)
         }
-        UpdatePlan::Unsupported => {
-            eprintln!(
-                "Could not identify how this cb executable was installed. Reinstall it with Homebrew, Cargo, or the verified native installer."
-            );
-            Ok(UpdateOutcome::Refused)
-        }
+        UpdatePlan::Unsupported => Err(
+            "Could not identify how this cb executable was installed. Reinstall it with Homebrew, Cargo, or the verified native installer.".into(),
+        ),
     }
 }
 
@@ -251,21 +243,18 @@ fn strings(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 
-fn run_commands(commands: &[UpdateCommand], dry_run: bool) -> Result<UpdateOutcome, String> {
+fn run_commands(commands: &[UpdateCommand], dry_run: bool) -> Result<(), CliError> {
     for command in commands {
         if dry_run {
             println!("Would run: {}", command.display());
             continue;
         }
-        let outcome = run(command)?;
-        if outcome != UpdateOutcome::Success {
-            return Ok(outcome);
-        }
+        run(command)?;
     }
-    Ok(UpdateOutcome::Success)
+    Ok(())
 }
 
-fn run(command: &UpdateCommand) -> Result<UpdateOutcome, String> {
+fn run(command: &UpdateCommand) -> Result<(), CliError> {
     let output = Command::new(command.executable)
         .args(&command.arguments)
         .envs(command.environment.iter().cloned())
@@ -279,14 +268,14 @@ fn run(command: &UpdateCommand) -> Result<UpdateOutcome, String> {
         .map_err(|error| format!("failed to write update error output: {error}"))?;
     let code = output.status.code().unwrap_or(2);
     if code == 0 {
-        Ok(UpdateOutcome::Success)
+        Ok(())
     } else {
-        Ok(UpdateOutcome::Failed(u8::try_from(code).unwrap_or(2)))
+        Err(CliError::ChildExit(u8::try_from(code).unwrap_or(2)))
     }
 }
 
 #[cfg(not(windows))]
-fn execute_native_installer(prefix: &Path, dry_run: bool) -> Result<UpdateOutcome, String> {
+fn execute_native_installer(prefix: &Path, dry_run: bool) -> Result<(), CliError> {
     run_commands(
         &[UpdateCommand::new(
             "sh",
@@ -301,7 +290,7 @@ fn execute_native_installer(prefix: &Path, dry_run: bool) -> Result<UpdateOutcom
 }
 
 #[cfg(windows)]
-fn execute_native_installer(prefix: &Path, dry_run: bool) -> Result<UpdateOutcome, String> {
+fn execute_native_installer(prefix: &Path, dry_run: bool) -> Result<(), CliError> {
     let escaped_prefix = prefix.to_string_lossy().replace('\'', "''");
     let script = format!(
         "$parent = Get-Process -Id {} -ErrorAction SilentlyContinue; \
@@ -324,14 +313,14 @@ fn execute_native_installer(prefix: &Path, dry_run: bool) -> Result<UpdateOutcom
     );
     if dry_run {
         println!("Would schedule after cb exits: {}", command.display());
-        return Ok(UpdateOutcome::Success);
+        return Ok(());
     }
     Command::new(command.executable)
         .args(&command.arguments)
         .spawn()
         .map_err(|error| format!("failed to schedule the Windows update: {error}"))?;
     println!("The update was scheduled and will finish after this cb process exits.");
-    Ok(UpdateOutcome::Success)
+    Ok(())
 }
 
 fn display_word(word: &OsStr) -> String {

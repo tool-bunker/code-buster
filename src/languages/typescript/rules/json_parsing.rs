@@ -4,7 +4,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::{SourceLine, masking::without_comments, syntax::matching_block_close};
+use crate::findings::Finding;
 use crate::languages::functions::{JavascriptFunctionRegion, javascript_function_regions};
+use crate::languages::strip_quoted_literals as strip_literals;
 
 static MODULE_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[ \t]*(?:import[ \t]+(?:[A-Za-z_$]|\{|\*)|export\b)")
@@ -17,6 +20,113 @@ static TRY_BLOCK: LazyLock<Regex> =
 static FUNCTION_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(").expect("function declaration regex")
 });
+
+pub(super) fn analyze_json_parsing(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
+    if line.json_recovery_required
+        && line.line.contains("JSON.parse(")
+        && !EMBEDDED_JSON_PARSE.is_match(line.line)
+        && !JSON_ROUND_TRIP.is_match(line.line)
+        && !is_parse_of_stringified_variable(line.code_lines, line.index)
+        && !is_inside_handled_try(line.code_lines, line.index)
+        && !line.caller_handled_json
+    {
+        line.add(
+            findings,
+            "ts-json-parse-unsafe",
+            "JSON.parse without obvious validation or handling",
+        );
+    }
+    if line.line.contains("localStorage.") && line.line.contains("JSON.parse(") {
+        line.add(
+            findings,
+            "ts-localstorage-json",
+            "localStorage JSON parsed directly",
+        );
+    }
+}
+
+fn is_inside_handled_try(lines: &[&str], index: usize) -> bool {
+    let structural = lines
+        .iter()
+        .map(|line| strip_literals(line))
+        .collect::<Vec<_>>();
+    let Some(offset_in_line) = structural[index].find("JSON.parse(") else {
+        return false;
+    };
+    let parse_offset = structural[..index]
+        .iter()
+        .map(|line| line.len() + 1)
+        .sum::<usize>()
+        + offset_in_line;
+    let source = without_comments(&structural.join("\n"));
+    let bytes = source.as_bytes();
+    let mut opens = Vec::new();
+    for (offset, byte) in bytes.iter().enumerate().take(parse_offset) {
+        if *byte == b'{' {
+            opens.push(offset);
+        } else if *byte == b'}' {
+            opens.pop();
+        }
+    }
+    for open in opens.into_iter().rev() {
+        if !TRY_PREFIX.is_match(&source[..open]) {
+            continue;
+        }
+        let Some(close) = matching_block_close(&source, open) else {
+            continue;
+        };
+        if CATCH_SUFFIX.is_match(&source[close + 1..]) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn is_parse_of_stringified_variable(lines: &[&str], index: usize) -> bool {
+    let Some(line) = lines.get(index) else {
+        return false;
+    };
+    let Some(capture) = JSON_PARSE_VARIABLE.captures(line) else {
+        return false;
+    };
+    let Some(target) = capture
+        .get(1)
+        .map(|matched| regex::escape(matched.as_str()))
+    else {
+        return false;
+    };
+    let Ok(pattern) = Regex::new(&format!(
+        r"(?:^|[;{{}}])\s*(?:(?:const|let|var)\s+)?{target}\s*=\s*"
+    )) else {
+        return false;
+    };
+    for line in lines[..index].iter().rev() {
+        let line = line.trim();
+        if let Some(assignment) = pattern.find(line) {
+            let value = line[assignment.end()..].trim_start();
+            return value.starts_with("JSON.stringify(");
+        }
+        if line.contains("function ") || line.contains("=>") {
+            break;
+        }
+    }
+    false
+}
+
+static EMBEDDED_JSON_PARSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"JSON\.parse\(\s*document\.(?:querySelector|getElementById)\([^)]*\)\.(?:innerText|textContent)\s*\)").unwrap()
+});
+
+static JSON_ROUND_TRIP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"JSON\.parse\s*\(\s*JSON\.stringify\s*\(").unwrap());
+
+static JSON_PARSE_VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bJSON\.parse\s*\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\)").unwrap()
+});
+
+static TRY_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btry\s*$").unwrap());
+
+static CATCH_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*catch\b").unwrap());
 
 pub(super) fn caller_handled_lines(runtime: &str, recovery_required: bool) -> BTreeSet<usize> {
     if !recovery_required

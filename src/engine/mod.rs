@@ -4,6 +4,8 @@ pub(crate) mod cache_key;
 pub(crate) mod discovery;
 pub(crate) mod execution_plan;
 pub(crate) mod finding_controls;
+mod finding_order;
+pub(crate) mod legacy_sort;
 pub(crate) mod repository_defaults;
 pub(crate) mod rule_packs;
 pub(crate) mod semantic_diff;

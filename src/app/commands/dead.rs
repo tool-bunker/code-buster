@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::analysis_cache::AnalysisCache;
+use crate::app::{CommandResult, Outcome};
 use crate::dead_analysis;
 use crate::discovery::prepare;
 use crate::export_analysis;
@@ -9,18 +10,9 @@ use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render};
 use crate::sarif_ingestion;
 
-pub enum DeadOutcome {
-    Success,
-    Empty,
-    Findings,
-}
-
-pub fn execute(options: &PreviewOptions) -> Result<DeadOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     let mut prepared = prepare(options)?;
-    if prepared.files.is_empty() && !options.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(DeadOutcome::Empty);
-    }
+    super::require_sources(&prepared, options)?;
     let mut cache = AnalysisCache::new(options, Path::new(&prepared.root));
     let graph = cache.graph(&prepared);
     let mut findings = if let Some(findings) = cache.findings(&prepared, "command.dead") {
@@ -63,11 +55,7 @@ pub fn execute(options: &PreviewOptions) -> Result<DeadOutcome, String> {
         },
     )?;
     super::write_report(options, |writer| writeln!(writer, "{output}"))?;
-    if options.fail_on_issues && actionable_count > 0 {
-        Ok(DeadOutcome::Findings)
-    } else {
-        Ok(DeadOutcome::Success)
-    }
+    Ok(Outcome::for_issues(options, actionable_count > 0))
 }
 
 fn dead_group(code: &str) -> &'static str {

@@ -5,11 +5,15 @@ use crate::function_sources::{
 
 pub(super) fn classify(discovery: &mut Discovery) -> Result<(), String> {
     let candidates = discovery
+        .inventory
         .sources
         .iter()
         .filter(|(path, source)| {
             data_module_stem(path).is_some()
-                && !matches_any(path, &discovery.production)
+                && !matches!(
+                    discovery.overrides.matches(path),
+                    Some((SourceRole::Production, _))
+                )
                 && is_literal_data(source)
         })
         .map(|(path, _)| path.as_str())
@@ -20,22 +24,23 @@ pub(super) fn classify(discovery: &mut Discovery) -> Result<(), String> {
     let Some(inferred) = test_only_modules(discovery, &candidates)? else {
         return Ok(());
     };
+    let inventory = &mut discovery.inventory;
     if !discovery.config.include_tests && !discovery.config.include_all {
-        discovery.files.retain(|file| {
+        inventory.files.retain(|file| {
             if inferred.contains(&file.path) {
-                discovery.excluded_source_files.push(file.clone());
+                inventory.excluded_source_files.push(file.clone());
                 false
             } else {
                 true
             }
         });
-        discovery.sources.retain(|path, _| !inferred.contains(path));
+        inventory.sources.retain(|path, _| !inferred.contains(path));
         if !inferred.is_empty() {
-            *discovery.coverage.entry("selected".to_owned()).or_default() -= inferred.len();
-            *discovery.coverage.entry("test".to_owned()).or_default() += inferred.len();
+            *inventory.coverage.entry("selected".to_owned()).or_default() -= inferred.len();
+            *inventory.coverage.entry("test".to_owned()).or_default() += inferred.len();
         }
     }
-    discovery.inferred_test_files = inferred;
+    inventory.inferred_test_files = inferred;
     Ok(())
 }
 
@@ -49,7 +54,12 @@ fn test_only_modules(
     for path in candidates {
         stems.entry(module_stem(path)).or_default().push(path);
     }
-    for (path, source) in discovery.sources.iter().filter(|(path, _)| is_script(path)) {
+    for (path, source) in discovery
+        .inventory
+        .sources
+        .iter()
+        .filter(|(path, _)| is_script(path))
+    {
         if is_test(discovery, path) {
             collect_test_imports(path, source, candidates, &mut test_imports);
             continue;
@@ -58,7 +68,7 @@ fn test_only_modules(
             return Ok(None);
         }
     }
-    for file in &discovery.excluded_source_files {
+    for file in &discovery.inventory.excluded_source_files {
         if !is_script(&file.path) || !is_test(discovery, &file.path) {
             continue;
         }
@@ -132,9 +142,10 @@ fn is_script(path: &str) -> bool {
 }
 
 fn is_test(discovery: &Discovery, path: &str) -> bool {
-    !matches_any(path, &discovery.production)
-        && (matches_any(path, &discovery.classified_test)
-            || classify_file_role(path, &discovery.policy) == SourceRole::Test)
+    match discovery.overrides.matches(path) {
+        Some((role, _)) => role == SourceRole::Test,
+        None => classify_file_role(path, &discovery.policy) == SourceRole::Test,
+    }
 }
 
 fn collect_test_imports<'a>(

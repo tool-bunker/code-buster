@@ -11,5 +11,9 @@ pub(super) const PACK: RulePack = RulePack::main(
 );
 
 fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, String> {
-    Ok(RulePackOutput::findings(crate::generated_code_risks::analyze(context.source_context)))
+    let findings = crate::generated_code_risks::analyze(context.source_context, |code| {
+        context.selected_rule.is_none_or(|selected| selected == code)
+            && crate::engine::execution_plan::rule_active(code, &context.prepared.config, "")
+    });
+    Ok(RulePackOutput::findings(findings))
 }

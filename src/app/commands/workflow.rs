@@ -2,21 +2,17 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::summary;
+use crate::app::{CommandResult, Outcome};
 use crate::findings::{Finding, Severity};
 use crate::options::PreviewOptions;
 use crate::rule_catalog;
-use crate::summary_command;
 
-pub enum WorkflowOutcome {
-    Success,
-    Findings,
-}
-
-pub fn execute_plan(options: &PreviewOptions) -> Result<(), String> {
-    let run = summary_command::analyze_review(options)?;
+pub fn execute_plan(options: &PreviewOptions) -> CommandResult {
+    let run = summary::analyze_review(options)?;
     let groups = plan_groups(&run.findings);
     let mut prioritized = (0..groups.len()).collect::<Vec<_>>();
-    crate::analysis_engine::dart_sort_indices(&mut prioritized, &|left, right| {
+    crate::engine::legacy_sort::dart_sort_indices(&mut prioritized, &|left, right| {
         let left = &groups[left];
         let right = &groups[right];
         left.rank
@@ -34,7 +30,8 @@ pub fn execute_plan(options: &PreviewOptions) -> Result<(), String> {
             write_plan_group(writer, index + 1, &groups[*group_index])?;
         }
         Ok(())
-    })
+    })?;
+    Ok(Outcome::Success)
 }
 
 struct PlanGroup<'a> {
@@ -98,8 +95,8 @@ fn write_plan_group(
     Ok(())
 }
 
-pub fn execute_actions(options: &PreviewOptions) -> Result<WorkflowOutcome, String> {
-    let run = summary_command::analyze_review(options)?;
+pub fn execute_actions(options: &PreviewOptions) -> CommandResult {
+    let run = summary::analyze_review(options)?;
     let actions = run
         .findings
         .iter()
@@ -115,11 +112,7 @@ pub fn execute_actions(options: &PreviewOptions) -> Result<WorkflowOutcome, Stri
     }))
     .map_err(|error| format!("failed to encode actions report: {error}"))?;
     super::write_report(options, |writer| writeln!(writer, "{output}"))?;
-    if options.fail_on_issues && !actions.is_empty() {
-        Ok(WorkflowOutcome::Findings)
-    } else {
-        Ok(WorkflowOutcome::Success)
-    }
+    Ok(Outcome::for_issues(options, !actions.is_empty()))
 }
 
 fn action_value(finding: &Finding) -> Value {

@@ -656,7 +656,6 @@ fn graph_reports_display_edges_and_resolved_mermaid_nodes() {
     assert_eq!(
         String::from_utf8(text.stdout).expect("stdout must be UTF-8"),
         "Code Buster graph: 4 files\n\
-         lib/main.dart -> ;\n\
          lib/main.dart -> service.dart\n\
          src/main.rs -> src/util.rs\n"
     );
@@ -672,7 +671,6 @@ fn graph_reports_display_edges_and_resolved_mermaid_nodes() {
     assert_eq!(
         report["edges"],
         serde_json::json!([
-            {"source": "lib/main.dart", "target": ";"},
             {"source": "lib/main.dart", "target": "service.dart"},
             {"source": "src/main.rs", "target": "src/util.rs"}
         ])
@@ -688,11 +686,49 @@ fn graph_reports_display_edges_and_resolved_mermaid_nodes() {
          \x20 n1[\"lib/service.dart\"]\n\
          \x20 n2[\"src/main.rs\"]\n\
          \x20 n3[\"src/util.rs\"]\n\
-         \x20 n0 --> null\n\
-         \x20 n0 --> null\n\
+         \x20 n0 --> n1\n\
          \x20 n2 --> n3\n"
     );
 }
+
+#[test]
+fn graph_mermaid_resolves_local_imports_and_skips_external_targets() {
+    let root = TempDirectory::new("graph with spaces");
+    root.write(
+        "src/main.ts",
+        b"import 'external';\nimport './util';\nimport './util.ts';\nimport('./lazy');\n",
+    );
+    root.write("src/util.ts", b"export const value = 42;\n");
+    root.write("src/lazy.ts", b"export const loaded = true;\n");
+    let display = run_graph(&root.path, &["--format", "json"]);
+    assert_eq!(display.status.code(), Some(0));
+    assert!(display.stderr.is_empty());
+    let json: serde_json::Value =
+        serde_json::from_slice(&display.stdout).expect("graph JSON must parse");
+    assert_eq!(
+        json["edges"],
+        serde_json::json!([
+            {"source": "src/main.ts", "target": "./lazy"},
+            {"source": "src/main.ts", "target": "./util"},
+            {"source": "src/main.ts", "target": "./util.ts"},
+            {"source": "src/main.ts", "target": "external"}
+        ])
+    );
+
+    let expected = "flowchart LR\n\
+         \x20 n0[\"src/lazy.ts\"]\n\
+         \x20 n1[\"src/main.ts\"]\n\
+         \x20 n2[\"src/util.ts\"]\n\
+         \x20 n1 --> n0\n\
+         \x20 n1 --> n2\n";
+    for args in [&["--format", "mermaid"][..], &["--format", "mermaid", "--no-cache"]] {
+        let mermaid = run_graph(&root.path, args);
+        assert_eq!(mermaid.status.code(), Some(0));
+        assert!(mermaid.stderr.is_empty());
+        assert_eq!(String::from_utf8(mermaid.stdout).expect("UTF-8 diagram"), expected);
+    }
+}
+
 #[test]
 fn graph_reads_javascript_edges_after_a_utf8_bom() {
     let root = TempDirectory::new("cbr-graph-javascript-bom");
@@ -712,13 +748,68 @@ fn graph_reads_javascript_edges_after_a_utf8_bom() {
     assert_eq!(
         report["edges"],
         serde_json::json!([
-            {"source": "index.mjs", "target": "[success]"},
-            {"source": "main.js", "target": "@babel/runtime/helpers/esm/slicedToArray"},
-            {"source": "main.js", "target": "[success]"}
+            {"source": "main.js", "target": "@babel/runtime/helpers/esm/slicedToArray"}
         ])
     );
 }
 
+
+#[test]
+fn graph_reports_import_labels_from_language_parsers_in_text_and_json() {
+    let root = TempDirectory::new("graph-labels");
+    root.write("app.cpp", b"#include <vector>\r\n#import \"helper.h\"\r\n#include \"config.h\"\r\n");
+    root.write(
+        "app.dart",
+        b"import 'base.dart' if (dart.library.io) 'native.dart';\n\
+          export 'api.dart' show Client;\npart 'state.dart';\n",
+    );
+    root.write(
+        "app.py",
+        b"\"\"\"\nimport example\n\"\"\"\nimport os, sys as system\n\
+          from .local import value\nfrom pkg import (\n    item,\n)\n\
+          if TYPE_CHECKING:\n    import hint\ndef work():\n    import deferred\n",
+    );
+    root.write(
+        "app.ts",
+        b"import type { Kind } from './types';\nexport const msg = '[success]';\n\
+          export {\n  create\n} from './factory';\nconst item = require('external');\n\
+          const lazy = import('./lazy');\n",
+    );
+    let expected = [
+        ("app.cpp", "config.h"),
+        ("app.cpp", "helper.h"),
+        ("app.cpp", "vector"),
+        ("app.dart", "api.dart"),
+        ("app.dart", "base.dart"),
+        ("app.dart", "native.dart"),
+        ("app.dart", "state.dart"),
+        ("app.py", ".local"),
+        ("app.py", "os"),
+        ("app.py", "pkg"),
+        ("app.py", "sys"),
+        ("app.ts", "./factory"),
+        ("app.ts", "./lazy"),
+        ("app.ts", "external"),
+    ];
+    let text = run_graph(&root.path, &["--no-cache"]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(text.stderr.is_empty());
+    let mut lines = String::from("Code Buster graph: 4 files\n");
+    for (source, target) in expected {
+        lines.push_str(&format!("{source} -> {target}\n"));
+    }
+    assert_eq!(String::from_utf8(text.stdout).expect("UTF-8 graph"), lines);
+    let output = run_graph(&root.path, &["--format", "json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("graph JSON must parse");
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        report["edges"],
+        serde_json::json!(expected.map(|(source, target)| serde_json::json!({ "source": source, "target": target })))
+    );
+}
 
 #[test]
 fn graph_reads_rust_dependencies_after_lifetimes() {
@@ -1431,4 +1522,52 @@ fn repository_policy_rules_run_through_native_metadata_discovery() {
             "rule {rule}: {report:#}"
         );
     }
+}
+
+#[test]
+fn graph_nim_labels_and_edges_share_grouped_imports_aliases_and_includes() {
+    let root = TempDirectory::new("nim-edges");
+    root.write(
+        "main.nim",
+        b"import lib/[one, two as alias] # example, fake\r\n\
+          include helper\r\nimport std/[os, strutils]\r\nfrom lib.one import work\r\n\
+          #[\r\nimport fake\r\n]#\r\n",
+    );
+    for path in ["helper.nim", "lib/one.nim", "lib/two.nim", "std/os.nim", "fake.nim"] {
+        root.write(path, b"discard\n");
+    }
+    let output = run_graph(&root.path, &["--format", "json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("graph JSON");
+    let labels = ["helper", "lib.one", "lib/one", "lib/two", "std/os", "std/strutils"];
+    assert_eq!(report["edges"], serde_json::json!(labels.map(|target| serde_json::json!({"source": "main.nim", "target": target}))));
+    let diagram = run_graph(&root.path, &["--format", "mermaid"]);
+    assert_eq!(diagram.status.code(), Some(0));
+    assert!(diagram.stderr.is_empty());
+    let text = String::from_utf8(diagram.stdout).expect("UTF-8 diagram");
+    let edges = text.lines().filter(|line| line.contains(" --> ")).collect::<Vec<_>>();
+    assert_eq!(edges, ["  n4 --> n1", "  n4 --> n2", "  n4 --> n3"]);
+}
+
+#[test]
+fn graph_python_resolves_later_imports_and_groups_once_per_target() {
+    let root = TempDirectory::new("python-bindings");
+    root.write("main.py", b"import first, second as alias\nfrom pkg import (\n    one as saved,\n    two,\n)\n");
+    root.write("second.py", b"import main\n");
+    for path in ["first.py", "pkg/one.py", "pkg/two.py"] {
+        root.write(path, b"value = 1\n");
+    }
+    let diagram = run_graph(&root.path, &["--format", "mermaid", "--no-cache"]);
+    assert_eq!(diagram.status.code(), Some(0));
+    assert!(diagram.stderr.is_empty());
+    let text = String::from_utf8(diagram.stdout).expect("UTF-8 diagram");
+    let edges = text.lines().filter(|line| line.contains(" --> ")).collect::<Vec<_>>();
+    assert_eq!(edges, ["  n1 --> n0", "  n1 --> n2", "  n1 --> n3", "  n1 --> n4", "  n4 --> n1"]);
+    let summary = run_summary(&root.path, &["--format", "json", "--only", "cycle", "--advisory"]);
+    assert_eq!(summary.status.code(), Some(0));
+    assert!(summary.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&summary.stdout).expect("summary JSON");
+    assert_eq!(report["findings"][0]["code"], "cycle");
+    assert_eq!(report["findings"][0]["confidence"], "medium");
 }

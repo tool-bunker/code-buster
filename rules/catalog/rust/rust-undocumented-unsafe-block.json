@@ -21,7 +21,7 @@
   "packs": [
     "rust"
   ],
-  "implementation": "src/languages/rust/rules.rs",
+  "implementation": "src/languages/rust/rules/unsafe_code.rs",
   "languages": [
     "rust"
   ],

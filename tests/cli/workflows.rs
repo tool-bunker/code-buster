@@ -184,6 +184,30 @@ fn rules_with_an_id_reports_full_rule_metadata_and_stable_errors() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn update_forwards_child_output_and_failure_status_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tempfile::tempdir().expect("create isolated update command directory");
+    let cargo = bin.path().join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho 'child output'\necho 'child error' >&2\nexit 37\n")
+        .expect("write fixture command");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("make fixture executable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cb"))
+        .arg("update")
+        .env("PATH", bin.path())
+        .output()
+        .expect("cb must execute");
+    assert_eq!(output.status.code(), Some(37));
+    assert_eq!(
+        output.stdout,
+        b"Reinstall the local Code Buster checkout with Cargo\nchild output\n"
+    );
+    assert_eq!(output.stderr, b"child error\n");
+}
+
 #[test]
 fn update_dry_run_reinstalls_the_local_checkout() {
     for arguments in [
@@ -297,6 +321,50 @@ fn inspect_reports_dart_structure_and_file_findings() {
             .iter()
             .any(|finding| finding.as_str().unwrap().starts_with("tab-indent:"))
     );
+}
+
+#[test]
+fn inspect_agrees_with_discovery_on_case_and_override_precedence() {
+    let root = TempDirectory::new("cb-inspect-roles");
+    root.write(
+        "code-buster.toml",
+        b"[classification]\nproduction = ['custom/**']\ntest = ['custom/**']\ngenerated = ['custom/auto.rs']\n",
+    );
+    let cases = [
+        ("custom/helper.rs", "production", true),
+        ("custom/auto.rs", "generated", false),
+        ("src/Bench.rs", "production", true),
+        ("src/Helper.Generated.rs", "production", true),
+        ("src/benchmark.rs", "example", false),
+        ("src/other.generated.rs", "generated", false),
+        ("src/Vendor/library.rs", "vendored", false),
+    ];
+    for (path, _, _) in cases {
+        root.write(path, b"fn helper() {}\n");
+    }
+    let summary = run_summary(&root.path, &["--format", "json", "--verbose", "--no-cache"]);
+    assert!(summary.status.success());
+    let summary: serde_json::Value = serde_json::from_slice(&summary.stdout).unwrap();
+    let selected = summary["sourceMetrics"]["fileCodeLines"]
+        .as_object()
+        .unwrap();
+    for (path, role, included) in cases {
+        assert_eq!(selected.contains_key(path), included, "{path}");
+        let output = run_repository_view(
+            "inspect",
+            &root.path,
+            &[path, "--format", "json", "--no-cache"],
+        );
+        assert!(
+            output.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["classification"], role, "{path}");
+        assert_eq!(report["included"], included, "{path}");
+    }
 }
 
 #[test]
@@ -630,6 +698,34 @@ fn review_git_scope_writes_complete_empty_report_for_clean_and_outside_changes()
     assert_eq!(unscoped.status.code(), Some(1));
     assert!(unscoped.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unscoped.stderr).contains("no source files found"));
+}
+
+#[test]
+fn review_git_scope_keeps_project_only_diagnostics_out_of_the_report() {
+    let root = TempDirectory::new("cb-review-scope-coverage");
+    root.write("src/legacy.rs", b"// invalid byte \xff\n");
+    root.write("src/model_generated.rs", b"pub struct Model;\n");
+    root.write(
+        "src/highlight.js",
+        b"// Highlight.js v11 Josh Goebel License: BSD\n",
+    );
+    git(&root.path, &["init", "-q"]);
+    git(&root.path, &["add", "--", "src"]);
+    commit_review_fixture(&root.path);
+    root.write("src/new.rs", b"pub const VALUE: usize = 1;\n");
+    let output = run_root_command(
+        "review",
+        &root.path,
+        &["--changed", "--no-cache", "--verbose", "--format", "json"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["files"], 1);
+    assert_eq!(report["coverage"]["unchanged"], 2);
+    assert_eq!(report["coverage"]["generated"], 1);
+    assert!(report["coverage"]["malformed_encoding"].is_null());
+    assert_eq!(report["manifest"]["status"], "complete");
+    assert!(!report.to_string().contains("malformed-utf8"));
 }
 
 #[test]

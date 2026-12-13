@@ -4,19 +4,15 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Number, Value, json};
 
+use super::summary;
+use crate::app::{CommandResult, Outcome};
 use crate::findings::{Finding, Severity};
 use crate::options::{PreviewOptions, ReportFormat};
 use crate::report::{FindingReport, manifest};
 use crate::rule_catalog;
-use crate::summary_command;
 
-pub enum QualityOutcome {
-    Success,
-    Findings,
-}
-
-pub fn execute_score(options: &PreviewOptions) -> Result<(), String> {
-    let run = summary_command::analyze(options)?;
+pub fn execute_score(options: &PreviewOptions) -> CommandResult {
+    let run = summary::analyze(options)?;
     let dead = paths_with_code(&run.findings, "dead-file");
     let duplicate = paths_with_code(&run.findings, "duplicate-block");
     let cycle = paths_with_code(&run.findings, "cycle");
@@ -49,19 +45,16 @@ pub fn execute_score(options: &PreviewOptions) -> Result<(), String> {
             writeln!(writer, "{:>5.1} {}{suffix}", score, file.path)?;
         }
         Ok(())
-    })
+    })?;
+    Ok(Outcome::Success)
 }
 
-pub fn execute_quality(options: &PreviewOptions) -> Result<QualityOutcome, String> {
-    let run = prepare_quality_input(options)?;
+pub fn execute_quality(options: &PreviewOptions) -> CommandResult {
+    let run = summary::analyze(options)?;
     let evaluation = evaluate_quality(&run);
     let gate_passed = evaluation.gate_passed;
     render_quality(options, &run, evaluation)?;
-    Ok(decide_quality_status(options.fail_on_issues, gate_passed))
-}
-
-fn prepare_quality_input(options: &PreviewOptions) -> Result<summary_command::AnalysisRun, String> {
-    summary_command::analyze(options)
+    Ok(Outcome::for_issues(options, !gate_passed))
 }
 
 struct QualityEvaluation {
@@ -90,7 +83,7 @@ struct QualityTotals {
     security_vulnerabilities: usize,
 }
 
-fn evaluate_quality(run: &summary_command::AnalysisRun) -> QualityEvaluation {
+fn evaluate_quality(run: &summary::AnalysisRun) -> QualityEvaluation {
     let severity = count_severities(&run.actionable_findings);
     let totals = collect_quality_totals(&run.actionable_findings);
     let divisor = run.prepared.files.len().max(1) as f64;
@@ -158,7 +151,7 @@ fn collect_quality_totals(findings: &[Finding]) -> QualityTotals {
     totals
 }
 
-fn collect_module_measures(run: &summary_command::AnalysisRun) -> BTreeMap<String, ModuleMeasures> {
+fn collect_module_measures(run: &summary::AnalysisRun) -> BTreeMap<String, ModuleMeasures> {
     let mut modules = BTreeMap::<String, ModuleMeasures>::new();
     for file in &run.prepared.files {
         modules
@@ -175,7 +168,7 @@ fn collect_module_measures(run: &summary_command::AnalysisRun) -> BTreeMap<Strin
 }
 
 fn build_numeric_measures(
-    run: &summary_command::AnalysisRun,
+    run: &summary::AnalysisRun,
     severity: &SeverityCounts,
     totals: &QualityTotals,
     debt_per_file: f64,
@@ -237,7 +230,7 @@ fn quality_rating(debt_per_file: f64) -> &'static str {
 
 fn render_quality(
     options: &PreviewOptions,
-    run: &summary_command::AnalysisRun,
+    run: &summary::AnalysisRun,
     evaluation: QualityEvaluation,
 ) -> Result<(), String> {
     if matches!(options.format, ReportFormat::Json) {
@@ -251,7 +244,7 @@ fn render_quality(
 
 fn render_quality_json(
     options: &PreviewOptions,
-    run: &summary_command::AnalysisRun,
+    run: &summary::AnalysisRun,
     evaluation: QualityEvaluation,
 ) -> Result<(), String> {
     let QualityEvaluation {
@@ -360,7 +353,7 @@ fn render_quality_json(
 
 fn render_quality_text(
     writer: &mut dyn std::io::Write,
-    run: &summary_command::AnalysisRun,
+    run: &summary::AnalysisRun,
     evaluation: &QualityEvaluation,
 ) -> std::io::Result<()> {
     writeln!(
@@ -415,14 +408,6 @@ fn render_quality_text(
         "severity: error={} warn={} info={}",
         evaluation.severity.errors, evaluation.severity.warnings, evaluation.severity.info
     )
-}
-
-fn decide_quality_status(fail_on_issues: bool, gate_passed: bool) -> QualityOutcome {
-    if fail_on_issues && !gate_passed {
-        QualityOutcome::Findings
-    } else {
-        QualityOutcome::Success
-    }
 }
 
 #[derive(Default)]

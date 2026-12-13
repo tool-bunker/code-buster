@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -16,7 +16,7 @@ pub(crate) struct Call {
 #[derive(Debug)]
 pub(crate) struct YagniCallIndex<'a> {
     pub(crate) ordered: Vec<&'a FunctionSource>,
-    pub(crate) name_counts: BTreeMap<&'a str, usize>,
+    pub(crate) name_counts: HashMap<&'a str, usize>,
     pub(crate) reference_counts: BTreeMap<&'a str, usize>,
     pub(crate) stripped_sources: Vec<String>,
     calls: BTreeMap<&'a str, Vec<Call>>,
@@ -25,10 +25,9 @@ pub(crate) struct YagniCallIndex<'a> {
 impl<'a> YagniCallIndex<'a> {
     pub(crate) fn new(functions: &'a [FunctionSource]) -> Self {
         let mut index = Self::initialize(functions);
-        let names = index.name_counts.keys().copied().collect::<BTreeSet<_>>();
         collect_function_usage(
             &index.ordered,
-            &names,
+            &index.name_counts,
             &mut index.reference_counts,
             &mut index.calls,
             &mut index.stripped_sources,
@@ -38,7 +37,7 @@ impl<'a> YagniCallIndex<'a> {
 
     fn initialize(functions: &'a [FunctionSource]) -> Self {
         let ordered = deterministically_ordered(functions);
-        let mut name_counts = BTreeMap::<&str, usize>::new();
+        let mut name_counts = HashMap::<&str, usize>::with_capacity(ordered.len());
         for function in &ordered {
             *name_counts.entry(&function.name).or_default() += 1;
         }
@@ -70,7 +69,7 @@ fn deterministically_ordered(functions: &[FunctionSource]) -> Vec<&FunctionSourc
 
 fn collect_function_usage<'a>(
     ordered: &[&FunctionSource],
-    names: &BTreeSet<&'a str>,
+    names: &HashMap<&'a str, usize>,
     reference_counts: &mut BTreeMap<&'a str, usize>,
     calls: &mut BTreeMap<&'a str, Vec<Call>>,
     stripped_sources: &mut Vec<String>,
@@ -85,12 +84,12 @@ fn collect_function_usage<'a>(
 fn collect_usage<'a>(
     owner: usize,
     code: &str,
-    names: &BTreeSet<&'a str>,
+    names: &HashMap<&'a str, usize>,
     reference_counts: &mut BTreeMap<&'a str, usize>,
     calls: &mut BTreeMap<&'a str, Vec<Call>>,
 ) {
     for identifier in IDENTIFIER.find_iter(code) {
-        let Some(canonical) = names.get(identifier.as_str()).copied() else {
+        let Some((&canonical, _)) = names.get_key_value(identifier.as_str()) else {
             continue;
         };
         *reference_counts.entry(canonical).or_default() += 1;

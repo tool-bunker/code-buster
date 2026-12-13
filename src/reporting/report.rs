@@ -976,20 +976,20 @@ fn json_profile_durations(durations: &BTreeMap<String, u128>, total: u128) -> Ve
 }
 
 fn source_hash(prepared: &PreparedPreview) -> String {
-    let mut material = String::new();
+    let mut hasher = Sha256::new();
     for (path, source) in &prepared.sources {
-        material.push_str(path);
-        material.push('\n');
-        let _ = writeln!(material, "{:x}", Sha256::digest(source.as_bytes()));
+        hasher.update(path.as_bytes());
+        hasher.update(b"\n");
+        hasher.update(hex::encode(Sha256::digest(source.as_bytes())));
+        hasher.update(b"\n");
     }
-    format!("{:x}", Sha256::digest(material.as_bytes()))
+    hex::encode(hasher.finalize())
 }
 
 fn config_hash(config: &Config) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(cache_material(config, "manifest-config").as_bytes())
-    )
+    hex::encode(Sha256::digest(
+        cache_material(config, "manifest-config").as_bytes(),
+    ))
 }
 
 fn git_revision(root: &str) -> Option<String> {
@@ -1028,6 +1028,19 @@ mod tests {
             ..PreviewOptions::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn source_hash_preserves_sorted_paths_and_exact_source_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut prepared = prepared(root.path());
+        prepared
+            .sources
+            .insert("src/a.rs".to_owned(), "// café\r\n".to_owned());
+        assert_eq!(
+            source_hash(&prepared),
+            "cad0980667410aabaf5ea9007d99b59625231df82b132d6ab120d7551fb5830a"
+        );
     }
 
     #[test]

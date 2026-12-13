@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::advanced_duplication;
 use crate::analysis_cache::AnalysisCache;
+use crate::app::{CliError, CommandResult, Outcome};
 use crate::dart_model_duplication;
 use crate::discovery::prepare;
 use crate::duplication;
@@ -11,38 +12,30 @@ use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render};
 use crate::sarif_ingestion;
 
-pub enum DuplicationOutcome {
-    Success,
-    Empty,
-    Findings,
-}
-
-pub fn execute(options: &PreviewOptions) -> Result<DuplicationOutcome, String> {
+pub fn execute(options: &PreviewOptions) -> CommandResult {
     execute_named(options, "duplication")
 }
 
-fn execute_named(
-    options: &PreviewOptions,
-    command: &'static str,
-) -> Result<DuplicationOutcome, String> {
+fn execute_named(options: &PreviewOptions, command: &'static str) -> CommandResult {
     let mut prepared = prepare(options)?;
-    if prepared.files.is_empty() && !options.allow_empty {
-        eprintln!("no source files found (use --allow-empty to allow this)");
-        return Ok(DuplicationOutcome::Empty);
-    }
+    super::require_sources(&prepared, options)?;
     let mode = prepared.config.duplication_mode.as_str();
     if !matches!(mode, "exact" | "normalized" | "semantic") {
-        return Err(format!("unsupported duplication mode: {mode}"));
+        return Err(CliError::Message(format!(
+            "unsupported duplication mode: {mode}"
+        )));
     }
     let mut cache = AnalysisCache::new(options, Path::new(&prepared.root));
     let family = format!("command.{command}");
     let mut findings = if let Some(findings) = cache.findings(&prepared, &family) {
         findings
     } else {
+        let context =
+            crate::source_analysis_context::SourceAnalysisContext::unmasked(&prepared.sources);
         let mut findings =
-            duplication::exact_findings(&prepared.sources, prepared.config.min_duplication_lines);
+            duplication::exact_findings(&context, prepared.config.min_duplication_lines);
         if mode != "exact" {
-            let functions = function_sources::extract(&prepared.sources);
+            let functions = function_sources::extract_in_context(&context);
             findings.extend(advanced_duplication::near_duplicate_functions(&functions));
             if mode == "semantic" {
                 findings.extend(advanced_duplication::parallel_contract_implementations(
@@ -50,7 +43,7 @@ fn execute_named(
                 ));
             }
         }
-        findings.extend(duplication::repeated_condition_findings(&prepared.sources));
+        findings.extend(duplication::repeated_condition_findings(&context));
         if mode == "semantic" {
             findings.extend(dart_model_duplication::overlapping_models(
                 &prepared.sources,
@@ -87,11 +80,7 @@ fn execute_named(
         },
     )?;
     super::write_report(options, |writer| writeln!(writer, "{output}"))?;
-    if options.fail_on_issues && actionable_count > 0 {
-        Ok(DuplicationOutcome::Findings)
-    } else {
-        Ok(DuplicationOutcome::Success)
-    }
+    Ok(Outcome::for_issues(options, actionable_count > 0))
 }
 
 fn duplication_group(code: &str) -> &'static str {

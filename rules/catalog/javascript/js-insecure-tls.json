@@ -21,7 +21,7 @@
   "packs": [
     "typescript"
   ],
-  "implementation": "src/languages/typescript/rules.rs",
+  "implementation": "src/languages/typescript/rules/security.rs",
   "languages": [
     "javascript",
     "typescript"

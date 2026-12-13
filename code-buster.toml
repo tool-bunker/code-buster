@@ -1,6 +1,10 @@
 # Review all detected production languages, including the Action and release tools.
 # Tests and compatibility fixtures remain opt-in with --include-tests.
 
+[analysis]
+# Surface oversized modules during advisory reviews.
+max_file_lines = 2000
+
 # Keep the crate root as a thin composition boundary. Implementation belongs
 # in named subsystems so new contributors have one obvious place for a change.
 [structure]

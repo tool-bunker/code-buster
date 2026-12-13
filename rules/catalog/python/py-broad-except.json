@@ -21,7 +21,7 @@
   "packs": [
     "python"
   ],
-  "implementation": "src/languages/python/rules.rs",
+  "implementation": "src/languages/python/rules/language_checks.rs",
   "languages": [
     "python"
   ],

@@ -2,26 +2,20 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::analysis_cache::AnalysisCache;
+use crate::app::{CliError, CommandResult, Outcome};
 
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::cli::RepositoryViewOptions;
+use super::summary;
+use crate::app::cli::RepositoryViewOptions;
 use crate::config::{Config, absolute_root};
-use crate::discovery::{TargetClassification, classify_target, prepare};
+use crate::discovery::{SourceRole, TargetClassification, classify_target, prepare};
 use crate::findings::Finding;
 use crate::function_sources;
 use crate::model::analysis::PreparedPreview;
 use crate::options::ReportFormat;
-use crate::summary_command;
-
-pub enum RepositoryViewOutcome {
-    Success,
-    Findings,
-    NotFound,
-    Usage,
-}
 
 #[derive(Serialize)]
 struct RelatedReport<'a> {
@@ -44,25 +38,17 @@ struct PathReport<'a> {
     path: &'a [String],
 }
 
-fn included_by_scope(classification: &str, config: &Config) -> bool {
-    classification != "generated"
-        && (config.include_all
-            || classification == "production"
-            || (classification == "test" && config.include_tests)
-            || (classification == "example" && config.include_examples)
-            || (classification == "vendored" && config.include_vendored))
-}
-
 fn print_excluded_inspection(
     options: &RepositoryViewOptions,
     path: &str,
     target: &TargetClassification,
-) -> Result<RepositoryViewOutcome, String> {
+) -> CommandResult {
     let TargetClassification {
-        classification,
+        role,
         source: classification_source,
         matched,
     } = target;
+    let classification = role.label();
     if matches!(options.common.format, ReportFormat::Json) {
         let mut report = json!({
             "path": path,
@@ -90,7 +76,7 @@ fn print_excluded_inspection(
             writeln!(writer, "reason=excluded by the default production scope")
         })
     }?;
-    Ok(RepositoryViewOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn scope_override(classification: &str) -> &'static str {
@@ -102,37 +88,39 @@ fn scope_override(classification: &str) -> &'static str {
     }
 }
 
-pub fn execute_inspect(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome, String> {
+pub fn execute_inspect(options: &RepositoryViewOptions) -> CommandResult {
     let Some(target) = options.targets.first().filter(|target| !target.is_empty()) else {
-        eprintln!("inspect requires a project-relative source path");
-        return Ok(RepositoryViewOutcome::Usage);
+        return Err(CliError::MissingTarget(
+            "inspect requires a project-relative source path",
+        ));
     };
     let normalized = normalize(target);
     let root = absolute_root(&options.common.root)?;
     let config = Config::load(root.clone(), &options.common)?;
     let classification = classify_target(&root, &normalized, &config)?;
-    let included = included_by_scope(classification.classification, &config);
+    let included = !classification.role.excluded(&config);
     let target_path = root.join(normalized.replace('/', std::path::MAIN_SEPARATOR_STR));
     if target_path.is_file() && !included {
         return print_excluded_inspection(options, &normalized, &classification);
     }
 
-    let run = summary_command::analyze(&options.common)?;
+    let run = summary::analyze(&options.common)?;
     let classification = if run.prepared.inferred_test_files.contains(&normalized) {
         TargetClassification {
-            classification: "test",
+            role: SourceRole::Test,
             source: "literal data imported only by tests",
             matched: None,
         }
     } else {
         classification
     };
-    if !included_by_scope(classification.classification, &config) {
+    if classification.role.excluded(&config) {
         return print_excluded_inspection(options, &normalized, &classification);
     }
     let Some(source) = run.prepared.sources.get(&normalized) else {
-        eprintln!("target is not a discovered source file: {target}");
-        return Ok(RepositoryViewOutcome::NotFound);
+        return Err(CliError::NotFound(format!(
+            "target is not a discovered source file: {target}"
+        )));
     };
     let mut findings = run
         .findings
@@ -157,10 +145,7 @@ pub fn execute_inspect(options: &RepositoryViewOptions) -> Result<RepositoryView
     } else {
         write_inspection_text(options, &classification, &findings)?;
     }
-    Ok(inspect_outcome(
-        options.common.fail_on_issues,
-        findings.is_empty(),
-    ))
+    Ok(Outcome::for_issues(&options.common, !findings.is_empty()))
 }
 
 fn write_inspection_json(
@@ -212,7 +197,7 @@ fn write_inspection_json(
         .collect::<Vec<_>>();
     let mut report = json!({
         "path": path,
-        "classification": classification.classification,
+        "classification": classification.role.label(),
         "classification_source": classification.source,
         "included": true,
         "language": file.language,
@@ -238,7 +223,7 @@ fn write_inspection_text(
     findings: &[&Finding],
 ) -> Result<(), String> {
     super::write_report(&options.common, |writer| {
-        writeln!(writer, "classification={}", classification.classification)?;
+        writeln!(writer, "classification={}", classification.role.label())?;
         writeln!(writer, "classification_source={}", classification.source)?;
         if let Some(pattern) = &classification.matched {
             writeln!(writer, "matched={pattern}")?;
@@ -267,14 +252,6 @@ fn write_inspection_text(
     })
 }
 
-fn inspect_outcome(fail_on_issues: bool, findings_empty: bool) -> RepositoryViewOutcome {
-    if fail_on_issues && !findings_empty {
-        RepositoryViewOutcome::Findings
-    } else {
-        RepositoryViewOutcome::Success
-    }
-}
-
 fn dart_inspection(path: &str, source: &str) -> (Vec<String>, Vec<String>, Vec<Value>) {
     let imports = DART_DIRECTIVE
         .captures_iter(source)
@@ -296,18 +273,20 @@ fn dart_inspection(path: &str, source: &str) -> (Vec<String>, Vec<String>, Vec<V
     (imports, exports, functions)
 }
 
-pub fn execute_related(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome, String> {
+pub fn execute_related(options: &RepositoryViewOptions) -> CommandResult {
     let Some(target) = options.targets.first().filter(|target| !target.is_empty()) else {
-        eprintln!("related requires a project-relative source path");
-        return Ok(RepositoryViewOutcome::Usage);
+        return Err(CliError::MissingTarget(
+            "related requires a project-relative source path",
+        ));
     };
     let normalized = normalize(target);
     let prepared = prepare(&options.common)?;
     let mut cache = AnalysisCache::new(&options.common, Path::new(&prepared.root));
     let graph = cache.graph(&prepared);
     if !graph.contains(&normalized) {
-        eprintln!("target is not a discovered source file: {target}");
-        return Ok(RepositoryViewOutcome::NotFound);
+        return Err(CliError::NotFound(format!(
+            "target is not a discovered source file: {target}"
+        )));
     }
 
     let depends_on = graph
@@ -347,13 +326,14 @@ pub fn execute_related(options: &RepositoryViewOptions) -> Result<RepositoryView
             Ok(())
         })?;
     }
-    Ok(RepositoryViewOutcome::Success)
+    Ok(Outcome::Success)
 }
 
-pub fn execute_why(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome, String> {
+pub fn execute_why(options: &RepositoryViewOptions) -> CommandResult {
     let Some(target) = options.targets.first().filter(|target| !target.is_empty()) else {
-        eprintln!("why requires a project-relative source path");
-        return Ok(RepositoryViewOutcome::Usage);
+        return Err(CliError::MissingTarget(
+            "why requires a project-relative source path",
+        ));
     };
     let normalized = normalize(target);
     let prepared = prepare(&options.common)?;
@@ -367,8 +347,9 @@ pub fn execute_why(options: &RepositoryViewOptions) -> Result<RepositoryViewOutc
         }
     }
     if selected.is_empty() {
-        eprintln!("no dependency path reaches: {target}");
-        return Ok(RepositoryViewOutcome::NotFound);
+        return Err(CliError::NotFound(format!(
+            "no dependency path reaches: {target}"
+        )));
     }
 
     if matches!(options.common.format, ReportFormat::Json) {
@@ -384,13 +365,14 @@ pub fn execute_why(options: &RepositoryViewOptions) -> Result<RepositoryViewOutc
             writeln!(writer, "{}", selected.join(" -> "))
         })?;
     }
-    Ok(RepositoryViewOutcome::Success)
+    Ok(Outcome::Success)
 }
 
-pub fn execute_path(options: &RepositoryViewOptions) -> Result<RepositoryViewOutcome, String> {
+pub fn execute_path(options: &RepositoryViewOptions) -> CommandResult {
     if options.targets.len() != 2 {
-        eprintln!("path requires FROM and TO project-relative source paths");
-        return Ok(RepositoryViewOutcome::Usage);
+        return Err(CliError::MissingTarget(
+            "path requires FROM and TO project-relative source paths",
+        ));
     }
     let from = normalize(&options.targets[0]);
     let to = normalize(&options.targets[1]);
@@ -399,8 +381,9 @@ pub fn execute_path(options: &RepositoryViewOptions) -> Result<RepositoryViewOut
     let graph = cache.graph(&prepared);
     let path = graph.shortest_path(&from, &to);
     if path.is_empty() {
-        eprintln!("no dependency path from {from} to {to}");
-        return Ok(RepositoryViewOutcome::NotFound);
+        return Err(CliError::NotFound(format!(
+            "no dependency path from {from} to {to}"
+        )));
     }
 
     if matches!(options.common.format, ReportFormat::Json) {
@@ -416,7 +399,7 @@ pub fn execute_path(options: &RepositoryViewOptions) -> Result<RepositoryViewOut
             writeln!(writer, "{}", path.join(" -> "))
         })?;
     }
-    Ok(RepositoryViewOutcome::Success)
+    Ok(Outcome::Success)
 }
 
 fn normalize(path: &str) -> String {

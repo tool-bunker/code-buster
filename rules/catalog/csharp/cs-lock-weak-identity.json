@@ -15,7 +15,7 @@
   "taxonomy": ["reliability"],
   "requirements": ["sourceText"],
   "packs": ["csharp"],
-  "implementation": "src/languages/csharp/rules.rs",
+  "implementation": "src/languages/csharp/rules/structure.rs",
   "languages": ["csharp"],
   "frameworks": [],
   "languageVersions": [],

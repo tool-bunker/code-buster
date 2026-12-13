@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dependency_graph::DependencyGraph;
 use crate::findings::Finding;
@@ -29,6 +29,15 @@ pub struct RulePack {
 }
 
 impl RulePack {
+    pub(super) fn applies_to(
+        &self,
+        languages: &BTreeSet<&str>,
+        frameworks: &BTreeSet<String>,
+    ) -> bool {
+        (self.languages.is_empty() || self.languages.iter().any(|lang| languages.contains(lang)))
+            && self.framework.is_none_or(|name| frameworks.contains(name))
+    }
+
     pub const fn main(
         id: &'static str,
         family: &'static str,
