@@ -63,6 +63,7 @@ pub struct PreparedPreview {
     pub changed_paths: BTreeSet<String>,
     pub(crate) changed_base_revision: Option<String>,
     pub diagnostics: Vec<ProcessingDiagnostic>,
+    pub(crate) metrics_cache_path: Option<std::path::PathBuf>,
     pub graph_cache_hit: bool,
     pub findings_cache_hit: bool,
     pub duration_milliseconds: u128,

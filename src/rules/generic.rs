@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::findings::{Finding, Severity};
 use crate::languages::rust::rules::{function_lexical_facts, source_lexical_mask};
 use crate::rule_catalog;
+use crate::source_analysis_context::SourceAnalysisContext;
 
 const RULE_ORDER: [&str; 7] = [
     "todo-comment",
@@ -21,7 +22,7 @@ const RULE_ORDER: [&str; 7] = [
     "needless-bool-branch",
 ];
 
-pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
+pub fn analyze(context: &SourceAnalysisContext<'_>, config: &Config) -> Vec<Finding> {
     let group_enabled = config.rule_groups.contains("suspicious");
     let enabled =
         RULE_ORDER.map(|code| group_enabled || config.severity_overrides.contains_key(code));
@@ -30,8 +31,8 @@ pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Findi
     }
     let mut buckets: [Vec<Finding>; 7] = Default::default();
 
-    for (path, source) in sources {
-        append_source_findings(path, source, enabled, &mut buckets);
+    for path in context.sources().keys() {
+        append_source_findings(path, context, enabled, &mut buckets);
     }
 
     let mut findings = Vec::with_capacity(buckets.iter().map(Vec::len).sum());
@@ -43,7 +44,7 @@ pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Findi
 
 fn append_source_findings(
     path: &str,
-    source: &str,
+    context: &SourceAnalysisContext<'_>,
     enabled: [bool; 7],
     buckets: &mut [Vec<Finding>; 7],
 ) {
@@ -65,7 +66,7 @@ fn append_source_findings(
         inline_list,
         bool_branch,
     ] = buckets;
-    let lines = GenericLines::new(source);
+    let lines = GenericLines::new(&context.sources()[path]);
     if todo_enabled || fixme_enabled {
         append_comment_markers(todo, fixme, path, &lines.raw, todo_enabled, fixme_enabled);
     }
@@ -77,7 +78,7 @@ fn append_source_findings(
     }
     append_style_findings(
         path,
-        source,
+        context,
         &lines,
         large_number_enabled,
         inline_list_enabled,
@@ -91,13 +92,14 @@ fn append_source_findings(
 
 fn append_style_findings(
     path: &str,
-    source: &str,
+    context: &SourceAnalysisContext<'_>,
     lines: &GenericLines<'_>,
     large_number_enabled: bool,
     inline_list_enabled: bool,
     large_number: &mut Vec<Finding>,
     inline_list: &mut Vec<Finding>,
 ) {
+    let source = &context.sources()[path];
     let (style_free, collections) =
         generic_syntax_sources(path, source, large_number_enabled, inline_list_enabled);
     let style_lines = style_free.as_deref().map(GenericLines::new);
@@ -105,14 +107,14 @@ fn append_style_findings(
         let raw = style_lines
             .as_ref()
             .map_or(lines.raw.as_slice(), |styled| styled.raw.as_slice());
-        append_large_numbers(large_number, path, raw);
+        append_large_numbers(large_number, path, raw, context);
     }
     if inline_list_enabled {
         let collection_lines = collections.as_deref().map(GenericLines::new);
         if let Some(alternate) = collection_lines.as_ref().or(style_lines.as_ref()) {
-            append_large_inline_lists(inline_list, path, source, alternate);
+            append_large_inline_lists(inline_list, path, context, alternate);
         } else {
-            append_large_inline_lists(inline_list, path, source, lines);
+            append_large_inline_lists(inline_list, path, context, lines);
         }
     }
 }
@@ -159,11 +161,15 @@ impl<'a> GenericLines<'a> {
     }
 }
 
-fn append_large_numbers(findings: &mut Vec<Finding>, path: &str, raw_lines: &[&str]) {
-    let rust_masked = path.ends_with(".rs").then(|| {
-        let preprocessed = mask_inactive_preprocessor_branches(raw_lines);
-        mask_generic_rule_strings(&preprocessed.join("\n"), path)
-    });
+fn append_large_numbers(
+    findings: &mut Vec<Finding>,
+    path: &str,
+    raw_lines: &[&str],
+    context: &SourceAnalysisContext<'_>,
+) {
+    let rust_masked = path
+        .ends_with(".rs")
+        .then(|| rust_number_mask(context, path, raw_lines));
     let cpp_digit_separators = uses_cpp_digit_separators(path);
     let mut in_block_comment = false;
     let mut language = LargeNumberLanguageExclusions::new(path);
@@ -202,6 +208,22 @@ fn append_large_numbers(findings: &mut Vec<Finding>, path: &str, raw_lines: &[&s
 
     if protocol_enum_catalog && findings.len() - first_finding >= 20 {
         findings.truncate(first_finding);
+    }
+}
+
+fn rust_number_mask<'a>(
+    context: &'a SourceAnalysisContext<'_>,
+    path: &str,
+    raw_lines: &[&str],
+) -> Cow<'a, [String]> {
+    if raw_lines
+        .iter()
+        .any(|line| classify_preprocessor_directive(line).is_some())
+    {
+        let preprocessed = mask_inactive_preprocessor_branches(raw_lines);
+        Cow::Owned(mask_generic_rule_strings(&preprocessed.join("\n"), path))
+    } else {
+        Cow::Borrowed(context.masked_lines(path))
     }
 }
 
@@ -714,9 +736,10 @@ fn uses_html_text_syntax(path: &str) -> bool {
 fn append_large_inline_lists(
     findings: &mut Vec<Finding>,
     path: &str,
-    source: &str,
+    context: &SourceAnalysisContext<'_>,
     lines: &GenericLines<'_>,
 ) {
+    let source = &context.sources()[path];
     if skips_inline_lists(path)
         || source
             .lines()
@@ -726,7 +749,10 @@ fn append_large_inline_lists(
         return;
     }
     let rust_test_lines = if path.ends_with(".rs") {
-        function_lexical_facts(source).1
+        crate::languages::rust::test_scopes::test_lines(
+            source,
+            &context.masked_lines(path).join("\n"),
+        )
     } else {
         BTreeSet::new()
     };

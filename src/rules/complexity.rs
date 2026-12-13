@@ -739,6 +739,19 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn resolves_qualified_forwarders_when_the_caller_only_names_an_alias() {
+        let sources = BTreeMap::from([
+            ("src/lib.rs".to_owned(), "mod state;\nmod generator;".to_owned()),
+            ("src/state.rs".to_owned(), "macro_rules! emit { ($body:tt) => { quote::quote! $body }; }\npub(crate) use emit;".to_owned()),
+            ("src/generator.rs".to_owned(), "use super::state::emit as tokens;\nfn generate() {\n tokens!({ if generated { run(); } });\n if actual { run(); }\n}".to_owned()),
+        ]);
+        let functions = extract(&sources);
+        let contexts = RustComplexityContext::for_sources(&sources);
+        let metrics = measure(&functions[0], contexts.get("src/generator.rs"));
+        assert_eq!((metrics.cyclomatic, metrics.cognitive), (2, 1));
+    }
+
+    #[test]
     fn resolves_direct_quote_forwarding_without_hiding_evaluated_arguments() {
         let source = r#"use quote::quote;
 macro_rules! emit {

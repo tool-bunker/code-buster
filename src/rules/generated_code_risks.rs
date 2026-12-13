@@ -8,22 +8,14 @@ use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
-    let facts = context
-        .sources()
-        .iter()
-        .map(|(path, source)| (path.clone(), scan_lines(path, source)))
-        .collect::<BTreeMap<_, _>>();
-    let mut findings = Vec::new();
-    findings.extend(excessive_comment_density(context, &facts));
-    findings.extend(narrating_implementation_comments(context, &facts));
-    findings.extend(trivial_comment_restatements(context, &facts));
+    let mut findings = comment_findings(context);
     findings.extend(single_method_delegating_classes(context));
     findings.extend(parallel_schema_definitions(context));
     findings
 }
 
-#[derive(Clone)]
-pub(super) struct LineFacts {
+#[derive(Default)]
+pub(crate) struct LineFacts {
     code: String,
     pub(super) comment: String,
     pub(super) documentation: bool,
@@ -80,6 +72,23 @@ pub(super) fn scan_lines(path: &str, source: &str) -> Vec<LineFacts> {
 }
 
 fn scan_line(line: &str, syntax: CommentSyntax, state: &mut CommentScanState) -> LineFacts {
+    if !state.in_block
+        && state.multiline_quote.is_none()
+        && !line.contains(['/', '#', '-', '"', '\'', '`'])
+    {
+        return LineFacts {
+            code: line.to_owned(),
+            ..Default::default()
+        };
+    }
+    scan_delimited_line(line, syntax, state)
+}
+
+fn scan_delimited_line(
+    line: &str,
+    syntax: CommentSyntax,
+    state: &mut CommentScanState,
+) -> LineFacts {
     let mut code = String::new();
     let mut comment = String::new();
     let mut documentation = false;
@@ -423,15 +432,43 @@ struct CommentFile<'a> {
     first: usize,
 }
 
-fn excessive_comment_density(
-    context: &SourceAnalysisContext<'_>,
-    facts_by_path: &BTreeMap<String, Vec<LineFacts>>,
-) -> Vec<Finding> {
-    let files = collect_comment_files(context, facts_by_path);
+fn comment_findings(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+    let mut files = Vec::new();
+    let mut narration = Vec::new();
+    let mut restatements = Vec::new();
+    for (path, source) in context.sources() {
+        if excluded_comment_path(path) {
+            continue;
+        }
+        // Only clean-code candidates need to retain their scan across packs.
+        let local;
+        let facts = match context.comment_cache(path).get() {
+            Some(cached) => cached,
+            None => {
+                local = scan_lines(path, source);
+                &local
+            }
+        };
+        let informative = informative_comment_lines(facts, source);
+        if !COMMENT_DENSITY_MANIFEST_PATH.is_match(path)
+            && let Some(file) = summarize_comment_file(path, source, facts, &informative)
+        {
+            files.push(file);
+        }
+        append_narration(&mut narration, path, facts, &informative);
+        restatements.extend(qualified_restatements(path, facts).map(emit_restatement_finding));
+    }
+    let mut findings = excessive_comment_density(&files);
+    findings.extend(narration);
+    findings.extend(restatements);
+    findings
+}
+
+fn excessive_comment_density(files: &[CommentFile<'_>]) -> Vec<Finding> {
     if files.len() < 5 {
         return Vec::new();
     }
-    let median = median_comment_ratio(&files);
+    let median = median_comment_ratio(files);
     files
         .iter()
         .filter_map(|file| {
@@ -441,22 +478,11 @@ fn excessive_comment_density(
         .collect()
 }
 
-fn collect_comment_files<'a>(
-    context: &'a SourceAnalysisContext<'_>,
-    facts_by_path: &BTreeMap<String, Vec<LineFacts>>,
-) -> Vec<CommentFile<'a>> {
-    context
-        .sources()
-        .iter()
-        .filter(|(path, _)| !excluded_comment_density_path(path))
-        .filter_map(|(path, source)| summarize_comment_file(path, source, &facts_by_path[path]))
-        .collect()
-}
-
 fn summarize_comment_file<'a>(
     path: &'a str,
     source: &str,
     facts: &[LineFacts],
+    informative: &[bool],
 ) -> Option<CommentFile<'a>> {
     let mut file = CommentFile {
         path,
@@ -467,7 +493,6 @@ fn summarize_comment_file<'a>(
     };
     let header_end =
         leading_license_end(facts).max(leading_shell_contract_end(path, source, facts));
-    let informative = informative_comment_lines(facts, source);
     for (index, fact) in facts.iter().enumerate().skip(header_end) {
         if !fact.code.trim().is_empty() {
             file.code += 1;
@@ -609,31 +634,28 @@ fn leading_shell_contract_end(path: &str, source: &str, facts: &[LineFacts]) -> 
     if contract { end } else { 0 }
 }
 
-fn narrating_implementation_comments(
-    context: &SourceAnalysisContext<'_>,
-    facts_by_path: &BTreeMap<String, Vec<LineFacts>>,
-) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    for (path, source) in context.sources() {
-        if excluded_comment_path(path) {
-            continue;
-        }
-        let facts = &facts_by_path[path];
-        let informative = informative_comment_lines(facts, source);
-        for (index, fact) in facts.iter().enumerate() {
-            if !fact.documentation && NARRATION.is_match(&fact.comment) && !informative[index] {
-                findings.push(finding(
-                    "narrating-implementation-comment",
-                    path,
-                    index + 1,
-                    "comment narrates the implementation sequence".to_owned(),
-                    "high",
-                    Vec::new(),
-                ));
-            }
+fn append_narration(
+    findings: &mut Vec<Finding>,
+    path: &str,
+    facts: &[LineFacts],
+    informative: &[bool],
+) {
+    for (index, fact) in facts.iter().enumerate() {
+        if !fact.comment.is_empty()
+            && !fact.documentation
+            && NARRATION.is_match(&fact.comment)
+            && !informative[index]
+        {
+            findings.push(finding(
+                "narrating-implementation-comment",
+                path,
+                index + 1,
+                "comment narrates the implementation sequence".to_owned(),
+                "high",
+                Vec::new(),
+            ));
         }
     }
-    findings
 }
 
 fn informative_comment_lines(facts: &[LineFacts], source: &str) -> Vec<bool> {
@@ -661,7 +683,8 @@ fn informative_comment_lines(facts: &[LineFacts], source: &str) -> Vec<bool> {
 }
 
 fn comment_explains_intent(comment: &str) -> bool {
-    COMMENT_RATIONALE.is_match(comment) || COMMENT_CONTRACT.is_match(comment)
+    !comment.is_empty()
+        && (COMMENT_RATIONALE.is_match(comment) || COMMENT_CONTRACT.is_match(comment))
 }
 
 fn comment_only_line(fact: &LineFacts) -> bool {
@@ -672,19 +695,6 @@ struct CommentRestatement<'a> {
     path: &'a str,
     line: usize,
     code: &'a str,
-}
-
-fn trivial_comment_restatements<'a>(
-    context: &'a SourceAnalysisContext<'_>,
-    facts_by_path: &'a BTreeMap<String, Vec<LineFacts>>,
-) -> Vec<Finding> {
-    context
-        .sources()
-        .keys()
-        .filter(|path| !excluded_comment_path(path))
-        .flat_map(|path| qualified_restatements(path, &facts_by_path[path]))
-        .map(emit_restatement_finding)
-        .collect()
 }
 
 fn qualified_restatements<'a>(
@@ -961,10 +971,6 @@ fn excluded_comment_path(path: &str) -> bool {
     TEST_PATH.is_match(path) || GENERATED_PATH.is_match(path) || DOCUMENTATION_PATH.is_match(path)
 }
 
-fn excluded_comment_density_path(path: &str) -> bool {
-    excluded_comment_path(path) || COMMENT_DENSITY_MANIFEST_PATH.is_match(path)
-}
-
 fn excluded_schema_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     TEST_PATH.is_match(&lower)
@@ -1080,6 +1086,14 @@ mod tests {
     use super::*;
     #[test]
     fn comment_scanning_distinguishes_literals_docs_and_language_comments() {
+        let rust = scan_lines(
+            "src/main.rs",
+            "/*\nplain text\n*/\nlet s = r#\"\nhidden\n\"#;\nlet café = 2;",
+        );
+        assert_eq!(rust[1].comment, "plain text");
+        assert!(rust[4].code.is_empty());
+        assert_eq!(rust[6].code, "let café = 2;");
+
         let python = scan_lines(
             "tool.py",
             "#!/usr/bin/env python\n\"\"\"\n# literal content\n\"\"\"\nvalue = 1 # explanation",
@@ -1146,7 +1160,7 @@ mod tests {
         );
         let context = SourceAnalysisContext::unchanged(&sources);
 
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
     }
 
     #[test]
@@ -1161,7 +1175,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&documented_sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
 
         let mut go_sources = ordinary_sources("go");
         go_sources.insert(
@@ -1186,7 +1200,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&go_sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
 
         let mut python_sources = ordinary_sources("py");
         python_sources.insert(
@@ -1198,7 +1212,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&python_sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
 
         let mut annotation_sources = ordinary_sources("ts");
         annotation_sources.insert(
@@ -1216,7 +1230,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&annotation_sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
 
         let mut licensed_sources = ordinary_sources("go");
         licensed_sources.insert(
@@ -1257,7 +1271,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&licensed_sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
     }
 
     #[test]
@@ -1305,7 +1319,7 @@ mod tests {
         }
         let context = SourceAnalysisContext::unchanged(&sources);
 
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
     }
 
     #[test]
@@ -1348,7 +1362,7 @@ mod tests {
             let mut sources = ordinary_sources("sh");
             sources.insert("scripts/noisy.sh".to_owned(), format!("#!/bin/sh\n{body}"));
             let context = SourceAnalysisContext::unchanged(&sources);
-            let findings = excessive_comment_density(&context, &facts(&context));
+            let findings = density_findings(&context);
 
             assert_eq!(findings.len(), 1);
             assert_eq!(findings[0].code, "excessive-comment-density");
@@ -1372,7 +1386,7 @@ mod tests {
             ),
         ]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = narrating_implementation_comments(&context, &facts(&context));
+        let findings = comment_findings(&context);
 
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 1);
@@ -1385,7 +1399,7 @@ mod tests {
             "// Return result.\nreturn result;\n// Increment count\ncount++;\n// Set timeout\nthis.timeout = timeout;\n// Retry because the endpoint is eventually consistent.\nretry();\n/// Returns the public result.\nObject result() => value;".to_owned(),
         )]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = trivial_comment_restatements(&context, &facts(&context));
+        let findings = comment_findings(&context);
 
         assert_eq!(
             findings
@@ -1546,7 +1560,7 @@ mod tests {
             format!("let sample = r###\"\n{legal}\n\"###;\n{code}"),
         );
         let context = SourceAnalysisContext::unchanged(&sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
     }
 
     #[test]
@@ -1565,7 +1579,7 @@ mod tests {
                 .join("\n"),
         );
         let context = SourceAnalysisContext::unchanged(&sources);
-        assert!(excessive_comment_density(&context, &facts(&context)).is_empty());
+        assert!(density_findings(&context).is_empty());
     }
 
     #[test]
@@ -1681,11 +1695,10 @@ mod tests {
             .collect()
     }
 
-    fn facts(context: &SourceAnalysisContext<'_>) -> BTreeMap<String, Vec<LineFacts>> {
-        context
-            .sources()
-            .iter()
-            .map(|(path, source)| (path.clone(), scan_lines(path, source)))
+    fn density_findings(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+        comment_findings(context)
+            .into_iter()
+            .filter(|finding| finding.code == "excessive-comment-density")
             .collect()
     }
 }

@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{GoStructureState, finding, go_structure};
+use super::declarations::{delimiter_depth, import_specs, top_level_declarations};
+use super::{finding, go_structure};
 use crate::findings::Finding;
 use crate::trivial_wrappers::matching_delimiter;
 
@@ -167,26 +168,18 @@ impl<'a> GoFile<'a> {
         source: &str,
         end: usize,
     ) {
-        let suffix = &structure[end..];
-        let start = end + suffix.len() - suffix.trim_start().len();
-        let grouped = structure.as_bytes().get(start) == Some(&b'(');
-        let range = if grouped {
-            let Some(close) = matching_delimiter(structure, start, b'(', b')') else {
-                return;
+        for spec in import_specs(source, structure, end) {
+            let alias = if spec.alias.is_empty() {
+                spec.path.rsplit('/').next().unwrap_or_default()
+            } else {
+                spec.alias
             };
-            start + 1..close
-        } else {
-            // Read only the first lexical import literal. Newlines and
-            // semicolons inside comments cannot terminate the import.
-            end..source.len()
-        };
-        for (alias, canonical) in
-            import_bindings(&source[range.clone()], &structure[range], !grouped)
-        {
-            imports
-                .entry(alias)
-                .and_modify(|previous| *previous = false)
-                .or_insert(canonical);
+            if IDENTIFIER.is_match(alias) && alias != "_" {
+                imports
+                    .entry(alias.to_owned())
+                    .and_modify(|previous| *previous = false)
+                    .or_insert(spec.path == "sync");
+            }
         }
     }
 
@@ -230,22 +223,6 @@ impl<'a> GoFile<'a> {
     }
 }
 
-fn top_level_declarations(structure: &str) -> impl Iterator<Item = (&str, usize, usize)> {
-    let mut scanned = 0;
-    let mut depth = 0isize;
-    let mut line = 1;
-    DECLARATION
-        .find_iter(structure)
-        .filter_map(move |declaration| {
-            for byte in &structure.as_bytes()[scanned..declaration.start()] {
-                depth += delimiter_depth(*byte);
-                line += usize::from(*byte == b'\n');
-            }
-            scanned = declaration.end();
-            (depth == 0).then_some((declaration.as_str(), scanned, line))
-        })
-}
-
 // Split Go field/declaration specifications without splitting nested types or
 // continuation lines. Comments and tags have already been masked by go_structure.
 fn specifications(structure: &str) -> impl Iterator<Item = &str> {
@@ -273,58 +250,6 @@ fn specifications(structure: &str) -> impl Iterator<Item = &str> {
     .filter(|specification| !specification.trim().is_empty())
 }
 
-fn delimiter_depth(byte: u8) -> isize {
-    match byte {
-        b'{' | b'(' | b'[' => 1,
-        b'}' | b')' | b']' => -1,
-        _ => 0,
-    }
-}
-
-fn import_bindings(source: &str, structure: &str, single: bool) -> Vec<(String, bool)> {
-    let mut bindings = Vec::new();
-    let mut state = GoStructureState::Code;
-    let mut scratch = Vec::with_capacity(2);
-    let mut index = 0;
-    let mut spec_start = 0;
-    let mut literal_start = None;
-    while index < source.len() {
-        if matches!(state, GoStructureState::Code)
-            && matches!(source.as_bytes()[index], b'"' | b'`')
-        {
-            literal_start = Some(index);
-        }
-        state = state.mask_next(source.as_bytes(), &mut index, &mut scratch);
-        scratch.clear();
-        if !matches!(state, GoStructureState::Code) {
-            continue;
-        }
-        let Some(start) = literal_start.take() else {
-            continue;
-        };
-        let path = &source[start + 1..index - 1];
-        let alias = structure[spec_start..start]
-            .trim()
-            .trim_start_matches(';')
-            .trim();
-        let alias = if alias.is_empty() {
-            path.rsplit('/').next().unwrap_or_default()
-        } else {
-            alias
-        };
-        if IDENTIFIER.is_match(alias) && alias != "_" {
-            bindings.push((alias.to_owned(), path == "sync"));
-        }
-        spec_start = index;
-        if single {
-            break;
-        }
-    }
-    bindings
-}
-
-static DECLARATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?:package|import|type|var|const|func)\b").unwrap());
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*[A-Za-z_][A-Za-z_0-9]*\b").unwrap());
 static IDENTIFIER: LazyLock<Regex> =

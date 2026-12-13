@@ -4,12 +4,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 
+use crate::generated_code_risks::LineFacts;
 use crate::generic_rules::{mask_generic_rule_strings, mask_rust_test_regions};
+
+#[derive(Default)]
+struct FileLexicalFacts {
+    masked: OnceLock<Vec<String>>,
+    comments: OnceLock<Vec<LineFacts>>,
+}
 
 pub struct SourceAnalysisContext<'a> {
     raw_sources: &'a BTreeMap<String, String>,
     sources: BTreeMap<String, String>,
-    masked_source_lines: BTreeMap<String, OnceLock<Vec<String>>>,
+    lexical_facts: BTreeMap<String, FileLexicalFacts>,
     base_sources: BTreeMap<String, String>,
     changed_paths: &'a BTreeSet<String>,
     auxiliary_files: &'a BTreeMap<String, String>,
@@ -41,6 +48,14 @@ impl<'a> SourceAnalysisContext<'a> {
         Self::new(sources, &EMPTY_SOURCES, &EMPTY_PATHS, false)
     }
 
+    /// Exercise individual rule consumers before repository-level test masking.
+    #[cfg(test)]
+    pub(crate) fn unmasked(sources: &'a BTreeMap<String, String>) -> Self {
+        let mut context = Self::unchanged(sources);
+        context.sources.clone_from(sources);
+        context
+    }
+
     pub fn with_auxiliary(
         sources: &'a BTreeMap<String, String>,
         base_sources: &'a BTreeMap<String, String>,
@@ -57,14 +72,14 @@ impl<'a> SourceAnalysisContext<'a> {
             .iter()
             .map(|(path, source)| (path.clone(), mask_test_regions(path, source).into_owned()))
             .collect::<BTreeMap<_, _>>();
-        let masked_source_lines = sources
+        let lexical_facts = sources
             .keys()
-            .map(|path| (path.clone(), OnceLock::new()))
+            .map(|path| (path.clone(), FileLexicalFacts::default()))
             .collect();
         Self {
             raw_sources,
             sources,
-            masked_source_lines,
+            lexical_facts,
             base_sources,
             changed_paths,
             auxiliary_files,
@@ -81,10 +96,16 @@ impl<'a> SourceAnalysisContext<'a> {
     }
 
     pub fn masked_lines(&self, path: &str) -> &[String] {
-        let Some(masked) = self.masked_source_lines.get(path) else {
+        let Some(facts) = self.lexical_facts.get(path) else {
             return &[];
         };
-        masked.get_or_init(|| mask_generic_rule_strings(&self.sources[path], path))
+        facts
+            .masked
+            .get_or_init(|| mask_generic_rule_strings(&self.sources[path], path))
+    }
+
+    pub(crate) fn comment_cache(&self, path: &str) -> &OnceLock<Vec<LineFacts>> {
+        &self.lexical_facts[path].comments
     }
 
     pub fn base_sources(&self) -> &BTreeMap<String, String> {

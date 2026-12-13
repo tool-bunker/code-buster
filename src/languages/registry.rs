@@ -19,16 +19,6 @@ impl Language {
                 .iter()
                 .any(|alias| alias.eq_ignore_ascii_case(value))
     }
-
-    pub fn owns_extension(self, extension: &str) -> bool {
-        let extension = extension.strip_prefix('.').unwrap_or(extension);
-        self.extensions.iter().any(|candidate| {
-            candidate
-                .strip_prefix('.')
-                .unwrap_or(candidate)
-                .eq_ignore_ascii_case(extension)
-        })
-    }
 }
 
 const HTML: Language = Language {
@@ -181,11 +171,33 @@ pub fn select(language: &str, languages: &[String]) -> Result<Vec<Language>, Str
     Ok(selected)
 }
 
-pub fn by_extension(selected: &[Language], extension: &str) -> Option<Language> {
-    selected
-        .iter()
-        .copied()
-        .find(|language| language.owns_extension(extension))
+/// Built once per selection, including for files counted only for coverage.
+pub(crate) struct ExtensionIndex(BTreeMap<String, Language>);
+
+impl ExtensionIndex {
+    pub(crate) fn new(selected: &[Language]) -> Self {
+        let mut index = BTreeMap::new();
+        for language in selected {
+            for extension in language.extensions {
+                let key = extension
+                    .strip_prefix('.')
+                    .unwrap_or(extension)
+                    .to_ascii_lowercase();
+                // Preserve selection order if multiple languages claim a suffix.
+                index.entry(key).or_insert(*language);
+            }
+        }
+        Self(index)
+    }
+
+    pub(crate) fn get(&self, extension: &str) -> Option<Language> {
+        let extension = extension.strip_prefix('.').unwrap_or(extension);
+        if extension.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            self.0.get(&extension.to_ascii_lowercase()).copied()
+        } else {
+            self.0.get(extension).copied()
+        }
+    }
 }
 
 pub fn detect_versions(metadata_files: &[RepositoryMetadataFile]) -> BTreeMap<String, String> {

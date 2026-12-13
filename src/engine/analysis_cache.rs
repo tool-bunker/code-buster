@@ -84,6 +84,10 @@ impl<'source> AnalysisCache<'source> {
         }
     }
 
+    pub(crate) fn metrics_path(&self) -> Option<PathBuf> {
+        self.enabled.then(|| self.directory.join("metrics-v1.json"))
+    }
+
     pub fn with_finding_inputs(mut self, inputs: FindingCacheInputs<'source>) -> Self {
         self.finding_inputs = Some(inputs);
         self
@@ -229,6 +233,24 @@ pub(crate) fn default_directory(project_root: &Path) -> PathBuf {
     base.join("code-buster")
         .join("projects")
         .join(format!("{project_name}-{}", &fingerprint[..16]))
+}
+
+// Bind the count to the exact input so a damaged entry is a miss. Bump the
+// metrics file version when masking or line-count semantics change.
+pub(crate) fn metric_digest(
+    file: &crate::model::analysis::SourceFile,
+    source: &str,
+    lines: usize,
+) -> String {
+    let mut hasher = Sha256::new();
+    hash_entry(
+        &mut hasher,
+        file.language.as_bytes(),
+        file.path.as_bytes(),
+        source.as_bytes(),
+    );
+    hash_bytes(&mut hasher, &lines.to_le_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 fn fingerprint_sources(prepared: &PreparedPreview) -> [u8; 32] {

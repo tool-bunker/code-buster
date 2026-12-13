@@ -1,6 +1,28 @@
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
+        super::analyze(&SourceAnalysisContext::unmasked(sources), config)
+    }
+
+    #[test]
+    fn keeps_inactive_rust_branches_out_of_number_checks_without_changing_list_masks() {
+        let sources = sources(&[("src/main.rs", r##"#if 0
+let inactive = 12345678;
+#endif
+let literal = r#"
+let hidden = 12345678;
+"#;
+let live = 12345678;
+let items = [0,1,2,3,4,5,6,7,8,9,10,11,12];"##)]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let findings = super::analyze(&context, &config());
+        assert_eq!(findings.iter().map(|f| (f.code.as_str(), f.line)).collect::<Vec<_>>(),
+            [("large-number-ungrouped", 7), ("large-inline-list", 8)]);
+        assert!(context.masked_lines("src/main.rs")[1].contains("12345678"));
+    }
 
     #[test]
     fn reports_all_generic_lexical_rules_in_repository_order() {

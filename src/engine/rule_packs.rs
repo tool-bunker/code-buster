@@ -21,7 +21,7 @@ pub struct RulePack {
     pub languages: &'static [&'static str],
     pub framework: Option<&'static str>,
     pub phase: RulePackPhase,
-    pub needs_functions: bool,
+    pub needs_functions: fn(Option<&str>) -> bool,
     pub needs_yagni_index: bool,
     pub analyze: for<'call, 'source, 'functions> fn(
         &RulePackContext<'call, 'source, 'functions>,
@@ -46,7 +46,7 @@ impl RulePack {
             languages,
             framework,
             phase: RulePackPhase::Main,
-            needs_functions,
+            needs_functions: if needs_functions { |_| true } else { |_| false },
             needs_yagni_index,
             analyze,
         }
@@ -67,7 +67,7 @@ impl RulePack {
             languages: &[],
             framework: None,
             phase: RulePackPhase::AfterMain,
-            needs_functions,
+            needs_functions: if needs_functions { |_| true } else { |_| false },
             needs_yagni_index,
             analyze,
         }

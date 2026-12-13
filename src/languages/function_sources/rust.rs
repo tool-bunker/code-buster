@@ -107,7 +107,7 @@ impl RustComplexityContext {
             .iter()
             .filter(|(path, _)| path.ends_with(".rs"))
             .map(|(path, source)| {
-                let (masked, _) = function_lexical_facts(source);
+                let masked = crate::rust_rules::source_lexical_mask(source);
                 (path.as_str(), RustQuoteFile::new(masked))
             })
             .collect::<BTreeMap<_, _>>();
@@ -122,6 +122,11 @@ impl RustComplexityContext {
                             .map(|wrapper| (target.as_str(), wrapper))
                     })
                     .collect::<BTreeMap<_, _>>();
+                // An imported forwarder can expand to a qualified quote macro
+                // even when its caller never spells the macro name.
+                if imported_wrappers.is_empty() && !file.may_reference_quote() {
+                    return (path.to_owned(), Self::default());
+                }
                 let mut templates = Vec::new();
                 for captures in RUST_MACRO_INVOCATION.captures_iter(&file.masked) {
                     let name = captures.name("name").expect("macro name").as_str();
@@ -172,29 +177,31 @@ impl RustComplexityContext {
                     };
                     templates.push((start, start, end));
                 }
-                let quote_lines = templates
-                    .iter()
-                    .map(|&(_, start, end)| {
-                        (line_at(&file.masked, start), line_at(&file.masked, end))
-                    })
-                    .collect();
-                let line_offsets = std::iter::once(0)
-                    .chain(
-                        file.masked
-                            .match_indices('\n')
-                            .map(|(offset, _)| offset + 1),
-                    )
-                    .collect();
                 (
                     path.to_owned(),
-                    Self {
-                        templates,
-                        line_offsets,
-                        quote_lines,
-                    },
+                    Self::from_templates(&file.masked, templates),
                 )
             })
             .collect()
+    }
+
+    fn from_templates(masked: &str, templates: Vec<(usize, usize, usize)>) -> Self {
+        if templates.is_empty() {
+            return Self::default();
+        }
+        let line_offsets = std::iter::once(0)
+            .chain(masked.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect::<Vec<_>>();
+        let line_number = |offset| line_offsets.partition_point(|&start| start <= offset);
+        let quote_lines = templates
+            .iter()
+            .map(|&(_, start, end)| (line_number(start), line_number(end)))
+            .collect();
+        Self {
+            templates,
+            line_offsets,
+            quote_lines,
+        }
     }
 
     pub(crate) fn contains_template_function(&self, line: usize) -> bool {
@@ -274,6 +281,14 @@ impl RustQuoteFile {
             definitions,
             namespaces,
         }
+    }
+
+    fn may_reference_quote(&self) -> bool {
+        self.masked.contains("quote")
+            || self
+                .imports
+                .iter()
+                .any(|(_, _, target)| target.contains("quote"))
     }
 
     fn scope(&self, offset: usize) -> (usize, usize) {
@@ -753,7 +768,7 @@ pub(crate) fn rust_complexity_source(
     context: Option<&RustComplexityContext>,
     line: usize,
 ) -> String {
-    let (masked, _) = function_lexical_facts(source);
+    let masked = crate::rust_rules::source_lexical_mask(source);
     let templates = if let Some(context) = context {
         let offset = context
             .line_offsets
@@ -792,6 +807,9 @@ fn rust_complexity_without_nested_callables(masked: String) -> String {
         if let Some(end) = matching_masked_brace(&masked, declaration.end() - 1) {
             excluded.insert(declaration.start(), end);
         }
+    }
+    if excluded.is_empty() {
+        return masked;
     }
     let mut bytes = masked.into_bytes();
     let mut masked_until = None;
@@ -884,7 +902,6 @@ fn rust_quote_span_end(masked: &str, mut offset: usize, closing: usize) -> Optio
     }
     None
 }
-
 
 fn rust_item_prefix(source: &str, item_start: usize) -> &str {
     let prefix = &source[..item_start];

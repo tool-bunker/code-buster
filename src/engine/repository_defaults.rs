@@ -183,6 +183,30 @@ enum ProfileSource<'source> {
     Spring,
 }
 
+fn metadata_entries(entries: fs::ReadDir) -> (Vec<RepositoryDirectoryEntry>, bool) {
+    let mut complete = true;
+    let mut listing = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else {
+            complete = false;
+            continue;
+        };
+        if kind.is_dir() || kind.is_file() {
+            listing.push(RepositoryDirectoryEntry {
+                path: entry.path(),
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_directory: kind.is_dir(),
+            });
+        }
+    }
+    listing.sort_by(|left, right| left.path.cmp(&right.path));
+    (listing, complete)
+}
+
 fn collect_repository_metadata(
     root: &Path,
     directory: &Path,
@@ -193,21 +217,7 @@ fn collect_repository_metadata(
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
-    let mut entries = entries
-        .flatten()
-        .filter_map(|entry| {
-            let file_type = entry.file_type().ok()?;
-            if file_type.is_symlink() || (!file_type.is_dir() && !file_type.is_file()) {
-                return None;
-            }
-            Some(RepositoryDirectoryEntry {
-                path: entry.path(),
-                name: entry.file_name().to_string_lossy().into_owned(),
-                is_directory: file_type.is_dir(),
-            })
-        })
-        .collect::<Vec<_>>();
-    entries.sort_by(|left, right| left.path.cmp(&right.path));
+    let (entries, complete) = metadata_entries(entries);
     for entry in &entries {
         let Ok(relative) = entry.path.strip_prefix(root) else {
             continue;
@@ -238,7 +248,10 @@ fn collect_repository_metadata(
             source,
         });
     }
-    directories.insert(directory.to_owned(), entries);
+    // Discovery must retry a partial listing to surface any filesystem error.
+    if complete {
+        directories.insert(directory.to_owned(), entries);
+    }
 }
 
 fn profile_source<'source>(path: &Path, source: &'source str) -> Option<ProfileSource<'source>> {

@@ -318,6 +318,34 @@ fn summary_reports_actionable_security_findings_as_json() {
 }
 
 #[test]
+fn cached_summary_recounts_nested_ignored_sources_after_additions_and_removals() {
+    let root = TempDirectory::new("cbr-ignored-tree");
+    let cache = TempDirectory::new("cbr-ignored-cache");
+    root.write(".gitignore", b"/artifacts/\n");
+    root.write("src/main.rs", b"fn main() {}\n");
+    for i in 0..32 {
+        root.write(&format!("artifacts/{i}/nested/code.Rs"), b"");
+        root.write(&format!("artifacts/{i}/nested/other.py"), b"");
+    }
+    let check = |count: usize, hit: bool| {
+        let output = run_summary(&root.path, &[
+            "--language", "rust", "--format", "json", "--verbose", "--cache-dir",
+            cache.path.to_str().unwrap(),
+        ]);
+        assert!(output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["coverage"]["policy_ignored"], count);
+        assert_eq!(report["coverage"]["selected"], 1);
+        assert_eq!(report["manifest"]["cache"], serde_json::json!({"graphHit": hit, "findingsHit": hit}));
+    };
+    check(32, false);
+    root.write("artifacts/0/nested/deeper/new.RS", b"");
+    check(33, true);
+    fs::remove_file(root.path.join("artifacts/31/nested/code.Rs")).unwrap();
+    check(32, true);
+}
+
+#[test]
 fn summary_reuses_and_invalidates_the_persistent_analysis_cache() {
     let root = TempDirectory::new("cbr-summary-cache-root");
     let cache = TempDirectory::new("cbr-summary-cache-directory");
@@ -354,19 +382,36 @@ fn summary_reuses_and_invalidates_the_persistent_analysis_cache() {
                 .into_owned()
         })
         .collect::<Vec<_>>();
-    assert_eq!(cache_files.len(), 2);
+    assert_eq!(cache_files.len(), 3);
+    assert_eq!(
+        first_report["sourceMetrics"],
+        second_report["sourceMetrics"]
+    );
+    let metrics = cache_files
+        .iter()
+        .find(|name| name.starts_with("metrics-"))
+        .unwrap();
+    fs::write(cache.path.join(metrics), b"corrupt").unwrap();
+    let recovered = run_summary(&root.path, &arguments);
+    let repaired: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(repaired["sourceMetrics"], first_report["sourceMetrics"]);
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(cache.path.join(metrics)).unwrap())
+            .is_ok()
+    );
     assert!(cache_files.iter().any(|name| name.starts_with("graph-")));
     assert!(cache_files.iter().any(|name| name.starts_with("findings-")));
 
     root.write(
         "lib/main.dart",
-        b"void main() { print('changed source invalidates the cache'); }\n",
+        b"void main() {\n  print('changed source invalidates the cache');\n}\n",
     );
     let invalidated = run_summary(&root.path, &arguments);
     assert_eq!(invalidated.status.code(), Some(0));
     assert!(invalidated.stderr.is_empty());
     let invalidated_report: serde_json::Value =
         serde_json::from_slice(&invalidated.stdout).expect("summary must emit JSON");
+    assert_eq!(invalidated_report["sourceMetrics"]["codeLines"], 3);
     assert_eq!(
         invalidated_report["manifest"]["cache"],
         serde_json::json!({"graphHit": false, "findingsHit": false})
@@ -850,6 +895,23 @@ fn summary_imports_safe_sarif_findings_and_reports_invalid_inputs() {
     );
     root.write("invalid.sarif", b"{");
     let external = root.path.join("external.sarif");
+    let imported = run_summary(
+        &root.path,
+        &[
+            "--format",
+            "json",
+            "--ingest-sarif",
+            external.to_str().unwrap(),
+            "--only",
+            "external:security-scanner:unsafe-call",
+        ],
+    );
+    assert!(imported.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&imported.stdout).unwrap();
+    assert_eq!(
+        report["findings"][0]["code"],
+        "external:security-scanner:unsafe-call"
+    );
     let invalid = root.path.join("invalid.sarif");
 
     let output = run_summary(
@@ -1649,4 +1711,64 @@ fn verbose_empty_review_has_measured_zero_source_lines() {
     assert_eq!(report["sourceMetrics"], serde_json::json!({
         "schemaVersion": 1, "codeLines": 0, "fileCodeLines": {},
     }));
+}
+
+#[test]
+fn only_rejects_misspelled_ids_before_writing_a_report() {
+    let root = TempDirectory::new("cb-only-typo");
+    root.write("src/main.rs", b"fn main() { dbg!(42); }\n");
+    let report = root.path.join("report.json");
+    for command in ["summary", "review"] {
+        let output = run_root_command(
+            command,
+            &root.path,
+            &[
+                "--only",
+                "rust-dbg-mcaro",
+                "--format",
+                "json",
+                "--output",
+                report.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!report.exists());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("rust-dbg-mcaro") && error.contains("rust-dbg-macro"));
+    }
+}
+
+#[test]
+fn focused_rust_profile_skips_unrelated_checks_and_function_extraction() {
+    let root = TempDirectory::new("cb-only-rust");
+    root.write("src/main.rs", b"fn main() { dbg!(42); todo!(); }\n");
+    let scan = |extra: &[&str]| {
+        let mut args = vec!["--profile", "--format", "json", "--advisory"];
+        args.extend_from_slice(extra);
+        let output = run_summary(&root.path, &args);
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let full = scan(&[]);
+    let focused = scan(&["--only", "rust-dbg-macro"]);
+    let expected = full["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "rust-dbg-macro")
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(focused["findings"], serde_json::json!(expected));
+    let profile = &focused["manifest"]["profile"];
+    let timings = profile["individualRules"].as_array().unwrap();
+    assert_eq!(timings.len(), 1);
+    assert_eq!(timings[0]["name"], "rust-dbg-macro");
+    assert!(
+        profile["sharedAnalysis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "function-extraction")
+    );
 }

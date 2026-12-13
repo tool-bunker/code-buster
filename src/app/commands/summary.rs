@@ -172,6 +172,7 @@ fn analyze_for(
         controls_started.elapsed().as_millis(),
     );
     prepared.diagnostics.extend(ingestion.diagnostics);
+    prepared.metrics_cache_path = cache.metrics_path();
     prepared.graph_cache_hit = cache.graph_hit;
     prepared.findings_cache_hit = cache.findings_hit;
     prepared.duration_milliseconds = started.elapsed().as_millis();

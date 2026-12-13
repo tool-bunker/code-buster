@@ -8,6 +8,8 @@ use crate::function_sources::{self, FunctionSource};
 use crate::rule_catalog;
 
 mod copy_lock_receiver;
+mod declarations;
+pub(crate) use declarations::import_paths;
 
 pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     let go_sources = sources

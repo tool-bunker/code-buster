@@ -5,6 +5,39 @@ use crate::finding_controls;
 use crate::options::PreviewOptions;
 use crate::rule_catalog;
 
+pub(super) fn validate_selection(options: &PreviewOptions, config: &Config) -> Result<(), String> {
+    let id = options.only.as_str();
+    if id.is_empty()
+        || rule_catalog::metadata(id).is_some()
+        || config.pattern_rules.iter().any(|rule| rule.id == id)
+    {
+        return Ok(());
+    }
+    // A provider can legitimately report no findings for the selected rule.
+    if !options.ingest_sarif.is_empty()
+        && id
+            .strip_prefix("external:")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(provider, rule)| !provider.is_empty() && !rule.is_empty())
+    {
+        return Ok(());
+    }
+    let closest = rule_catalog::RULE_METADATA
+        .iter()
+        .map(|rule| rule.id)
+        .chain(config.pattern_rules.iter().map(|rule| rule.id.as_str()))
+        .filter(|candidate| candidate.len().abs_diff(id.len()) <= 2 && candidate.len() < 128)
+        .map(|candidate| (strsim::osa_distance(id, candidate), candidate))
+        .filter(|(distance, _)| *distance <= 2)
+        .min();
+    let hint = closest.map_or_else(String::new, |(_, candidate)| {
+        format!(" Did you mean '{candidate}'?")
+    });
+    Err(format!(
+        "Unknown rule '{id}' for --only.{hint} Run 'cb rules' to list available rules."
+    ))
+}
+
 pub struct ExecutionPlan<'a> {
     languages: BTreeSet<&'a str>,
     only_families: Option<&'static [&'static str]>,
@@ -49,7 +82,7 @@ impl<'a> ExecutionPlan<'a> {
     }
 
     pub fn needs_graph(&self) -> bool {
-        // Unknown/custom rules retain the full schedule. A selected pack can emit
+        // Custom and imported rules retain the full schedule. A selected pack can emit
         // more than the requested rule, so honor every rule owned by that pack.
         self.only_families.is_none()
             || rule_catalog::RULE_METADATA.iter().any(|metadata| {

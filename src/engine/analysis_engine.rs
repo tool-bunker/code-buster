@@ -76,9 +76,9 @@ fn prepare_analysis_resources<'source>(
     output: &mut AnalysisOutput,
 ) -> AnalysisResources<'source> {
     let collect_timings = output.collect_timings;
-    let needs_functions = RULE_PACKS
-        .iter()
-        .any(|pack| pack_enabled(pack, prepared, plan) && pack.needs_functions);
+    let needs_functions = RULE_PACKS.iter().any(|pack| {
+        pack_enabled(pack, prepared, plan) && (pack.needs_functions)(plan.selected_rule())
+    });
     let functions = if needs_functions {
         let started = collect_timings.then(Instant::now);
         let functions = function_sources::extract(sources);

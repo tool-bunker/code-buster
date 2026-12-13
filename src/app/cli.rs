@@ -113,7 +113,7 @@ pub fn usage(color: bool) -> String {
             ("--advisory", "Show advisory findings in detail."),
             ("--all-findings", "Show actionable and advisory findings."),
             ("--group <GROUP>", "Limit findings to one canonical group."),
-            ("--only <RULE>", "Limit findings to one rule or family."),
+            ("--only <RULE>", "Limit findings to one exact rule ID."),
             ("--inactive", "Include inactive rules when listing rules."),
             (
                 "-n, --top <COUNT>",

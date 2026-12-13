@@ -657,7 +657,9 @@ fn commented_out_code(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
         if candidates.peek().is_none() {
             continue;
         }
-        let facts = super::generated_code_risks::scan_lines(path, source);
+        let facts = context
+            .comment_cache(path)
+            .get_or_init(|| super::generated_code_risks::scan_lines(path, source));
         if let Some(candidate) = candidates.find(|candidate| {
             let fact = &facts[candidate.line_index];
             !(fact.documentation
@@ -2397,6 +2399,30 @@ const predicate = () =>\n\
         let context = unchanged(&sources);
 
         assert!(public_mutable_state(&context).is_empty());
+    }
+
+    #[test]
+    fn sharing_comment_scans_preserves_narration_and_skips_literal_examples() {
+        let sources = sources(&[
+            (
+                "lib/service.dart",
+                "// final result = legacy.load();\n// First, we load the cache.\nloadCache();",
+            ),
+            (
+                "lib/example.dart",
+                "final sample = '''\n// Now we load the cache.\n''';",
+            ),
+        ]);
+        let context = unchanged(&sources);
+        let expected = crate::generated_code_risks::analyze(&context);
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].code, "narrating-implementation-comment");
+        assert_eq!(expected[0].line, 2);
+        assert!(context.comment_cache("lib/service.dart").get().is_none());
+        assert_eq!(commented_out_code(&context).len(), 1);
+        assert!(context.comment_cache("lib/service.dart").get().is_some());
+        assert_eq!(crate::generated_code_risks::analyze(&context), expected);
+        assert!(context.comment_cache("lib/example.dart").get().is_none());
     }
 
     #[test]

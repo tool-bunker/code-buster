@@ -11,5 +11,5 @@ pub(super) const PACK: RulePack = RulePack::main(
 );
 
 fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, String> {
-    Ok(RulePackOutput::findings(crate::generic_rules::analyze(context.source_context.sources(), &context.prepared.config)))
+    Ok(RulePackOutput::findings(crate::generic_rules::analyze(context.source_context, &context.prepared.config)))
 }

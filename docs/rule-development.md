@@ -286,6 +286,13 @@ types resolve only within an unambiguous directory/package pair. Pointer fields,
 pointer receivers and custom packages are not equivalent evidence. Aliases,
 by-value arrays and nested value structs remain unresolved.
 
+The Go graph and lock-receiver rule share the top-level import scanner.
+For `production-imports-test-code`, a package import can identify an excluded
+package when all its implementation files are excluded. Mixed packages resolve
+to their selected implementation files. Go test files ending in `_test.go`
+are never package import targets. This check does not resolve build tags or
+individual symbol ownership.
+
 The Go declaration scan keeps delimiter depth and line positions in one pass.
 Field specifications retain continuations after dots and commas rather than
 treating every newline as a separator. Package binding conflicts must be counted

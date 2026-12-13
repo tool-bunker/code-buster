@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 1.0.1
+
+- Fix Go dependency edges from comments and string examples. Importing a
+  production package with excluded test helpers no longer triggers
+  `production-imports-test-code`. Imports of excluded-only packages still
+  report the import path's line.
+- Speed up exact duplicate detection by hashing each normalized line once.
+  Rust complexity analysis skips unnecessary test and macro scans.
+- Reuse Rust string masks and comment scans across rules. Process comment
+  advice one file at a time to reduce peak memory use.
+- Reject unknown `--only` rule IDs with exit status 2 and suggest a close
+  match when available. Configured pattern IDs and namespaced imports with
+  `--ingest-sarif` remain valid.
+- Skip unrelated Rust checks during focused scans and defer panic analysis
+  until a matching call needs it.
+- Reuse per-file source line counts in cached verbose JSON and NDJSON
+  summaries and reviews. The report schemas and scoring inputs are unchanged.
+- Speed up discovery in repositories with large excluded directories by
+  indexing file extensions once per scan, reusing directory listings and
+  sharing excluded directories across workers. Coverage stays current on
+  cache hits.
+
 ## 1.0.0
 
 Code Buster 1.0 is the first stable release. It ships the RC3 analyzer

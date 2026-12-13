@@ -179,16 +179,20 @@ fn collect_duplicate_windows<'a>(
         } else {
             standalone_template_scope(path)
         };
-        for (start, lines) in lines.windows(window).enumerate() {
-            let mut content_hasher = occurrences.hasher().build_hasher();
-            for line in lines {
-                line.text.hash(&mut content_hasher);
-            }
+        if lines.len() < window {
+            continue;
+        }
+        let hashes = lines
+            .iter()
+            .map(|line| occurrences.hasher().hash_one(&line.text))
+            .collect::<Vec<_>>();
+        for (start, content_hash) in window_hashes(&hashes, window).enumerate() {
+            let lines = &lines[start..start + window];
             let key = DuplicateWindow {
                 language_key,
                 scope,
                 lines,
-                content_hash: content_hasher.finish(),
+                content_hash,
             };
             let insertion_order = occurrences.len();
             let location = Location {
@@ -214,6 +218,30 @@ fn collect_duplicate_windows<'a>(
         }
     }
     occurrences
+}
+
+// Hash each normalized line once. Sliding the polynomial removes the outgoing
+// line's contribution modulo 2^64. DuplicateWindow still verifies exact text.
+fn window_hashes(hashes: &[u64], window: usize) -> impl Iterator<Item = u64> + '_ {
+    const BASE: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut hash = 0u64;
+    let mut weight = 1u64;
+    for &value in &hashes[..window] {
+        hash = hash.wrapping_mul(BASE).wrapping_add(value);
+        weight = weight.wrapping_mul(BASE);
+    }
+    std::iter::once(hash).chain(
+        hashes
+            .iter()
+            .zip(&hashes[window..])
+            .map(move |(&old, &new)| {
+                hash = hash
+                    .wrapping_mul(BASE)
+                    .wrapping_add(new)
+                    .wrapping_sub(old.wrapping_mul(weight));
+                hash
+            }),
+    )
 }
 
 fn duplicate_language_key(path: &str) -> Option<&str> {
@@ -1532,6 +1560,17 @@ mod tests {
         mostly_literal_data, repeated_condition_findings,
     };
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn rolling_hash_matches_independent_windows_across_overflow_and_repeated_lines() {
+        let hashes = [u64::MAX, 0, 7, 7, u64::MAX, 0, 7, 7, 8];
+        for width in 3..=hashes.len() {
+            let expected = hashes
+                .windows(width)
+                .map(|slice| super::window_hashes(slice, width).next().unwrap());
+            assert!(super::window_hashes(&hashes, width).eq(expected));
+        }
+    }
 
     #[test]
     fn empty_duplicate_group_has_no_representative() {

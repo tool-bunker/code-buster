@@ -60,7 +60,7 @@ impl DependencyGraph {
         javascript.append(&mut by_language.remove("typescript").unwrap_or_default());
         let (javascript_edges, javascript_cycle_edges) = javascript_graph(&javascript);
         resolved.merge_with_cycle_edges(javascript_edges, javascript_cycle_edges);
-        resolved.merge(go_graph(by_language.get("go")));
+        resolved.merge(go_graph(by_language.get("go"), &selected));
         resolved.merge(owner_graph(by_language.get("java"), &JAVA_TYPE));
         resolved.merge(wren_graph(by_language.get("wren")));
         let (lua_edges, lua_cycle_edges) = lua_graph(by_language.get("lua"));
@@ -826,45 +826,81 @@ fn javascript_module_specifiers(source: &str) -> impl Iterator<Item = (&str, boo
         })
 }
 
-fn go_graph(sources: Option<&BTreeMap<String, String>>) -> BTreeMap<String, BTreeSet<String>> {
+fn go_module(sources: &BTreeMap<String, String>) -> Option<&str> {
+    GO_MODULE
+        .captures(sources.get("go.mod")?)?
+        .get(1)
+        .map(|m| m.as_str())
+}
+
+fn go_imports<'a>(source: &'a str, module: &str) -> impl Iterator<Item = (&'a str, usize)> {
+    crate::go_rules::import_paths(source)
+        .into_iter()
+        .filter_map(move |(path, offset)| {
+            let suffix = path.strip_prefix(module)?;
+            let directory = if suffix.is_empty() {
+                "."
+            } else {
+                suffix.strip_prefix('/')?
+            };
+            Some((directory, offset))
+        })
+}
+
+pub(crate) fn go_import_line(
+    sources: &BTreeMap<String, String>,
+    source: &str,
+    target: &str,
+) -> Option<usize> {
+    let module = go_module(sources)?;
+    let (_, offset) =
+        go_imports(source, module).find(|(directory, _)| *directory == dirname(target))?;
+    Some(
+        1 + source[..offset]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count(),
+    )
+}
+
+fn go_graph(
+    sources: Option<&BTreeMap<String, String>>,
+    selected: &BTreeSet<&str>,
+) -> BTreeMap<String, BTreeSet<String>> {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
-    let module = sources
-        .get("go.mod")
-        .and_then(|source| GO_MODULE.captures(source))
-        .and_then(|capture| capture.get(1))
-        .map(|module| module.as_str())
-        .unwrap_or("");
-    let mut by_directory: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let module = go_module(sources);
+    let mut by_directory: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for path in sources
         .keys()
         .filter(|path| path.ends_with(".go") && !path.ends_with("_test.go"))
     {
-        by_directory
-            .entry(dirname(path).to_owned())
-            .or_default()
-            .push(path.clone());
+        by_directory.entry(dirname(path)).or_default().push(path);
+    }
+    // A package import alone cannot establish use of an excluded helper
+    // alongside production files. Keep excluded-only packages as evidence.
+    for targets in by_directory.values_mut() {
+        if targets.iter().any(|target| selected.contains(target)) {
+            targets.retain(|target| selected.contains(target));
+        }
     }
     sources
         .iter()
         .filter(|(path, _)| path.ends_with(".go"))
         .map(|(path, source)| {
             let mut dependencies = BTreeSet::new();
-            for capture in QUOTED.captures_iter(source) {
-                let imported = capture.get(1).unwrap().as_str();
-                if module.is_empty()
-                    || (imported != module && !imported.starts_with(&format!("{module}/")))
-                {
-                    continue;
-                }
-                let directory = if imported == module {
-                    "."
-                } else {
-                    &imported[module.len() + 1..]
-                };
-                if let Some(targets) = by_directory.get(directory) {
-                    dependencies.extend(targets.iter().filter(|target| *target != path).cloned());
+            if let Some(module) = module {
+                for (directory, _) in go_imports(source, module) {
+                    if let Some(targets) = by_directory.get(directory) {
+                        dependencies.extend(
+                            targets
+                                .iter()
+                                .copied()
+                                .filter(|target| *target != path)
+                                .map(str::to_owned),
+                        );
+                    }
                 }
             }
             (path.clone(), dependencies)
@@ -1471,7 +1507,6 @@ static PYTHON_BLOCK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:async\s+def|def|class)\s+").unwrap());
 static PYTHON_TYPE_CHECKING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^if\s+(?:typing\.)?TYPE_CHECKING\s*:").unwrap());
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"["']([^"']+)["']"#).unwrap());
 static JS_MODULE_KEYWORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:import|export|require)\b").unwrap());
 static JS_SPECIFIER: LazyLock<Regex> = LazyLock::new(|| {
@@ -1509,13 +1544,72 @@ static LUA_DOFILE: LazyLock<Regex> =
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
         CSHARP_TYPE, code_positions, dart_directive_uris, go_graph, javascript_graph,
         javascript_specifiers, lua_graph, nim_modules, odin_graph, owner_graph, python_graph,
         rust_graph, wren_graph,
     };
+
+    #[test]
+    fn go_edges_require_import_declarations_and_respect_package_boundaries() {
+        let sources = BTreeMap::from([
+            ("go.mod".to_owned(), "module example.org/lib\n".to_owned()),
+            ("main.go".to_owned(), "package lib".to_owned()),
+            ("test_helpers.go".to_owned(), String::new()),
+            ("lib_test.go".to_owned(), String::new()),
+            ("tests/data.go".to_owned(), String::new()),
+            ("helper/core.go".to_owned(), "package helper".to_owned()),
+            (
+                "doc.go".to_owned(),
+                r#"/* Example:
+import "example.org/lib"
+*/
+package lib // import "example.org/lib"
+var path = "example.org/lib/helper"
+var usage = `import "example.org/lib/tests"`
+"#
+                .to_owned(),
+            ),
+            (
+                "cmd/main.go".to_owned(),
+                r#"package main
+import alias /* "example.org/lib/tests" */ "example.org/lib"
+import (
+    // "example.org/lib/tests"
+    . `example.org/lib/helper`
+    _ "example.org/library/tests"
+)
+"#
+                .to_owned(),
+            ),
+            (
+                "consumer.go".to_owned(),
+                "package lib\nimport _ \"example.org/lib/tests\"".to_owned(),
+            ),
+        ]);
+        let selected = sources
+            .iter()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(p, _)| p.as_str())
+            .collect();
+        let graph = go_graph(Some(&sources), &selected);
+        assert!(graph["doc.go"].is_empty());
+        assert_eq!(
+            graph["cmd/main.go"],
+            BTreeSet::from([
+                "main.go".to_owned(),
+                "doc.go".to_owned(),
+                "consumer.go".to_owned(),
+                "helper/core.go".to_owned()
+            ])
+        );
+        assert_eq!(
+            graph["consumer.go"],
+            BTreeSet::from(["tests/data.go".to_owned()])
+        );
+    }
 
     #[test]
     fn extracts_all_conditional_dart_directive_uris() {
@@ -1695,7 +1789,7 @@ mod tests {
             ("go.mod".to_owned(), "module \n".to_owned()),
             ("main.go".to_owned(), "import (\n".to_owned()),
         ]);
-        assert!(go_graph(Some(&go))["main.go"].is_empty());
+        assert!(go_graph(Some(&go), &BTreeSet::new())["main.go"].is_empty());
 
         let wren = BTreeMap::from([
             ("main.wren".to_owned(), "import \"unterminated".to_owned()),

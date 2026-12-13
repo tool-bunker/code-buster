@@ -1967,6 +1967,10 @@ patterns = ['no-debug|warn|debugCall\(|debug call committed|Remove it.|allowed|r
 "#,
     );
 
+    let focused = run_summary(&root.path, &["--only", "no-debug", "--format", "json"]);
+    assert!(focused.status.success());
+    let selected: serde_json::Value = serde_json::from_slice(&focused.stdout).unwrap();
+    assert_eq!(selected["findings"][0]["code"], "no-debug");
     let output = run_summary(&root.path, &["--format", "json", "--advisory"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
@@ -2587,6 +2591,43 @@ fn audit_profile(name: &str, email: &str, role: &str, active: bool) {
         finding("rust-repeated-dynamic-map-shape")["path"],
         "src/audit.rs"
     );
+}
+
+#[test]
+fn go_test_dependencies_require_an_excluded_package_and_point_to_the_import() {
+    let root = TempDirectory::new("cb-go-test-import");
+    root.write("go.mod", b"module example.org/app\n");
+    root.write("api.go", b"package app\nfunc Open() {}\n");
+    root.write("test_helpers.go", b"package app\nfunc Mock() {}\n");
+    root.write("tests/data.go", b"package tests\nfunc Data() {}\n");
+    root.write("doc.go", b"/*\nimport \"example.org/app/tests\"\n*/\npackage app\n");
+    root.write("client/run.go", br#"package client
+import "example.org/app"
+func Run() { app.Open() }
+"#);
+    root.write("client/bad.go", br#"package client
+import (
+    // "example.org/app/tests"
+    fixtures `example.org/app/tests`
+)
+func Bad() { fixtures.Data(); fixtures.Data() }
+"#);
+    let args = ["--format", "json", "--no-cache", "--only", "production-imports-test-code"];
+    let output = run_summary(&root.path, &args);
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let finding = &findings[0];
+    assert_eq!(finding["code"], "production-imports-test-code");
+    assert_eq!(finding["path"], "client/bad.go");
+    assert_eq!(finding["line"], 4);
+    assert_eq!(finding["confidence"], "high");
+    assert_eq!(finding["related_files"], serde_json::json!(["tests/data.go"]));
+    let included = run_summary(&root.path, &[args.as_slice(), &["--include-tests"]].concat());
+    assert!(included.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&included.stdout).unwrap();
+    assert_eq!(report["findings"], serde_json::json!([]));
 }
 
 #[test]

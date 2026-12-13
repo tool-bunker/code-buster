@@ -1,10 +1,11 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
+use rayon::prelude::*;
 use regex::Regex;
 
 use crate::config::{Config, absolute_root};
@@ -67,6 +68,7 @@ fn prepare_with_scope(
 ) -> Result<PreparedPreview, String> {
     let root = absolute_root(&options.root)?;
     let mut config = Config::load(root.clone(), options)?;
+    super::execution_plan::validate_selection(options, &config)?;
     if !use_git_scope {
         config.changed_base = None;
     }
@@ -135,6 +137,7 @@ fn prepare_with_scope(
         changed_paths: discovery.changed,
         changed_base_revision,
         diagnostics,
+        metrics_cache_path: None,
         graph_cache_hit: false,
         findings_cache_hit: false,
         duration_milliseconds: 0,
@@ -201,7 +204,7 @@ enum EntryKind {
 
 struct DiscoveryEntry {
     kind: EntryKind,
-    path: std::path::PathBuf,
+    path: PathBuf,
     relative: String,
     name: String,
 }
@@ -215,6 +218,7 @@ enum DirectoryAction {
 struct Discovery {
     config: Config,
     selected: Vec<Language>,
+    extensions: languages::ExtensionIndex,
     policy: RepositoryPolicy,
     changed: BTreeSet<String>,
     directories: RepositoryDirectoryCache,
@@ -249,6 +253,7 @@ impl Discovery {
             classified_test: compile_patterns(&config.classification_test)?,
             classified_generated: compile_patterns(&config.classification_generated)?,
             config,
+            extensions: languages::ExtensionIndex::new(&selected),
             selected,
             policy,
             changed,
@@ -326,7 +331,7 @@ impl Discovery {
 
     fn classify_entry(
         &self,
-        path: std::path::PathBuf,
+        path: PathBuf,
         entry: fs::DirEntry,
     ) -> Result<Option<DiscoveryEntry>, String> {
         let file_type = entry
@@ -479,7 +484,7 @@ impl Discovery {
             .is_empty()
             .then(|| language_from_shebang(path, &self.selected))
             .flatten();
-        shebang_language.or_else(|| languages::by_extension(&self.selected, extension))
+        shebang_language.or_else(|| self.extensions.get(extension))
     }
 
     fn record_unrecognized_extension(&mut self, extension: &str) {
@@ -573,62 +578,127 @@ impl Discovery {
     }
 
     fn count_excluded_directory(&mut self, directory: &Path, reason: &str) -> Result<(), String> {
-        let mut directories = vec![directory.to_owned()];
-        while let Some(current) = directories.pop() {
-            let entries = fs::read_dir(&current)
-                .map_err(|error| format!("failed to read {}: {error}", current.display()))?;
-            for entry in entries {
-                let entry = entry.map_err(|error| {
-                    format!("failed to read entry under {}: {error}", current.display())
-                })?;
-                self.count_excluded_entry(entry, reason, &mut directories)?;
+        let mut pending = VecDeque::from([directory.to_owned()]);
+        // Small or narrow trees need no worker pool. Only excluded directories
+        // have a fixed classification independent of their parent's ignore rules.
+        while pending.len() < 16 {
+            let Some(path) = pending.pop_front() else {
+                return Ok(());
+            };
+            let mut excluded = self.read_excluded_directory(&path, reason)?;
+            pending.extend(excluded.directories.drain(..));
+            self.record_excluded_directory(excluded, reason);
+        }
+
+        // A wide directory must not hold up the next batch of unrelated reads.
+        let queue = Mutex::new(pending);
+        let workers = rayon::current_num_threads().min(8);
+        let results = (0..workers)
+            .into_par_iter()
+            .map(|_| self.drain_excluded_directories(&queue, reason))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Completion order must not decide which unreadable path is reported.
+        if let Some((_, error)) = results
+            .iter()
+            .filter_map(|result| result.error.as_ref())
+            .min()
+        {
+            return Err(error.clone());
+        }
+        for result in results {
+            self.record_excluded_directory(result, reason);
+        }
+        Ok(())
+    }
+
+    fn drain_excluded_directories(
+        &self,
+        queue: &Mutex<VecDeque<PathBuf>>,
+        reason: &str,
+    ) -> Result<ExcludedDirectory, String> {
+        let lock = || {
+            queue
+                .lock()
+                .map_err(|_| "excluded directory queue lock failed".to_owned())
+        };
+        let mut result = ExcludedDirectory::default();
+        loop {
+            let Some(path) = lock()?.pop_front() else {
+                return Ok(result);
+            };
+            match self.read_excluded_directory(&path, reason) {
+                Ok(excluded) => {
+                    if !excluded.directories.is_empty() {
+                        lock()?.extend(excluded.directories);
+                    }
+                    result.count += excluded.count;
+                    result.files.extend(excluded.files);
+                }
+                Err(error) => {
+                    if result.error.as_ref().is_none_or(|(first, _)| path < *first) {
+                        result.error = Some((path, error));
+                    }
+                }
             }
         }
-        Ok(())
     }
 
-    fn count_excluded_entry(
-        &mut self,
-        entry: fs::DirEntry,
-        reason: &str,
-        directories: &mut Vec<std::path::PathBuf>,
-    ) -> Result<(), String> {
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("failed to inspect {}: {error}", entry.path().display()))?;
-        if file_type.is_symlink() {
-            return Ok(());
+    fn record_excluded_directory(&mut self, excluded: ExcludedDirectory, reason: &str) {
+        if excluded.count > 0 {
+            *self.coverage.entry(reason.to_owned()).or_default() += excluded.count;
         }
-        let path = entry.path();
-        if file_type.is_dir() {
-            directories.push(path);
-            return Ok(());
-        }
-        if file_type.is_file()
-            && let Some(language) = languages::by_extension(&self.selected, extension(&path))
-        {
-            self.record_excluded_file(&path, language.id, reason)?;
-        }
-        Ok(())
-    }
-
-    fn record_excluded_file(
-        &mut self,
-        path: &Path,
-        language: &str,
-        reason: &str,
-    ) -> Result<(), String> {
-        self.record(reason);
-        let relative = relative_path(&self.config.root, path)?;
-        self.record_excluded_source(&relative, language, reason);
         if reason == "generated" {
-            self.generated_provenance.push(GeneratedProvenance {
-                path: relative,
-                reason: "inside generated output directory".to_owned(),
-                source: "built-in generated policy".to_owned(),
-            });
+            self.generated_provenance
+                .extend(excluded.files.into_iter().map(|file| GeneratedProvenance {
+                    path: file.path,
+                    reason: "inside generated output directory".to_owned(),
+                    source: "built-in generated policy".to_owned(),
+                }));
+        } else {
+            self.excluded_source_files.extend(excluded.files);
         }
-        Ok(())
+    }
+
+    fn read_excluded_directory(
+        &self,
+        directory: &Path,
+        reason: &str,
+    ) -> Result<ExcludedDirectory, String> {
+        let mut result = ExcludedDirectory::default();
+        if let Some(entries) = self.directories.get(directory) {
+            for entry in entries {
+                if entry.is_directory {
+                    result.directories.push(entry.path.clone());
+                } else if let Some(language) = self.extensions.get(extension(&entry.path)) {
+                    result.record(&self.config.root, &entry.path, language, reason)?;
+                }
+            }
+            return Ok(result);
+        }
+
+        let entries = fs::read_dir(directory)
+            .map_err(|error| format!("failed to read {}: {error}", directory.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!(
+                    "failed to read entry under {}: {error}",
+                    directory.display()
+                )
+            })?;
+            let kind = entry.file_type().map_err(|error| {
+                format!("failed to inspect {}: {error}", entry.path().display())
+            })?;
+            if kind.is_dir() {
+                result.directories.push(entry.path());
+            } else if kind.is_file()
+                && let Some(language) = self
+                    .extensions
+                    .get(extension(Path::new(&entry.file_name())))
+            {
+                result.record(&self.config.root, &entry.path(), language, reason)?;
+            }
+        }
+        Ok(result)
     }
 
     fn record_excluded_source(&mut self, path: &str, language: &str, reason: &str) {
@@ -677,6 +747,35 @@ impl Discovery {
         *self.coverage.entry(reason.to_owned()).or_default() += 1;
     }
 }
+
+#[derive(Default)]
+struct ExcludedDirectory {
+    error: Option<(PathBuf, String)>,
+    directories: Vec<PathBuf>,
+    files: Vec<SourceFile>,
+    count: usize,
+}
+
+impl ExcludedDirectory {
+    fn record(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        language: Language,
+        reason: &str,
+    ) -> Result<(), String> {
+        let path = relative_path(root, path)?;
+        self.count += 1;
+        if matches!(reason, "test" | "example" | "generated") {
+            self.files.push(SourceFile {
+                path,
+                language: language.id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
 fn classify_file_role(relative: &str, policy: &RepositoryPolicy) -> SourceRole {
     let role = classify_path(relative, policy);
     let normalized = normalize_path(relative);
@@ -2173,6 +2272,62 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn excluded_subtrees_preserve_coverage_paths_and_provenance_across_workers() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join(".gitignore"), "/artifacts/\n").unwrap();
+        fs::write(root.path().join("main.rs"), "fn main() {}").unwrap();
+        for role in ["artifacts", "tests", "sample.framework", "vendor"] {
+            for i in 0..70 {
+                let directory = root.path().join(format!("{role}/{i:02}/nested"));
+                fs::create_dir_all(&directory).unwrap();
+                fs::write(directory.join("code.RS"), "").unwrap();
+                fs::write(directory.join("unselected.py"), "").unwrap();
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(
+                root.path().join("tests"),
+                root.path().join("artifacts/link"),
+            )
+            .unwrap();
+            symlink(
+                root.path().join("main.rs"),
+                root.path().join("tests/link.rs"),
+            )
+            .unwrap();
+        }
+        let options = crate::options::PreviewOptions {
+            root: root.path().to_owned(),
+            language: Some("rust".to_owned()),
+            ..Default::default()
+        };
+        for workers in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let result = pool.install(|| super::prepare(&options)).unwrap();
+            assert_eq!(result.files.len(), 1);
+            assert_eq!(result.files[0].path, "main.rs");
+            for reason in ["test", "generated", "policy_ignored", "vendored"] {
+                assert_eq!(result.coverage.get(reason), Some(&70), "{reason}");
+            }
+            assert_eq!(result.excluded_source_files.len(), 70);
+            assert_eq!(result.generated_provenance.len(), 70);
+            for (i, file) in result.excluded_source_files.iter().enumerate() {
+                assert_eq!(file.path, format!("tests/{i:02}/nested/code.RS"));
+                assert_eq!(file.language, "rust");
+                assert_eq!(
+                    result.generated_provenance[i].path,
+                    format!("sample.framework/{i:02}/nested/code.RS")
+                );
+            }
+        }
     }
 
     #[test]

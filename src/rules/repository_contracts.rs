@@ -49,7 +49,7 @@ fn production_imports_test_code(
             if is_intentional_test_dependency(prepared, source, target) {
                 continue;
             }
-            let line = dependency_line(prepared.sources.get(source), target);
+            let line = dependency_line(&prepared.sources, source, target);
             findings.push(Finding {
                 code: "production-imports-test-code".to_owned(),
                 severity: Severity::Error,
@@ -308,7 +308,13 @@ fn explicitly_exports_test_support(
     imported && exported
 }
 
-fn dependency_line(source: Option<&String>, target: &str) -> usize {
+fn dependency_line(sources: &BTreeMap<String, String>, path: &str, target: &str) -> usize {
+    let source = sources.get(path);
+    if path.ends_with(".go")
+        && let Some(source) = source
+    {
+        return crate::dependency_graph::go_import_line(sources, source, target).unwrap_or(1);
+    }
     let stem = Path::new(target)
         .file_stem()
         .and_then(|value| value.to_str())

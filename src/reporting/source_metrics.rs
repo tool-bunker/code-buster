@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 use tokei::{CodeStats, Config, LanguageType};
 
+use crate::analysis_cache::metric_digest;
 use crate::model::analysis::{PreparedPreview, SourceFile};
 use crate::source_analysis_context::mask_test_regions;
 
@@ -19,18 +20,59 @@ pub(super) struct SourceMetrics<'a> {
 pub(super) fn measure(prepared: &PreparedPreview) -> Result<SourceMetrics<'_>, String> {
     let config = Config::default();
     let mut file_code_lines = BTreeMap::new();
+    let cache_path = prepared.metrics_cache_path.as_deref();
+    let cached: BTreeMap<String, (usize, String)> = cache_path
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut next = BTreeMap::new();
+    let mut changed = false;
     for file in &prepared.files {
         let source = prepared
             .sources
             .get(&file.path)
             .ok_or_else(|| format!("cannot measure selected source file: {}", file.path))?;
-        file_code_lines.insert(file.path.as_str(), measure_file(file, source, &config)?);
+        let lines = if let Some((lines, digest)) = cached.get(&file.path)
+            && metric_digest(file, source, *lines) == *digest
+        {
+            next.insert(file.path.as_str(), (*lines, digest.clone()));
+            *lines
+        } else {
+            let lines = measure_file(file, source, &config)?;
+            if cache_path.is_some() {
+                next.insert(
+                    file.path.as_str(),
+                    (lines, metric_digest(file, source, lines)),
+                );
+                changed = true;
+            }
+            lines
+        };
+        file_code_lines.insert(file.path.as_str(), lines);
+    }
+    // Keep a single bounded snapshot. Concurrent writers can evict entries,
+    // but readers always validate each selected file against its own source.
+    if let Some(path) = cache_path
+        && (changed || cached.len() != next.len())
+    {
+        let _ = store_metrics(path, &next);
     }
     Ok(SourceMetrics {
         schema_version: 1,
         code_lines: file_code_lines.values().sum(),
         file_code_lines,
     })
+}
+
+fn store_metrics(path: &Path, entries: &BTreeMap<&str, (usize, String)>) -> std::io::Result<()> {
+    let Some(directory) = path.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    std::io::Write::write_all(&mut temporary, &serde_json::to_vec(entries)?)?;
+    temporary.persist(path)?;
+    Ok(())
 }
 
 fn measure_file(file: &SourceFile, source: &str, config: &Config) -> Result<usize, String> {

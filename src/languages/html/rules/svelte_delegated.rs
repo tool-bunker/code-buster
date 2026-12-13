@@ -318,11 +318,8 @@ fn native_input_target(markup: &str) -> Option<(usize, Target)> {
     for attribute in attributes(input.raw) {
         match attribute.name {
             "..." => return None,
-            "id" => {
-                if id.replace(attribute).is_some() {
-                    return None;
-                }
-            }
+            "id" if id.is_some() => return None,
+            "id" => id = Some(attribute),
             _ => {}
         }
     }
