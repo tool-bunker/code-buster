@@ -98,7 +98,7 @@ jobs:
         id: action-review
         uses: ./
         with:
-          version: '1.0.2'
+          version: '1.1.0'
           path: action
           advisory: 'true'
           fail-on-issues: 'false'
