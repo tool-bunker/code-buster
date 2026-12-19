@@ -5,10 +5,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::cycles;
 use crate::architecture_graph;
 use crate::config::Config;
 use crate::dependency_graph::DependencyGraph;
-use crate::findings::{Finding, Severity};
+use crate::findings::{CodeFlowStep, Finding, Severity};
 use crate::model::analysis::PreparedPreview;
 
 pub fn analyze(prepared: &PreparedPreview, graph: &DependencyGraph) -> Vec<Finding> {
@@ -312,10 +313,33 @@ fn csharp_dead_file_findings(
     dead_file_findings(graph, roots, &candidates)
 }
 
-fn cycle_findings(graph: &DependencyGraph) -> Vec<Finding> {
-    cyclic_components(graph)
+// Every member of a cyclic component has a successor inside it. Following
+// the first such edge until a node repeats reproduces the first DFS cycle.
+fn representative_cycle<'a>(
+    graph: &'a DependencyGraph,
+    component: &BTreeSet<&'a str>,
+) -> Option<Vec<&'a str>> {
+    let mut path = Vec::new();
+    let mut positions = BTreeMap::new();
+    let mut node = *component.first()?;
+    loop {
+        let start = positions.insert(node, path.len());
+        path.push(node);
+        if let Some(start) = start {
+            return Some(path.split_off(start));
+        }
+        node = graph
+            .cycle_dependencies(node)
+            .find(|target| component.contains(target))?;
+    }
+}
+
+pub(super) fn cycle_findings(graph: &DependencyGraph) -> Vec<Finding> {
+    let mut components =
+        cycles::cyclic_components(graph.nodes(), |path| graph.cycle_dependencies(path));
+    components.sort_by(|left, right| left.first().cmp(&right.first()));
+    components
         .into_iter()
-        .filter(|component| !component.iter().all(|path| path.ends_with(".cs")))
         .filter(|component| {
             !component
                 .iter()
@@ -328,19 +352,27 @@ fn cycle_findings(graph: &DependencyGraph) -> Vec<Finding> {
         })
         .filter_map(|component| {
             let cycle = representative_cycle(graph, &component)?;
-            let path = cycle.first()?.clone();
+            let code_flow = cycle
+                .windows(2)
+                .map(|pair| CodeFlowStep {
+                    path: pair[0].to_owned(),
+                    line: graph.cycle_edges()[pair[0]][pair[1]],
+                    message: format!("depends on {}", pair[1]),
+                })
+                .collect::<Vec<_>>();
+            let first = code_flow.first()?;
             let module_cycle = component.iter().all(|path| {
                 matches!(
                     extension(path),
                     "dart" | "js" | "jsx" | "py" | "pyw" | "ts" | "tsx"
                 )
             });
-            let represented = cycle.iter().cloned().collect::<BTreeSet<_>>();
+            let represented = cycle.iter().copied().collect::<BTreeSet<_>>();
             let related_files = component
                 .iter()
                 .filter(|path| !represented.contains(*path))
                 .take(20)
-                .cloned()
+                .map(|&path| path.to_owned())
                 .collect::<Vec<_>>();
             let names = cycle.iter().map(|path| basename(path)).collect::<Vec<_>>();
             let unique_names = names.iter().copied().collect::<BTreeSet<_>>();
@@ -364,180 +396,19 @@ fn cycle_findings(graph: &DependencyGraph) -> Vec<Finding> {
                 } else {
                     Severity::Error
                 },
-                path,
-                line: 1,
-                end_line: 1,
+                path: first.path.clone(),
+                line: first.line,
+                end_line: first.line,
                 message: format!("circular dependency: {description}{size_detail}"),
                 confidence: if module_cycle { "medium" } else { "high" }.to_owned(),
                 why: String::new(),
                 suggestion: String::new(),
                 related_files,
                 snippet: String::new(),
-                code_flow: Vec::new(),
+                code_flow,
             })
         })
         .collect()
-}
-
-struct Tarjan<'a> {
-    graph: &'a DependencyGraph,
-    next: usize,
-    indices: BTreeMap<String, usize>,
-    low_links: BTreeMap<String, usize>,
-    stack: Vec<String>,
-    on_stack: BTreeSet<String>,
-    components: Vec<BTreeSet<String>>,
-}
-
-impl Tarjan<'_> {
-    fn connect(&mut self, node: String) {
-        self.indices.insert(node.clone(), self.next);
-        self.low_links.insert(node.clone(), self.next);
-        self.next += 1;
-        self.stack.push(node.clone());
-        self.on_stack.insert(node.clone());
-        self.connect_targets(&node);
-
-        let Some(component) = self.take_root_component(&node) else {
-            return;
-        };
-        if self.is_cyclic_component(&node, &component) {
-            self.components.push(component);
-        }
-    }
-
-    fn connect_targets(&mut self, node: &str) {
-        let targets = self
-            .graph
-            .cycle_dependencies(node)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        for target in targets {
-            self.connect_target(node, target);
-        }
-    }
-
-    fn connect_target(&mut self, node: &str, target: String) {
-        let target_link = if !self.indices.contains_key(&target) {
-            self.connect(target.clone());
-            self.low_links.get(&target).copied()
-        } else if self.on_stack.contains(&target) {
-            self.indices.get(&target).copied()
-        } else {
-            None
-        };
-        let (Some(node_link), Some(target_link)) = (self.low_links.get_mut(node), target_link)
-        else {
-            return;
-        };
-        *node_link = (*node_link).min(target_link);
-    }
-
-    fn take_root_component(&mut self, node: &str) -> Option<BTreeSet<String>> {
-        if self.low_links.get(node)? != self.indices.get(node)? {
-            return None;
-        }
-        let mut component = BTreeSet::new();
-        while let Some(member) = self.stack.pop() {
-            self.on_stack.remove(&member);
-            let is_root = member == node;
-            component.insert(member);
-            if is_root {
-                break;
-            }
-        }
-        Some(component)
-    }
-
-    fn is_cyclic_component(&self, node: &str, component: &BTreeSet<String>) -> bool {
-        component.len() > 1
-            || (component.len() == 1
-                && self
-                    .graph
-                    .cycle_dependencies(node)
-                    .any(|target| target == node))
-    }
-}
-
-fn cyclic_components(graph: &DependencyGraph) -> Vec<BTreeSet<String>> {
-    let mut tarjan = Tarjan {
-        graph,
-        next: 0,
-        indices: BTreeMap::new(),
-        low_links: BTreeMap::new(),
-        stack: Vec::new(),
-        on_stack: BTreeSet::new(),
-        components: Vec::new(),
-    };
-    let nodes = graph.nodes().map(str::to_owned).collect::<Vec<_>>();
-    for node in nodes {
-        if !tarjan.indices.contains_key(&node) {
-            tarjan.connect(node);
-        }
-    }
-    tarjan
-        .components
-        .sort_by(|left, right| left.first().cmp(&right.first()));
-    tarjan.components
-}
-
-fn representative_cycle(
-    graph: &DependencyGraph,
-    component: &BTreeSet<String>,
-) -> Option<Vec<String>> {
-    fn follow(
-        graph: &DependencyGraph,
-        component: &BTreeSet<String>,
-        target: &str,
-        stack: &mut Vec<String>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Option<Vec<String>> {
-        if !component.contains(target) {
-            return None;
-        }
-        if let Some(start) = stack.iter().position(|entry| entry == target) {
-            let mut cycle = stack[start..].to_vec();
-            cycle.push(target.to_owned());
-            return Some(cycle);
-        }
-        if visiting.contains(target) {
-            return None;
-        }
-        visit(graph, component, target, stack, visiting)
-    }
-
-    fn visit(
-        graph: &DependencyGraph,
-        component: &BTreeSet<String>,
-        node: &str,
-        stack: &mut Vec<String>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Option<Vec<String>> {
-        stack.push(node.to_owned());
-        visiting.insert(node.to_owned());
-        let cycle = graph
-            .cycle_dependencies(node)
-            .find_map(|target| follow(graph, component, target, stack, visiting));
-        if cycle.is_some() {
-            return cycle;
-        }
-        stack.pop();
-        visiting.remove(node);
-        None
-    }
-
-    for node in component {
-        if let Some(cycle) = visit(
-            graph,
-            component,
-            node,
-            &mut Vec::new(),
-            &mut BTreeSet::new(),
-        ) {
-            return Some(cycle);
-        }
-    }
-    None
 }
 
 fn architecture_findings(graph: &DependencyGraph, config: &Config) -> Vec<Finding> {
@@ -571,12 +442,13 @@ fn architecture_findings(graph: &DependencyGraph, config: &Config) -> Vec<Findin
             }
             let edge = format!("{source_layer} -> {target_layer}");
             if denied.contains(edge.as_str()) || !allowed.contains(edge.as_str()) {
+                let line = graph.dependency_line(source, target);
                 findings.push(Finding {
                     code: "architecture-forbidden-dependency".to_owned(),
                     severity: Severity::Error,
                     path: source.to_owned(),
-                    line: 1,
-                    end_line: 1,
+                    line,
+                    end_line: line,
                     message: format!("forbidden architecture dependency {edge}"),
                     confidence: "high".to_owned(),
                     why: if denied.contains(edge.as_str()) {
@@ -601,76 +473,51 @@ fn architecture_findings(graph: &DependencyGraph, config: &Config) -> Vec<Findin
     findings
 }
 
-fn architecture_cycle_findings(graph: &DependencyGraph, layers: &[String]) -> Vec<Finding> {
-    fn visit(
-        layer: &str,
-        edges: &BTreeMap<String, BTreeSet<String>>,
-        visited: &mut BTreeSet<String>,
-        visiting: &mut BTreeSet<String>,
-        stack: &mut Vec<String>,
-        emitted: &mut BTreeSet<String>,
-        findings: &mut Vec<Finding>,
-    ) {
-        if visiting.contains(layer) {
-            if let Some(start) = stack.iter().position(|entry| entry == layer) {
-                let mut cycle = stack[start..].to_vec();
-                cycle.push(layer.to_owned());
-                let mut key_parts = cycle[..cycle.len() - 1].to_vec();
-                key_parts.sort();
-                let key = key_parts.join("|");
-                if emitted.insert(key) {
-                    findings.push(Finding {
-                        code: "architecture-layer-cycle".to_owned(),
-                        severity: Severity::Error,
-                        path: "code-buster.toml".to_owned(),
-                        line: 1,
-                        end_line: 1,
-                        message: format!("architecture layer cycle: {}", cycle.join(" -> ")),
-                        confidence: "high".to_owned(),
-                        why: "Layer cycles make dependency direction and ownership ambiguous."
-                            .to_owned(),
-                        suggestion:
-                            "Invert or extract one dependency so the layer graph is acyclic."
-                                .to_owned(),
-                        related_files: Vec::new(),
-                        snippet: String::new(),
-                        code_flow: Vec::new(),
-                    });
-                }
+fn layer_cycle_finding(cycle: &[&str], edges: &architecture_graph::LayerEdges<'_>) -> Finding {
+    // The final hop is the edge that closed this cycle during traversal.
+    let closing = edges[cycle[cycle.len() - 2]][cycle[cycle.len() - 1]];
+    let code_flow = cycle
+        .windows(2)
+        .map(|pair| {
+            let edge = edges[pair[0]][pair[1]];
+            CodeFlowStep {
+                path: edge.source.to_owned(),
+                line: edge.line,
+                message: format!("{} -> {} via {}", pair[0], pair[1], edge.target),
             }
-            return;
-        }
-        if !visited.insert(layer.to_owned()) {
-            return;
-        }
-        visiting.insert(layer.to_owned());
-        stack.push(layer.to_owned());
-        if let Some(targets) = edges.get(layer) {
-            for target in targets {
-                visit(target, edges, visited, visiting, stack, emitted, findings);
-            }
-        }
-        stack.pop();
-        visiting.remove(layer);
+        })
+        .collect();
+    Finding {
+        code: "architecture-layer-cycle".to_owned(),
+        severity: Severity::Error,
+        path: closing.source.to_owned(),
+        line: closing.line,
+        end_line: closing.line,
+        message: format!("architecture layer cycle: {}", cycle.join(" -> ")),
+        confidence: "high".to_owned(),
+        why: "Layer cycles make dependency direction and ownership ambiguous.".to_owned(),
+        suggestion: "Invert or extract one dependency so the layer graph is acyclic.".to_owned(),
+        related_files: vec![closing.target.to_owned()],
+        snippet: String::new(),
+        code_flow,
     }
+}
 
+fn architecture_cycle_findings(graph: &DependencyGraph, layers: &[String]) -> Vec<Finding> {
     let edges = architecture_graph::layer_edges(graph, layers);
     let mut findings = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut visiting = BTreeSet::new();
-    let mut stack = Vec::new();
-    let mut emitted = BTreeSet::new();
-    for layer in layers {
-        visit(
-            layer,
-            &edges,
-            &mut visited,
-            &mut visiting,
-            &mut stack,
-            &mut emitted,
-            &mut findings,
-        );
-    }
+    cycles::visit_cycles(
+        layers.iter().map(String::as_str),
+        |layer| {
+            edges
+                .get(layer)
+                .into_iter()
+                .flat_map(|out| out.keys().copied())
+        },
+        |cycle| {
+            findings.push(layer_cycle_finding(cycle, &edges));
+        },
+    );
     findings
 }
 
@@ -758,12 +605,13 @@ fn mvvm_violation_reason(
 fn emit_mvvm_findings(graph: &DependencyGraph, config: &Config) -> Vec<Finding> {
     let mut findings = Vec::new();
     collect_mvvm_violations(graph, config, |violation| {
+        let line = graph.dependency_line(violation.source.path, violation.target.path);
         findings.push(Finding {
             code: "mvvm-forbidden-dependency".to_owned(),
             severity: Severity::Error,
             path: violation.source.path.to_owned(),
-            line: 1,
-            end_line: 1,
+            line,
+            end_line: line,
             message: format!(
                 "{} must not depend on {}",
                 mvvm_label(violation.source.layer),
@@ -866,7 +714,7 @@ fn mvvm_label(layer: MvvmLayer) -> &'static str {
     }
 }
 
-fn dead_file_findings(
+pub(super) fn dead_file_findings(
     graph: &DependencyGraph,
     roots: &BTreeSet<String>,
     eligible_nodes: &[String],
@@ -905,7 +753,10 @@ fn dead_file_findings(
         .collect()
 }
 
-fn reachable_from(graph: &DependencyGraph, roots: &BTreeSet<String>) -> BTreeSet<String> {
+pub(crate) fn reachable_from(
+    graph: &DependencyGraph,
+    roots: &BTreeSet<String>,
+) -> BTreeSet<String> {
     let mut reachable = BTreeSet::new();
     let mut pending = roots
         .iter()
@@ -1171,12 +1022,14 @@ mod tests {
         let edges = BTreeMap::from([(path.clone(), BTreeSet::new())]);
         let graph = DependencyGraph::from_edges(
             edges,
-            BTreeMap::from([(path.clone(), BTreeSet::from([path.clone()]))]),
+            BTreeMap::from([(path.clone(), BTreeMap::from([(path.clone(), 7)]))]),
             BTreeMap::new(),
         );
 
         let findings = cycle_findings(&graph);
 
+        assert_eq!(findings[0].line, 7);
+        assert_eq!(findings[0].code_flow[0].line, 7);
         assert_eq!(
             findings
                 .iter()
@@ -1198,7 +1051,16 @@ mod tests {
                 BTreeSet::from(["package/__init__.py".to_owned()]),
             ),
         ]);
-        let graph = DependencyGraph::from_edges(edges.clone(), edges, BTreeMap::new());
+        let cycle_edges = edges
+            .iter()
+            .map(|(source, targets)| {
+                (
+                    source.clone(),
+                    targets.iter().map(|target| (target.clone(), 1)).collect(),
+                )
+            })
+            .collect();
+        let graph = DependencyGraph::from_edges(edges, cycle_edges, BTreeMap::new());
 
         let findings = cycle_findings(&graph);
 
@@ -1257,7 +1119,15 @@ mod tests {
         let finding = &findings[0];
         assert_eq!(finding.code, "cycle");
         assert_eq!(finding.path, "a.ts");
-        assert_eq!((finding.line, finding.end_line), (1, 1));
+        assert_eq!((finding.line, finding.end_line), (2, 2));
+        assert_eq!(
+            finding
+                .code_flow
+                .iter()
+                .map(|step| (step.path.as_str(), step.line))
+                .collect::<Vec<_>>(),
+            [("a.ts", 2), ("c.ts", 1), ("b.ts", 1)]
+        );
         assert_eq!(finding.severity, Severity::Warn);
         assert_eq!(finding.confidence, "medium");
         assert_eq!(

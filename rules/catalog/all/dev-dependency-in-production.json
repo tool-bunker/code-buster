@@ -1,0 +1,42 @@
+{
+  "id": "dev-dependency-in-production",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review development dependency in production",
+  "title": "Review a development dependency imported by production code",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A build or installation that omits development dependencies may fail to resolve this import.",
+  "suggestion": "Check how the package is built and deployed. If the import is required in production, declare the package as a runtime dependency.",
+  "version": 5,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "dead"
+  ],
+  "implementation": "src/graph/export_analysis/production.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "rust",
+    "dart"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Recognizes Vite serve aliases with a literal empty build replacement and direct imports used only in Alchemy stack secrets. Custom build logic, environment overrides and deployment wrappers may change what is shipped.",
+    "Recognizes conventional Vite client entry graphs and static SvelteKit routes and libraries with SSR disabled. Preserves visible server and shared imports. Dynamic build settings, component chains and custom aliases can affect results.",
+    "Recognizes direct npm build, test, lint and typecheck commands in tooling directories and their directly imported tooling helpers. Shell wrappers, computed paths and conditional bundler aliases may be unresolved.",
+    "For npm, ignores benchmark modules and named helpers imported by tests unless runtime imports, configured entries or literal package entry points select them.",
+    "Runs in cb dead for explicitly private npm, Cargo and Dart packages. Groups visible imports at the development dependency declaration.",
+    "Checks common application paths and literal JavaScript imports. Skips npm workspace roots, explicit type imports and declaration files. Bundling and build-time use may be intentional.",
+    "Checks Rust use and extern crate imports under src outside recognized test scopes, and Dart package directives under lib and bin. Cannot resolve all aliases, conditional compilation or custom entry points."
+  ]
+}

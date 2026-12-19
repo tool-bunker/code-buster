@@ -3,7 +3,7 @@ use crate::trivial_wrappers::matching_delimiter;
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub(super) fn top_level_declarations(
+pub(crate) fn top_level_declarations(
     structure: &str,
 ) -> impl Iterator<Item = (&str, usize, usize)> {
     let mut scanned = 0;

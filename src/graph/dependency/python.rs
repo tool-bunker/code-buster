@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 pub(super) fn python_graph(
     sources: Option<&super::LanguageSources<'_>>,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -21,12 +21,11 @@ pub(super) fn python_graph(
                         resolve_python_import(path, statement.from, name, sources)
                         && target != *path
                     {
-                        sites.record(path, &target, offset);
-                        dependencies.insert(target);
+                        dependencies.insert(sites.record(path, &target, offset));
                     }
                 }
             }
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }
@@ -49,6 +48,15 @@ impl<'a> PythonImport<'a> {
                 (self.from.is_some() || name != "*").then_some((name, start))
             })
     }
+}
+
+pub(crate) fn python_module_imports(
+    masked: &str,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    PYTHON_IMPORT
+        .find_iter(masked)
+        .filter(|item| !item.as_str().starts_with([' ', '\t']))
+        .map(|item| item.range())
 }
 
 fn python_imports(source: &str) -> impl Iterator<Item = PythonImport<'_>> {
@@ -169,7 +177,7 @@ struct PythonSourceMasker<'a> {
     masked: Vec<u8>,
     state: PythonMaskState,
     index: usize,
-    preserve_comment_markers: bool,
+    preserve_markers: bool,
 }
 
 impl<'a> PythonSourceMasker<'a> {
@@ -179,7 +187,7 @@ impl<'a> PythonSourceMasker<'a> {
             masked: source.as_bytes().to_vec(),
             state: PythonMaskState::Code,
             index: 0,
-            preserve_comment_markers: false,
+            preserve_markers: false,
         }
     }
 
@@ -202,7 +210,7 @@ impl<'a> PythonSourceMasker<'a> {
     fn advance_code(&mut self) {
         match self.bytes[self.index] {
             b'#' => {
-                if !self.preserve_comment_markers {
+                if !self.preserve_markers {
                     self.masked[self.index] = b' ';
                 }
                 self.state = PythonMaskState::Comment;
@@ -216,7 +224,8 @@ impl<'a> PythonSourceMasker<'a> {
     fn begin_quoted(&mut self, delimiter: u8) {
         let triple_quoted = self.bytes[self.index..].starts_with(&[delimiter; 3]);
         let width = if triple_quoted { 3 } else { 1 };
-        self.masked[self.index..self.index + width].fill(b' ');
+        let start = self.index + usize::from(self.preserve_markers);
+        self.masked[start..self.index + width].fill(b' ');
         self.state = if triple_quoted {
             PythonMaskState::TripleQuoted { delimiter }
         } else {
@@ -282,9 +291,11 @@ pub(crate) fn mask_python_strings_and_comments(source: &str) -> String {
     PythonSourceMasker::new(source).mask()
 }
 
-pub(crate) fn python_source_with_comment_markers(source: &str) -> String {
+// Retain the opening quote and comment marker so standalone statements
+// keep their indentation while string continuations stay masked.
+pub(crate) fn python_source_with_markers(source: &str) -> String {
     let mut masker = PythonSourceMasker::new(source);
-    masker.preserve_comment_markers = true;
+    masker.preserve_markers = true;
     masker.mask()
 }
 

@@ -130,12 +130,21 @@ enum CommentScanState {
     Raw { width: usize },
 }
 
+struct Interpolation {
+    literal: CommentScanState,
+    width: usize,
+    depth: usize,
+}
+
 pub(super) struct CommentScanner {
     characters: Vec<char>,
     result: String,
     state: CommentScanState,
     index: usize,
     mask_strings: bool,
+    keep_expressions: bool,
+    brace_width: usize,
+    expressions: Vec<Interpolation>,
 }
 
 impl CommentScanner {
@@ -146,6 +155,9 @@ impl CommentScanner {
             state: CommentScanState::Code,
             index: 0,
             mask_strings: false,
+            keep_expressions: false,
+            brace_width: 0,
+            expressions: Vec::new(),
         }
     }
 
@@ -155,10 +167,20 @@ impl CommentScanner {
         scanner.scan()
     }
 
+    pub(super) fn dependency_mask(source: &str) -> String {
+        let mut scanner = Self::new(source);
+        scanner.mask_strings = true;
+        scanner.keep_expressions = true;
+        scanner.scan()
+    }
+
     fn scan(mut self) -> String {
         while self.index < self.characters.len() {
             let character = self.characters[self.index];
             let next = self.characters.get(self.index + 1).copied();
+            if self.keep_expressions && self.interpolation_boundary(character, next) {
+                continue;
+            }
             match self.state {
                 CommentScanState::Code => self.scan_code(character, next),
                 CommentScanState::BlockComment => self.scan_block_comment(character, next),
@@ -172,6 +194,60 @@ impl CommentScanner {
             self.index += 1;
         }
         self.result
+    }
+
+    // Keep expressions executable without exposing the surrounding literal.
+    // The stack lets nested strings and comments reuse the normal scanner.
+    fn interpolation_boundary(&mut self, character: char, next: Option<char>) -> bool {
+        match self.state {
+            CommentScanState::Code => self.expression_brace(character),
+            CommentScanState::Quoted { delimiter: '"', .. } | CommentScanState::Raw { .. }
+                if character == '{' && self.brace_width > 0 =>
+            {
+                let width = self.brace_width;
+                if !matches!(self.state, CommentScanState::Raw { .. }) && next == Some('{') {
+                    self.result.push_str("  ");
+                    self.index += 2;
+                    return true;
+                }
+                if !self.characters[self.index..]
+                    .get(..width)
+                    .is_some_and(|run| run.iter().all(|&c| c == '{'))
+                {
+                    return false;
+                }
+                self.expressions.push(Interpolation {
+                    literal: self.state,
+                    width,
+                    depth: 0,
+                });
+                self.state = CommentScanState::Code;
+                self.result.extend(std::iter::repeat_n(' ', width));
+                self.index += width;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn expression_brace(&mut self, character: char) -> bool {
+        let Some(expression) = self.expressions.last_mut() else {
+            return false;
+        };
+        match character {
+            '{' => expression.depth += 1,
+            '}' if expression.depth > 0 => expression.depth -= 1,
+            '}' => {
+                self.state = expression.literal;
+                self.brace_width = expression.width;
+                self.expressions.pop();
+                self.result.push(' ');
+                self.index += 1;
+                return true;
+            }
+            _ => {}
+        }
+        false
     }
 
     fn push_quoted(&mut self, character: char) {
@@ -287,6 +363,16 @@ impl CommentScanner {
     }
 
     fn scan_double_quote(&mut self) {
+        let prefix = &self.characters[..self.index];
+        if self.keep_expressions {
+            self.brace_width = prefix
+                .strip_suffix(&['@'])
+                .unwrap_or(prefix)
+                .iter()
+                .rev()
+                .take_while(|&&ch| ch == '$')
+                .count();
+        }
         let width = self.characters[self.index..]
             .iter()
             .take_while(|candidate| **candidate == '"')
@@ -300,7 +386,8 @@ impl CommentScanner {
         } else {
             self.state = CommentScanState::Quoted {
                 delimiter: '"',
-                verbatim: self.index > 0 && self.characters[self.index - 1] == '@',
+                verbatim: prefix.ends_with(&['@'])
+                    || (self.keep_expressions && prefix.ends_with(&['@', '$'])),
             };
         }
     }

@@ -464,3 +464,22 @@ fn distinguishes_string_identity_from_boolean_string_methods() {
         vec![2]
     );
 }
+
+#[test]
+fn package_cycle_returns_to_first_package_after_a_shorter_back_edge() {
+    let sources = BTreeMap::from([
+        ("Parent.java", "package app;\nimport app.a.A;"),
+        ("A.java", "package app.a;\nimport static app.b.B.run;"),
+        ("B.java", "package app.b;\nimport app.c.*;\nimport app.d.D;"),
+        ("C.java", "package app.c;\nimport app.b.B;"),
+        ("D.java", "package app.d;\nimport app.a.A;"),
+    ]);
+    let findings = super::packages::package_cycles(&sources);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].path, "app/a");
+    assert_eq!(
+        findings[0].message,
+        "package cycle: app.a -> app.b -> app.d -> app.a (4 modules in strongly connected component)"
+    );
+    assert_eq!(findings[0].related_files, ["app/c"]);
+}

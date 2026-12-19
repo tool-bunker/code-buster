@@ -26,19 +26,8 @@ pub(super) fn classify(discovery: &mut Discovery) -> Result<(), String> {
     };
     let inventory = &mut discovery.inventory;
     if !discovery.config.include_tests && !discovery.config.include_all {
-        inventory.files.retain(|file| {
-            if inferred.contains(&file.path) {
-                inventory.excluded_source_files.push(file.clone());
-                false
-            } else {
-                true
-            }
-        });
+        exclude_tests(inventory, &inferred);
         inventory.sources.retain(|path, _| !inferred.contains(path));
-        if !inferred.is_empty() {
-            *inventory.coverage.entry("selected".to_owned()).or_default() -= inferred.len();
-            *inventory.coverage.entry("test".to_owned()).or_default() += inferred.len();
-        }
     }
     inventory.inferred_test_files = inferred;
     Ok(())
@@ -139,6 +128,98 @@ fn is_script(path: &str) -> bool {
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "svelte" | "vue" | "html"
         )
     )
+}
+
+// Use a single walk with the same exclusions as --include-tests. Keep the
+// requested configuration for the graph, cache, report and other dead rules.
+pub(super) fn include_import_sources(
+    config: &mut Config,
+    defaults: RepositoryDefaults,
+    collect: bool,
+) -> Option<Config> {
+    if !collect || config.include_tests || config.include_all {
+        apply_repository_defaults(config, defaults);
+        return None;
+    }
+    let mut report = config.clone();
+    config.include_tests = true;
+    apply_repository_defaults(
+        config,
+        defaults.with_tests(config.include_examples, config.include_vendored),
+    );
+    apply_repository_defaults(&mut report, defaults);
+    Some(report)
+}
+
+fn exclude_tests(inventory: &mut Inventory, paths: &BTreeSet<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    inventory.files.retain(|file| {
+        if paths.contains(&file.path) {
+            inventory.excluded_source_files.push(file.clone());
+            false
+        } else {
+            true
+        }
+    });
+    *inventory.coverage.entry("selected".to_owned()).or_default() -= paths.len();
+    *inventory.coverage.entry("test".to_owned()).or_default() += paths.len();
+}
+
+pub(super) fn collect_import_sources(
+    discovery: &mut Discovery,
+    tests: &mut BTreeMap<String, String>,
+    report: Option<Config>,
+) -> Result<(), String> {
+    let evidence_only = report.is_some();
+    if let Some(config) = report {
+        discovery.ignores = compile_patterns(&config.ignore_patterns)?;
+        discovery.config = config;
+    }
+    let paths = discovery
+        .inventory
+        .files
+        .iter()
+        .filter(|file| import_test(discovery, &file.path))
+        .map(|file| file.path.clone())
+        .collect::<BTreeSet<_>>();
+    let inventory = &mut discovery.inventory;
+    if evidence_only {
+        inventory.selected_test_files.clear();
+        exclude_tests(inventory, &paths);
+        // Diagnostics for files discarded entirely cannot affect scan completeness.
+        inventory
+            .diagnostics
+            .retain(|d| !paths.contains(&d.path) || import_evidence(&d.path));
+    }
+    for path in paths {
+        let source = if evidence_only {
+            inventory.sources.remove(&path)
+        } else {
+            inventory.sources.get(&path).cloned()
+        };
+        if let Some(source) = source
+            && import_evidence(&path)
+        {
+            tests.insert(path, source);
+        }
+    }
+    Ok(())
+}
+
+fn import_evidence(path: &str) -> bool {
+    is_script(path) || path.ends_with(".rs") || path.ends_with(".dart")
+}
+
+pub(super) fn excluded_component(discovery: &Discovery, path: &str) -> bool {
+    is_test(discovery, path) || import_test(discovery, path)
+}
+
+fn import_test(discovery: &Discovery, path: &str) -> bool {
+    discovery.inventory.selected_test_files.contains(path)
+        || (discovery.overrides.matches(path).is_none()
+            && patterns::matches_prefixes(path, &discovery.ignores))
 }
 
 fn is_test(discovery: &Discovery, path: &str) -> bool {

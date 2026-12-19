@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Architecture boundaries keep dependency direction and ownership explicit.",
   "suggestion": "Move, invert, or extract the dependency to satisfy declared policy.",
-  "version": 4,
+  "version": 6,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Repeated references to the same target file use the first resolved site. Java and C# match local type names without resolving namespaces.",
     "Bare Rust imports require a local module declaration in the importing file. Aliases, re-exports and macro-generated modules may be unresolved.",
     "Evaluates repository-local source and manifest evidence; external consumers and dynamic reflection are not resolved."
   ]

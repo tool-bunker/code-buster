@@ -25,6 +25,12 @@ use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+pub(crate) use syntax::java_source_without_comments as java_references;
+
+pub(crate) fn java_structure(source: &str) -> String {
+    syntax::mask_quoted_text(&syntax::java_source_without_comments(source))
+}
+
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let sources = context
         .sources()

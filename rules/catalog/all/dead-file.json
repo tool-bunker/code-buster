@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A source file is not reachable from configured entry points.",
   "suggestion": "Remove the file, add an entry point, or add the missing dependency edge.",
-  "version": 13,
+  "version": 17,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,12 +26,16 @@
     "csharp",
     "dart",
     "lua",
-    "python"
+    "python",
+    "javascript",
+    "typescript"
   ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
     "Checks Dart, Python, Lua, and C# when csharp_dead_code is enabled.",
-    "Rust and JavaScript/TypeScript dependency edges do not establish that an unreferenced file is unused. Those languages remain available for dependency graph analysis, not dead-file findings."
+    "Rust dependency edges alone do not establish that an unreferenced file is unused.",
+    "JavaScript and TypeScript run only in cb dead for private packages with explicit entry points, resolved imports and no manifest entry surfaces. Only selected production files under entry directories are candidates. Configure every runtime entry point.",
+    "Reusable Dart test libraries under lib can provide reachable public test functions even when their filenames end in _tests.dart."
   ]
 }

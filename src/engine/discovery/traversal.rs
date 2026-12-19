@@ -186,12 +186,14 @@ impl Discovery {
         let forced_generated = configured == Some(SourceRole::Generated);
         let extension = extension(path);
         let Some(language) = self.language_for_path(path, extension) else {
+            self.collect_component(path, relative, git_rules, configured)?;
             self.record_unrecognized_extension(extension);
             return Ok(());
         };
 
+        let role = configured.unwrap_or_else(|| source_file_role(path, relative, &self.policy));
         let exclusion_reason = (!forced_production)
-            .then(|| self.exclusion_reason(path, relative, git_rules, configured))
+            .then(|| self.exclusion_reason(relative, git_rules, role))
             .flatten();
         let unchanged = self
             .scope
@@ -236,6 +238,45 @@ impl Discovery {
             vendored,
             exclude_generated.then_some(generated),
         );
+        if role == SourceRole::Test {
+            for output in self
+                .outputs()
+                .filter(|output| output.sources.contains_key(relative))
+            {
+                output.selected_test_files.insert(relative.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    // Vue is reference evidence only. Keep it out of selected file and line counts.
+    fn collect_component(
+        &mut self,
+        path: &Path,
+        relative: &str,
+        git_rules: &[GitIgnoreRule],
+        configured: Option<SourceRole>,
+    ) -> Result<(), String> {
+        if self.component_sources.is_none() || !extension(path).eq_ignore_ascii_case("vue") {
+            return Ok(());
+        }
+        let role = configured.unwrap_or_else(|| source_file_role(path, relative, &self.policy));
+        let forced = configured == Some(SourceRole::Production);
+        if !forced
+            && (role == SourceRole::Generated
+                || self.exclusion_reason(relative, git_rules, role).is_some())
+        {
+            return Ok(());
+        }
+        let bytes = fs::read(path)
+            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        let generated = GeneratedEvidence::from_bytes(relative, extension(path), &bytes);
+        if !self.should_exclude_generated(relative, git_rules, forced, false, generated)
+            && !self.should_exclude_bundled_vendor(relative, forced, &bytes)
+            && let Some(components) = &mut self.component_sources
+        {
+            components.insert(relative.to_owned(), decode_source(bytes, relative).0);
+        }
         Ok(())
     }
 
@@ -312,7 +353,8 @@ impl Discovery {
         !forced_production
             && SourceRole::Vendored.excluded(&self.config)
             && (has_bundled_vendor_header(bytes)
-                || has_bundled_typescript_library_header(relative, bytes))
+                || has_bundled_typescript_library_header(relative, bytes)
+                || bundled_icons::matches(relative, bytes))
     }
 
     fn should_exclude_generated(
@@ -331,15 +373,13 @@ impl Discovery {
 
     fn exclusion_reason(
         &self,
-        path: &Path,
         relative: &str,
         git_rules: &[GitIgnoreRule],
-        configured: Option<SourceRole>,
+        role: SourceRole,
     ) -> Option<&'static str> {
         if is_git_ignored(relative, false, git_rules) {
             return Some("git_ignored");
         }
-        let role = configured.unwrap_or_else(|| source_file_role(path, relative, &self.policy));
         let ignored_by_role = role.excluded(&self.config);
         let ignored_by_policy = ignored_by_role
             || matches_prefixes(relative, &self.ignores)
@@ -431,18 +471,27 @@ impl Discovery {
             return Ok(result);
         }
 
-        let entries = fs::read_dir(directory)
-            .map_err(|error| format!("failed to read {}: {error}", directory.display()))?;
+        let Some(entries) = existing_excluded(fs::read_dir(directory))
+            .map_err(|error| format!("failed to read {}: {error}", directory.display()))?
+        else {
+            return Ok(result);
+        };
         for entry in entries {
-            let entry = entry.map_err(|error| {
+            let Some(entry) = existing_excluded(entry).map_err(|error| {
                 format!(
                     "failed to read entry under {}: {error}",
                     directory.display()
                 )
-            })?;
-            let kind = entry.file_type().map_err(|error| {
+            })?
+            else {
+                continue;
+            };
+            let Some(kind) = existing_excluded(entry.file_type()).map_err(|error| {
                 format!("failed to inspect {}: {error}", entry.path().display())
-            })?;
+            })?
+            else {
+                continue;
+            };
             if kind.is_dir() {
                 result.directories.push(entry.path());
             } else if kind.is_file()
@@ -464,6 +513,15 @@ impl Discovery {
     }
 }
 
+// Build tools can remove a queued directory before the coverage walk reaches
+// it. Only excluded entries may disappear without invalidating the scan.
+fn existing_excluded<T>(entry: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match entry {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 impl Inventory {
     fn record_selected(
         &mut self,
@@ -473,7 +531,6 @@ impl Inventory {
         diagnostic: Option<ProcessingDiagnostic>,
     ) {
         if let Some(diagnostic) = diagnostic {
-            self.record("malformed_encoding");
             self.diagnostics.push(diagnostic);
         }
         self.record("selected");
@@ -558,5 +615,39 @@ impl ExcludedDirectory {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excluded_directory_removed_after_enumeration_is_not_a_scan_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let disappearing = root.path().join("temporary");
+        fs::create_dir(&disappearing).unwrap();
+        let mut discovery = Discovery::new(
+            Config::defaults(root.path().to_owned()),
+            languages::select("auto", &[]).unwrap(),
+            RepositoryPolicy::default(),
+            None,
+            RepositoryDirectoryCache::default(),
+            false,
+        )
+        .unwrap();
+        fs::remove_dir(&disappearing).unwrap();
+        discovery
+            .count_excluded_directory(&disappearing, "generated")
+            .unwrap();
+        assert!(discovery.inventory.coverage.is_empty());
+        // A selected directory must still be readable.
+        assert!(discovery.directory_entries(&disappearing).is_err());
+        fs::write(&disappearing, "replaced with a file").unwrap();
+        assert!(
+            discovery
+                .count_excluded_directory(&disappearing, "generated")
+                .is_err()
+        );
     }
 }

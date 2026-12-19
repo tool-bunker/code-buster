@@ -9,7 +9,7 @@ use toml::Value as TomlValue;
 use crate::dependency_graph::DependencyGraph;
 use crate::discovery::is_builtin_production_path;
 use crate::findings::{Finding, Severity};
-use crate::model::analysis::PreparedPreview;
+use crate::model::analysis::{PreparedPreview, is_tooling_source_path};
 use crate::source_analysis_context::SourceAnalysisContext;
 
 pub fn analyze(
@@ -38,12 +38,14 @@ fn production_imports_test_code(
         .map(|file| file.path.as_str())
         .collect::<BTreeSet<_>>();
     let mut findings = Vec::new();
-    for (source, targets) in graph.excluded_imports() {
-        if !graph.contains(source) || excluded.contains(source.as_str()) {
+    for (source, targets) in graph.dependency_lines() {
+        let source = source.as_ref();
+        if !graph.contains(source) || excluded.contains(source) {
             continue;
         }
         for (target, &line) in targets {
-            if !excluded.contains(target.as_str())
+            let target = target.as_ref();
+            if !excluded.contains(target)
                 || is_intentional_test_dependency(prepared, source, target)
             {
                 continue;
@@ -76,19 +78,13 @@ fn is_intentional_test_dependency(
 ) -> bool {
     let source = prepared.sources.get(source_path).map(String::as_str);
     is_tooling_source_path(source_path)
+        || is_test_runner_config(source_path)
         || is_test_command_entrypoint(source_path)
         || is_test_command_entrypoint(target_path)
         || feature_gates_test_support(target_path, source)
         || imports_test_support_only_from_test_apis(source_path, target_path, source)
         || explicitly_exports_test_support(source_path, target_path, source)
         || exports_rust_test_attribute(source_path, target_path, source)
-}
-fn is_tooling_source_path(source_path: &str) -> bool {
-    Path::new(source_path).components().any(|component| {
-        component.as_os_str().to_str().is_some_and(|segment| {
-            matches!(segment, "devscripts" | "scripts" | "tools" | "tooling")
-        })
-    })
 }
 
 fn exports_rust_test_attribute(source_path: &str, target_path: &str, source: Option<&str>) -> bool {
@@ -118,6 +114,17 @@ fn exports_rust_test_attribute(source_path: &str, target_path: &str, source: Opt
                 .name("name")
                 .is_some_and(|name| name.as_str() == module)
         })
+}
+
+fn is_test_runner_config(source: &str) -> bool {
+    let path = Path::new(source);
+    matches!(
+        path.file_stem().and_then(|stem| stem.to_str()),
+        Some("jest.config" | "vitest.config")
+    ) && matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts")
+    )
 }
 
 fn is_test_command_entrypoint(source_path: &str) -> bool {

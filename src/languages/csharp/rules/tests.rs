@@ -439,3 +439,22 @@ fn reports_weak_identity_lock_targets() {
         vec![5, 6, 7, 8]
     );
 }
+
+#[test]
+fn dependency_mask_preserves_expression_offsets_in_interpolated_strings() {
+    let source = concat!(
+        r#"var regular = $"é {{Hidden}} {new Order { Id = Format("Hidden") }}";"#,
+        "\r\n",
+        r#"var nested = $@"Hidden {Wrap($"{User.Name}")} {{Hidden}}";"#,
+        "\n",
+        r#"var raw = $$"""Hidden {Hidden} {{Product.Id /* Hidden */}}""";"#,
+        "\n",
+        r#"var after = new Customer();"#,
+    );
+    let code = super::code_mask(source);
+    assert_eq!(code.len(), source.len());
+    assert!(!code.contains("Hidden"));
+    for token in ["Order", "Format", "User", "Product", "Customer"] {
+        assert_eq!(code.find(token), source.find(token), "{token}");
+    }
+}

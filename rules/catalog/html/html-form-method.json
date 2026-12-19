@@ -9,7 +9,7 @@
   "legacyGroup": "nim-style",
   "why": "This frontend construct can weaken accessibility, security, or maintainability.",
   "suggestion": "Use the safer accessible frontend pattern described by the rule.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -28,6 +28,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions.",
+    "Skips Thymeleaf fragment replacements. Recognizes simple inline document.querySelector submit listeners, Svelte legacy preventDefault imports, submit modifiers, inline arrows and direct bindings to local handlers that immediately prevent the default action on their event parameter. Indirect or conditional handling may still need review."
   ]
 }

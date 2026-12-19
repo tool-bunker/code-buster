@@ -9,8 +9,8 @@
   "legacyGroup": "core",
   "why": "Re-export facades can hide ownership and increase coupling.",
   "suggestion": "Keep the facade intentional and documented, or import the owner directly.",
-  "version": 2,
-  "semanticMaturity": "text",
+  "version": 4,
+  "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
     "maintainability"
@@ -32,6 +32,7 @@
   "languageVersions": [],
   "limitations": [
     "Runs only for the explicit dead-code command.",
-    "The rule recognizes single-line explicit re-export syntax and does not resolve whether a facade is architecturally intentional."
+    "Recognizes explicit Rust pub use, Dart export and JavaScript or TypeScript re-exports, including multiline and type-only forms. Comments and string contents are excluded. The rule cannot determine whether a facade is intentional.",
+    "Groups forwarding statements by file and lists additional locations in related_files."
   ]
 }

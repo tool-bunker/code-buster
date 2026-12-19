@@ -1,0 +1,33 @@
+{
+  "id": "unstable-dependency",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review dependency direction",
+  "title": "Review dependency direction",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A widely used module depends on a private module with many dependencies, exposing its consumers to changes in implementation details.",
+  "suggestion": "Consider moving implementation wiring to the caller or injecting a narrow interface. Review intentional facades before changing them.",
+  "version": 2,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "graph"
+  ],
+  "packs": [
+    "dependency-structure"
+  ],
+  "implementation": "src/rule_packs/445-dependency-structure.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires at least five importers and at most two local dependencies. Reports direct targets with one importer, at least eight dependencies and no direct edge back. Groups targets per source.",
+    "Instability describes graph connectivity. It does not measure historical change frequency.",
+    "Uses resolved eager file dependencies among selected files. Go package imports are excluded. Rust requires an explicit use at the recorded edge location. External and unresolved dependencies are invisible."
+  ]
+}

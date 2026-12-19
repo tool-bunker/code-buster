@@ -6,6 +6,16 @@ use serde::Serialize;
 
 use super::config::Config;
 
+pub(crate) fn is_tooling_source_path(source_path: &str) -> bool {
+    std::path::Path::new(source_path)
+        .components()
+        .any(|component| {
+            component.as_os_str().to_str().is_some_and(|segment| {
+                matches!(segment, "devscripts" | "scripts" | "tools" | "tooling")
+            })
+        })
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SourceFile {
     pub path: String,
@@ -55,6 +65,7 @@ pub struct PreparedPreview {
     pub files: Vec<SourceFile>,
     pub excluded_source_files: Vec<SourceFile>,
     pub sources: BTreeMap<String, String>,
+    pub(crate) selected_test_files: BTreeSet<String>,
     pub(crate) inferred_test_files: BTreeSet<String>,
     pub coverage: BTreeMap<String, usize>,
     pub language_versions: BTreeMap<String, String>,

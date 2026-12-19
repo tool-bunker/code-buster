@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Unused public declarations expand API surface and maintenance burden.",
   "suggestion": "Remove it, make it private, or document external/framework use.",
-  "version": 2,
+  "version": 5,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -30,7 +30,10 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "TypeScript declaration files (.d.ts, .d.mts, .d.cts) provide references but are excluded as candidates. Literal bracket reads count for resolved relative namespace imports and simple const bindings to await import() or require(). Computed keys, shadowing and indirect aliases are not resolved.",
     "Runs only for the explicit dead-code command.",
-    "The rule analyzes explicit Rust and JavaScript-family exports only in repositories marked private, and repository-local references cannot prove external API use."
+    "The rule analyzes explicit Rust and JavaScript-family exports only in repositories marked private, and repository-local references cannot prove external API use.",
+    "Checks named declarations in private Rust and JavaScript-family packages. Comments and string contents are excluded. Default exports, reflection and dynamic lookups cannot be resolved by identifier counts.",
+    "Named imports in Svelte scripts and literal destructured imports count as references. Automatic language selection also reads eligible Vue scripts as reference evidence. Recognizes standard SvelteKit route exports under src/routes in packages declaring @sveltejs/kit. Identifier matching does not resolve every alias, namespace or dynamic import."
   ]
 }

@@ -1,3 +1,5 @@
+mod pruning;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -12,7 +14,8 @@ use crate::findings::{CodeFlowStep, Finding, Severity};
 use crate::model::analysis::PreparedPreview;
 use crate::options::PreviewOptions;
 
-const CACHE_SCHEMA_VERSION: u64 = 4;
+const FINDINGS_CACHE_SCHEMA_VERSION: u64 = 6;
+const GRAPH_CACHE_SCHEMA_VERSION: u64 = 8;
 const STYLE_CONFIG_NAMES: [&str; 7] = [
     ".prettierrc",
     ".prettierrc.json",
@@ -61,6 +64,7 @@ pub(crate) struct AnalysisCache<'source> {
     directory: PathBuf,
     finding_inputs: Option<FindingCacheInputs<'source>>,
     source_fingerprint: Option<[u8; 32]>,
+    graph_path: Option<PathBuf>,
     finding_paths: BTreeMap<String, PathBuf>,
     pub graph_hit: bool,
     pub findings_hit: bool,
@@ -78,6 +82,7 @@ impl<'source> AnalysisCache<'source> {
             directory,
             finding_inputs: None,
             source_fingerprint: None,
+            graph_path: None,
             finding_paths: BTreeMap::new(),
             graph_hit: false,
             findings_hit: false,
@@ -104,9 +109,11 @@ impl<'source> AnalysisCache<'source> {
         if !self.enabled {
             return DependencyGraph::build(prepared);
         }
-        let key = self.cache_key(prepared, "graph", false);
+        let key = self.cache_key(prepared, "graph");
         let path = self.directory.join(format!("graph-{key}.json"));
         if let Some(graph) = load_graph(&path) {
+            pruning::refresh(&path);
+            self.graph_path = Some(path);
             self.graph_hit = true;
             return (graph, BTreeMap::new());
         }
@@ -128,6 +135,7 @@ impl<'source> AnalysisCache<'source> {
                 return None;
             }
         };
+        pruning::refresh(&path);
         self.findings_hit = true;
         Some(findings)
     }
@@ -146,7 +154,7 @@ impl<'source> AnalysisCache<'source> {
         store_value(
             &path,
             &json!({
-                "schemaVersion": CACHE_SCHEMA_VERSION,
+                "schemaVersion": FINDINGS_CACHE_SCHEMA_VERSION,
                 "kind": "findings",
                 "entries": entries,
             }),
@@ -158,30 +166,36 @@ impl<'source> AnalysisCache<'source> {
             return path.clone();
         }
         let kind = format!("findings-family:{family}");
-        let key = self.cache_key(prepared, &kind, true);
+        let key = self.cache_key(prepared, &kind);
         let path = self.directory.join(format!("findings-{key}.json"));
         self.finding_paths.insert(family.to_owned(), path.clone());
         path
     }
 
-    fn cache_key(
-        &mut self,
-        prepared: &PreparedPreview,
-        kind: &str,
-        include_finding_inputs: bool,
-    ) -> String {
+    fn cache_key(&mut self, prepared: &PreparedPreview, kind: &str) -> String {
         let source_fingerprint = *self
             .source_fingerprint
             .get_or_insert_with(|| fingerprint_sources(prepared));
         let material = cache_material(&prepared.config, kind);
         let mut hasher = Sha256::new();
         hash_bytes(&mut hasher, b"schema");
-        hash_bytes(&mut hasher, &CACHE_SCHEMA_VERSION.to_le_bytes());
+        let schema = if kind == "graph" {
+            GRAPH_CACHE_SCHEMA_VERSION
+        } else {
+            FINDINGS_CACHE_SCHEMA_VERSION
+        };
+        hash_bytes(&mut hasher, &schema.to_le_bytes());
         hash_bytes(&mut hasher, b"configuration");
         hash_bytes(&mut hasher, material.as_bytes());
         hash_bytes(&mut hasher, b"sources");
         hash_bytes(&mut hasher, &source_fingerprint);
-        if include_finding_inputs && let Some(inputs) = self.finding_inputs {
+        // Embedded Rust tests can change findings without changing the selected file set.
+        if kind != "graph" && (prepared.config.include_tests || prepared.config.include_all) {
+            hash_bytes(&mut hasher, b"include-tests");
+        }
+        if kind != "graph"
+            && let Some(inputs) = self.finding_inputs
+        {
             inputs.hash_into(&mut hasher);
         }
         hex::encode(hasher.finalize())
@@ -335,7 +349,7 @@ fn hash_bytes(hasher: &mut Sha256, bytes: &[u8]) {
 
 fn load_findings(path: &Path) -> Option<Vec<Finding>> {
     let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if value.get("schemaVersion")?.as_u64()? != CACHE_SCHEMA_VERSION
+    if value.get("schemaVersion")?.as_u64()? != FINDINGS_CACHE_SCHEMA_VERSION
         || value.get("kind")?.as_str()? != "findings"
     {
         return None;
@@ -414,74 +428,14 @@ fn cache_finding(finding: &Finding) -> Value {
 }
 
 fn load_graph(path: &Path) -> Option<DependencyGraph> {
-    let mut value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if value.get("schemaVersion")?.as_u64()? != CACHE_SCHEMA_VERSION
-        || value.get("kind")?.as_str()? != "graph"
-    {
-        return None;
-    }
-    let edges = parse_edges(value.get("edges")?)?;
-    let cycle_edges = value
-        .get("cycleEdges")
-        .and_then(parse_edges)
-        .unwrap_or_else(|| edges.clone());
-    let excluded_imports: crate::dependency_graph::ExcludedImports =
-        serde_json::from_value(value.get_mut("excludedImports")?.take()).ok()?;
-    if excluded_imports
-        .values()
-        .any(|targets| targets.values().any(|&line| line == 0))
-    {
-        return None;
-    }
-    Some(DependencyGraph::from_edges(
-        edges,
-        cycle_edges,
-        excluded_imports,
-    ))
-}
-
-fn parse_edges(value: &Value) -> Option<BTreeMap<String, BTreeSet<String>>> {
-    value
-        .as_object()?
-        .iter()
-        .map(|(source, targets)| {
-            let targets = targets
-                .as_array()?
-                .iter()
-                .map(|target| target.as_str().map(str::to_owned))
-                .collect::<Option<BTreeSet<_>>>()?;
-            Some((source.clone(), targets))
-        })
-        .collect()
+    DependencyGraph::decode_cache(&fs::read(path).ok()?, GRAPH_CACHE_SCHEMA_VERSION)
 }
 
 fn store_graph(path: &Path, graph: &DependencyGraph) {
-    let mut edges = Map::new();
-    let mut cycle_edges = Map::new();
-
-    for node in graph.nodes() {
-        edges.insert(
-            node.to_owned(),
-            json!(graph.dependencies(node).collect::<Vec<_>>()),
-        );
-        cycle_edges.insert(
-            node.to_owned(),
-            json!(graph.cycle_dependencies(node).collect::<Vec<_>>()),
-        );
-    }
-    store_value(
-        path,
-        &json!({
-            "schemaVersion": CACHE_SCHEMA_VERSION,
-            "kind": "graph",
-            "edges": edges,
-            "cycleEdges": cycle_edges,
-            "excludedImports": graph.excluded_imports(),
-        }),
-    );
+    store_value(path, &graph.cache_entry(GRAPH_CACHE_SCHEMA_VERSION));
 }
 
-fn store_value(path: &Path, value: &Value) {
+fn store_value(path: &Path, value: &impl serde::Serialize) {
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
         return;

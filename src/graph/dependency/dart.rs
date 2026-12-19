@@ -1,4 +1,5 @@
 use super::{dirname, normalize_join};
+use crate::dart_core_rules::directive_source;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -9,7 +10,7 @@ pub(super) fn dart_graph(
     sources: Option<&super::LanguageSources<'_>>,
     root: &Path,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -17,7 +18,8 @@ pub(super) fn dart_graph(
     sources
         .iter()
         .map(|(path, source)| {
-            let dependencies = dart_directives(source)
+            let code = directive_source(source);
+            let dependencies = dart_directives(&code)
                 .filter_map(|(uri, offset)| {
                     if uri.starts_with("dart:") {
                         return None;
@@ -31,17 +33,25 @@ pub(super) fn dart_graph(
                     sources
                         .contains_key(&candidate)
                         .then_some(candidate)
-                        .inspect(|target| sites.record(path, target, offset))
+                        .map(|target| sites.record(path, &target, offset))
                 })
-                .filter(|target| target != path)
+                .filter(|target| target.as_ref() != path)
                 .collect();
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }
 
 pub(crate) fn dart_directive_uris(source: &str) -> Vec<&str> {
-    dart_directives(source).map(|(uri, _)| uri).collect()
+    dart_directives(&directive_source(source))
+        .map(|(uri, start)| &source[start..start + uri.len()])
+        .collect()
+}
+
+pub(crate) fn dart_directive_sites(source: &str) -> Vec<(&str, usize)> {
+    dart_directives(&directive_source(source))
+        .map(|(uri, start)| (&source[start..start + uri.len()], start))
+        .collect()
 }
 
 fn dart_directives(source: &str) -> impl Iterator<Item = (&str, usize)> {

@@ -7,29 +7,23 @@ use std::sync::LazyLock;
 pub(super) fn lua_graph(
     sources: Option<&super::LanguageSources<'_>>,
     sites: &mut super::ImportSites<'_>,
-) -> (
-    BTreeMap<String, BTreeSet<String>>,
-    BTreeMap<String, BTreeSet<String>>,
-) {
+) -> super::Edges {
     let Some(sources) = sources else {
-        return (BTreeMap::new(), BTreeMap::new());
+        return BTreeMap::new();
     };
     let mut edges = BTreeMap::new();
-    let mut cycle_edges = BTreeMap::new();
     for (path, source) in sources {
-        let dependencies = parse_lua_dependencies(path, source, sources, sites);
-        edges.insert(path.clone(), dependencies.all);
-        cycle_edges.insert(path.clone(), dependencies.load_time);
+        let dependencies = parse_lua_dependencies(path, source, sources, sites).all;
+        edges.insert(sites.paths.intern(path), dependencies);
     }
-    (edges, cycle_edges)
+    edges
 }
 
 struct LuaDependencies<'a, 'sites> {
     sites: &'a mut super::ImportSites<'sites>,
     path: &'a str,
     code: String,
-    all: BTreeSet<String>,
-    load_time: BTreeSet<String>,
+    all: BTreeSet<std::sync::Arc<str>>,
 }
 
 impl<'a, 'sites> LuaDependencies<'a, 'sites> {
@@ -44,7 +38,6 @@ impl<'a, 'sites> LuaDependencies<'a, 'sites> {
             sites,
             code: mask_comments_and_strings(source, positions),
             all: BTreeSet::new(),
-            load_time: BTreeSet::new(),
         }
     }
 
@@ -55,11 +48,9 @@ impl<'a, 'sites> LuaDependencies<'a, 'sites> {
         if target == self.path {
             return;
         }
-        if lua_load_time(&self.code, offset) {
-            self.load_time.insert(target.clone());
-        }
-        self.sites.record(self.path, &target, offset);
-        self.all.insert(target);
+        let eager = lua_load_time(&self.code, offset);
+        self.all
+            .insert(self.sites.record_import(self.path, &target, offset, eager));
     }
 }
 

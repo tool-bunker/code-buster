@@ -1,0 +1,42 @@
+{
+  "id": "test-only-dependency",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review test-only dependency",
+  "title": "Review a runtime dependency imported only by tests",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A dependency used only for testing may add unnecessary work to production installations.",
+  "suggestion": "Check the importing files, generated code and runtime plugins before moving this dependency to the development dependencies.",
+  "version": 5,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "dead"
+  ],
+  "implementation": "src/graph/export_analysis/dependencies.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "rust",
+    "dart"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "For npm config runtime imports with conventional package-local YAML files, counts yaml or its fallback js-yaml. Custom directories, parser overrides and environment selection are unresolved.",
+    "Recognizes qualified wayland-scanner interface macros as wayland-backend references and client or server macros as possible bitflags references. Does not expand macros or inspect protocol XML.",
+    "Counts explicit npm plugin lists in package.json and peer dependencies of production imports recorded in npm lockfiles v2 and v3. Dynamic plugin loading may be invisible.",
+    "Leading TypeScript triple-slash types directives with a literal package name count as compile-time references. Path directives and ordinary comments are excluded.",
+    "Runs in cb dead for private npm, Cargo and Dart packages under the same dependency eligibility rules as unused-dependency.",
+    "Requires an import in a discovered test file and a different direct dependency used outside tests. Embedded tests follow the role of their containing file.",
+    "File roles and visible imports cannot establish runtime requirements. Shared test helpers may be intentional package APIs."
+  ]
+}

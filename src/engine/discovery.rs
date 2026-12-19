@@ -18,6 +18,7 @@ use crate::repository_defaults::{
     RepositoryDefaults, RepositoryDirectoryCache, RepositoryInspection,
 };
 
+mod bundled_icons;
 mod classification;
 mod git_ignore;
 mod git_scope;
@@ -34,7 +35,7 @@ use patterns::{PathPattern, compile_patterns};
 pub(crate) use git_scope::deleted_workflows;
 
 pub fn prepare(options: &PreviewOptions) -> Result<PreparedPreview, String> {
-    Ok(discover(options, false)?.selected)
+    Ok(discover(options, false, None)?.selected)
 }
 
 pub(crate) struct AnalysisScope {
@@ -43,7 +44,7 @@ pub(crate) struct AnalysisScope {
 }
 
 pub(crate) fn prepare_analysis(options: &PreviewOptions) -> Result<AnalysisScope, String> {
-    discover(options, true)
+    discover(options, true, None)
 }
 
 fn complete_reference_scope(config: &Config, include_project: bool) -> bool {
@@ -76,7 +77,24 @@ fn apply_repository_defaults(config: &mut Config, defaults: RepositoryDefaults) 
         .extend(config.classification_generated.iter().cloned());
 }
 
-fn discover(options: &PreviewOptions, include_project: bool) -> Result<AnalysisScope, String> {
+#[derive(Default)]
+pub(crate) struct DeadInputs {
+    pub tests: BTreeMap<String, String>,
+    pub components: BTreeMap<String, String>,
+}
+
+pub(crate) fn prepare_dead(
+    options: &PreviewOptions,
+    inputs: &mut DeadInputs,
+) -> Result<PreparedPreview, String> {
+    Ok(discover(options, false, Some(inputs))?.selected)
+}
+
+fn discover(
+    options: &PreviewOptions,
+    include_project: bool,
+    inputs: Option<&mut DeadInputs>,
+) -> Result<AnalysisScope, String> {
     let root = absolute_root(&options.root)?;
     let mut config = Config::load(root.clone(), options)?;
     super::execution_plan::validate_selection(options, &config)?;
@@ -96,7 +114,8 @@ fn discover(options: &PreviewOptions, include_project: bool) -> Result<AnalysisS
         config.include_all || config.include_examples,
         config.include_all || config.include_vendored,
     );
-    apply_repository_defaults(&mut config, defaults);
+    let inputs = inputs.filter(|_| scope.is_none());
+    let report_config = test_data::include_import_sources(&mut config, defaults, inputs.is_some());
     let auto_requested = auto_language_requested(&config);
     let selected = languages::select(&config.language, &config.languages)?;
     let policy = RepositoryPolicy::infer(&root);
@@ -108,7 +127,7 @@ fn discover(options: &PreviewOptions, include_project: bool) -> Result<AnalysisS
         directories,
         include_project,
     )?;
-    discovery.walk_root()?;
+    discovery.walk_with_evidence(inputs, report_config, auto_requested)?;
     // Only the complete project has enough reference information to infer test data.
     if auto_requested && complete_reference_scope {
         test_data::classify(&mut discovery)?;
@@ -148,6 +167,7 @@ struct Inventory {
     files: Vec<SourceFile>,
     excluded_source_files: Vec<SourceFile>,
     sources: BTreeMap<String, String>,
+    selected_test_files: BTreeSet<String>,
     inferred_test_files: BTreeSet<String>,
     coverage: BTreeMap<String, usize>,
     generated_provenance: Vec<GeneratedProvenance>,
@@ -164,6 +184,11 @@ impl Inventory {
         manifests: Option<&BTreeSet<&str>>,
     ) -> Result<PreparedPreview, String> {
         self.files.sort_by(|left, right| left.path.cmp(&right.path));
+        // A module gated from within its file cannot supply a production edge.
+        // Filter before fingerprinting so edits to the gate invalidate cached edges.
+        self.excluded_source_files.retain(|file| {
+            file.language != "rust" || !rust_test_module(&config.root.join(&file.path))
+        });
         self.excluded_source_files
             .sort_by(|left, right| left.path.cmp(&right.path));
         self.generated_provenance
@@ -179,6 +204,15 @@ impl Inventory {
             Some(scope) => (Some(scope.revision), scope.paths, scope.line_ranges),
             None => (None, BTreeSet::new(), BTreeMap::new()),
         };
+        let malformed = self
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "malformed-utf8")
+            .count();
+        if malformed > 0 {
+            self.coverage
+                .insert("malformed_encoding".to_owned(), malformed);
+        }
         Ok(PreparedPreview {
             root: config
                 .root
@@ -189,6 +223,7 @@ impl Inventory {
             files: self.files,
             excluded_source_files: self.excluded_source_files,
             sources: self.sources,
+            selected_test_files: self.selected_test_files,
             inferred_test_files: self.inferred_test_files,
             coverage: self.coverage,
             language_versions,
@@ -267,12 +302,35 @@ struct Discovery {
     includes: Vec<PathPattern>,
     excludes: Vec<PathPattern>,
     overrides: Overrides,
+    component_sources: Option<BTreeMap<String, String>>,
     inventory: Inventory,
     // Only changed-file analysis needs a second inventory for the report.
     changed_report: Option<Inventory>,
 }
 
 impl Discovery {
+    fn walk_with_evidence(
+        &mut self,
+        inputs: Option<&mut DeadInputs>,
+        report_config: Option<Config>,
+        auto_requested: bool,
+    ) -> Result<(), String> {
+        if inputs.is_some() && auto_requested {
+            self.component_sources = Some(BTreeMap::new());
+        }
+        self.walk_root()?;
+        if let Some(inputs) = inputs {
+            test_data::collect_import_sources(self, &mut inputs.tests, report_config)?;
+            inputs.components = self.component_sources.take().unwrap_or_default();
+            if !self.config.include_tests && !self.config.include_all {
+                inputs
+                    .components
+                    .retain(|path, _| !test_data::excluded_component(self, path));
+            }
+        }
+        Ok(())
+    }
+
     fn new(
         config: Config,
         selected: Vec<Language>,
@@ -293,6 +351,7 @@ impl Discovery {
             policy,
             scope,
             directories,
+            component_sources: None,
             inventory: Inventory::default(),
             changed_report,
         })
@@ -563,6 +622,15 @@ fn is_localization_output(name: &str) -> bool {
         || name.starts_with("app_localizations_") && name.ends_with(".dart")
 }
 
+fn rust_test_module(path: &Path) -> bool {
+    let mut bytes = [0; 4096];
+    let Ok(size) = File::open(path).and_then(|mut file| file.read(&mut bytes)) else {
+        return false;
+    };
+    let header = String::from_utf8_lossy(&bytes[..size]);
+    crate::languages::rust::test_scopes::has_inner_test_gate(&header)
+}
+
 fn has_generated_header(path: &Path) -> Result<bool, String> {
     let mut file =
         File::open(path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
@@ -582,6 +650,8 @@ fn has_generated_header_bytes(bytes: &[u8]) -> bool {
 fn is_generated_header(header: &str) -> bool {
     let header = header.strip_prefix('\u{feff}').unwrap_or(header);
     if PANDOC_GENERATOR_REGEX.is_match(header)
+        || JAVADOC_HEADER.is_match(header)
+        || is_documentation_template(header)
         || GENERATED_STRUCTURE_MARKER_GROUPS
             .iter()
             .any(|markers| markers.iter().all(|marker| header.contains(marker)))
@@ -592,6 +662,20 @@ fn is_generated_header(header: &str) -> bool {
         return false;
     }
     has_generated_text(leading_comment_header(header))
+}
+
+fn is_documentation_template(header: &str) -> bool {
+    let header = header.trim_start();
+    if header.starts_with("<!doctype html>") {
+        return header.contains("<script>var pathtoroot =")
+            && header.contains("dokka-dark-mode")
+            && header.contains("scripts/sourceset_dependencies.js");
+    }
+    // Classic Javadoc emits a separate, unlabelled method-table script.
+    header.starts_with("function show(type)")
+        && header.contains("methods[key] &")
+        && header.contains("function updatetabs(type)")
+        && header.contains("classname = activetabletab")
 }
 
 fn has_generated_text(header: &str) -> bool {
@@ -852,6 +936,16 @@ static BUNDLED_NODE_MODULE_BOUNDARY: LazyLock<Regex> = LazyLock::new(|| {
 static GENERATED_HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?://|/\*)\s*(?:generated (?:code )?with\b|note:\s*this is generated code\b|do not change[,;:]?\s+this code is generated\b)").unwrap()
 });
+static JAVADOC_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:<!doctype html[^>]*>\s*(?:<!-- newpage -->\s*)?",
+        r"<html(?:\s[^>]*)?>\s*<head>\s*<!-- generated by javadoc",
+        r"(?: \([^)\r\n]+\)(?: on [^>\r\n]+)?)? -->",
+        r"|/\* javadoc style sheet \*/\s*/\*\s*overall document style\s*\*/)"
+    ))
+    .unwrap()
+});
+
 static PANDOC_GENERATOR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?mi)^[ \t]*<meta[ \t]+name=["']generator["'][ \t]+content=["']pandoc(?:["' \t/>])"#,
@@ -898,6 +992,56 @@ mod tests {
             language_from_shebang(&python_path, &selected).map(|language| language.id),
             None
         );
+    }
+
+    #[test]
+    fn distinguishes_documentation_templates_from_reused_widgets() {
+        let page = r#"<!doctype html>
+<html><head><script>var pathToRoot = "../";</script>
+<script>const theme = localStorage.getItem("dokka-dark-mode");</script>
+<script src="../scripts/sourceset_dependencies.js"></script>"#;
+        let script = "function show(type) { return methods[key] &  type; }\nfunction updateTabs(type) { node.className = activeTableTab; }";
+        for template in [page, script] {
+            for source in [template.to_owned(), template.replace('\n', "\r\n")] {
+                assert!(super::has_generated_header_bytes(source.as_bytes()));
+                let embedded = format!("const text = `{source}`;");
+                assert!(!super::has_generated_header_bytes(embedded.as_bytes()));
+            }
+        }
+        assert!(!super::has_generated_header_bytes(
+            page.replace("dokka-dark-mode", "theme").as_bytes()
+        ));
+        assert!(!super::has_generated_header_bytes(
+            script.replace("activeTableTab", "active").as_bytes()
+        ));
+    }
+
+    #[test]
+    fn distinguishes_generated_javadoc_from_authored_pages() {
+        use super::has_generated_header_bytes;
+        for newline in ["\n", "\r\n"] {
+            for marker in [
+                "Generated by javadoc",
+                "Generated by javadoc (21) on Monday",
+            ] {
+                let page = format!(
+                    "<!DOCTYPE HTML>{newline}<html lang='en'>{newline}<head>{newline}<!-- {marker} -->"
+                );
+                assert!(has_generated_header_bytes(page.as_bytes()));
+            }
+            let css = format!(
+                "/* Javadoc style sheet */{newline}/*{newline}Overall document style{newline}*/"
+            );
+            assert!(has_generated_header_bytes(css.as_bytes()));
+        }
+        for authored in [
+            "<html><head></head><body><!-- Generated by javadoc --></body>",
+            "<!DOCTYPE html>\n<html>\n<head>\n<!-- Generated by javadoc helper -->",
+            "/* Javadoc style sheet */\n.custom { color: red }",
+            "const example = '<!-- Generated by javadoc -->';",
+        ] {
+            assert!(!has_generated_header_bytes(authored.as_bytes()));
+        }
     }
 
     #[test]

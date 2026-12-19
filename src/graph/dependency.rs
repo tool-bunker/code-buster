@@ -1,3 +1,5 @@
+mod cache;
+mod csharp;
 mod dart;
 mod go;
 mod javascript;
@@ -15,11 +17,15 @@ mod tests;
 
 use crate::model::analysis::PreparedPreview;
 use crate::rust_rules::RustProductionSource;
-pub(crate) use dart::dart_directive_uris;
 use dart::dart_graph;
+pub(crate) use dart::{dart_directive_sites, dart_directive_uris};
 use go::go_graph;
 use javascript::javascript_graph;
-pub(crate) use javascript::javascript_specifiers;
+pub(crate) use javascript::{
+    javascript_binding_imports, javascript_namespace_imports, javascript_package_imports,
+    javascript_re_export_offsets, javascript_specifiers, named_script_imports,
+    resolve_javascript_import,
+};
 use lua::lua_graph;
 use mojo::mojo_graph;
 use nim::nim_graph;
@@ -27,61 +33,145 @@ pub(crate) use nim::nim_import_labels;
 use odin::odin_graph;
 pub(crate) use python::mask_python_strings_and_comments;
 use python::python_graph;
-pub(crate) use python::python_import_labels;
-pub(crate) use python::python_source_with_comment_markers;
+pub(crate) use python::python_source_with_markers;
+pub(crate) use python::{python_import_labels, python_module_imports};
 use regex::Regex;
 use rust::rust_graph;
+pub(crate) use rust::rust_import_lines;
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use wren::wren_graph;
 
 type LanguageSources<'a> = BTreeMap<String, &'a str>;
 
-// Only populated while building a fresh graph. Cached graphs contain edges alone.
+// Rust masks are only needed while building a fresh graph.
 pub(crate) type RustGraphSources = BTreeMap<String, RustProductionSource>;
 
-pub(crate) type ExcludedImports = BTreeMap<String, BTreeMap<String, usize>>;
+type Edges = BTreeMap<Arc<str>, BTreeSet<Arc<str>>>;
+type DependencyLines = BTreeMap<Arc<str>, BTreeMap<Arc<str>, usize>>;
+#[cfg(test)]
+type OwnedLines = BTreeMap<String, BTreeMap<String, usize>>;
 
-// Only excluded targets need a source location. Keep the earliest resolved
-// token even when a resolver examines different import forms in separate passes.
+// Only the builder needs an index. The graph keeps the shared strings alive.
 #[derive(Default)]
-struct ImportSites<'a> {
-    excluded: BTreeSet<&'a str>,
-    offsets: BTreeMap<String, BTreeMap<String, usize>>,
+struct Paths(std::collections::HashSet<Arc<str>>);
+
+impl Paths {
+    fn intern(&mut self, path: &str) -> Arc<str> {
+        if let Some(shared) = self.0.get(path) {
+            return shared.clone();
+        }
+        let shared = Arc::<str>::from(path);
+        self.0.insert(shared.clone());
+        shared
+    }
 }
 
-impl ImportSites<'_> {
-    fn record(&mut self, path: &str, target: &str, offset: usize) {
-        if self.excluded.contains(target) {
-            self.offsets
-                .entry(path.to_owned())
-                .or_default()
-                .entry(target.to_owned())
-                .and_modify(|first| *first = (*first).min(offset))
-                .or_insert(offset);
+// A deferred reference can precede a load-time reference to the same file.
+// Boundary checks use the first reference, cycles use the first load-time one.
+#[derive(Default)]
+struct ImportSites<'a> {
+    paths: Paths,
+    excluded: BTreeSet<&'a str>,
+    layers: BTreeMap<&'a str, &'a str>,
+    mvvm: bool,
+    offsets: DependencyLines,
+    cycle_offsets: DependencyLines,
+}
+
+impl<'a> ImportSites<'a> {
+    fn new(selected: &BTreeSet<&'a str>, config: &'a crate::config::Config) -> Self {
+        let layers = &config.architecture_layers;
+        // The MVVM profile uses its own path patterns, independent of named layers.
+        let mut sites = Self {
+            mvvm: config.architecture_profile == "dart-mvvm",
+            ..Self::default()
+        };
+        if layers.len() > 1 {
+            for &path in selected {
+                if let Some(layer) = crate::architecture_graph::layer_for(path, layers) {
+                    sites.layers.insert(path, layer);
+                }
+            }
         }
+        sites
     }
 
-    fn into_lines(mut self, sources: &BTreeMap<String, String>) -> ExcludedImports {
-        for (path, targets) in &mut self.offsets {
-            let newlines = sources[path]
+    fn record(&mut self, path: &str, target: &str, offset: usize) -> Arc<str> {
+        self.record_import(path, target, offset, true)
+    }
+
+    fn record_import(&mut self, path: &str, target: &str, offset: usize, eager: bool) -> Arc<str> {
+        let excluded = self.excluded.contains(target);
+        let target = self.paths.intern(target);
+        if eager && !excluded {
+            record_first(
+                &mut self.cycle_offsets,
+                &mut self.paths,
+                path,
+                &target,
+                offset,
+            );
+        }
+        let crosses_layer = self.layers.get(path).is_some_and(|from| {
+            self.layers
+                .get(target.as_ref())
+                .is_some_and(|to| from != to)
+        });
+        if self.mvvm || crosses_layer || excluded {
+            record_first(&mut self.offsets, &mut self.paths, path, &target, offset);
+        }
+        target
+    }
+
+    fn into_lines(
+        mut self,
+        sources: &BTreeMap<String, String>,
+    ) -> (DependencyLines, DependencyLines) {
+        for (path, source) in sources {
+            let sites = self.offsets.get_mut(path.as_str());
+            let cycles = self.cycle_offsets.get_mut(path.as_str());
+            if sites.is_none() && cycles.is_none() {
+                continue;
+            }
+            let newlines = source
                 .match_indices('\n')
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>();
-            for offset in targets.values_mut() {
-                *offset = 1 + newlines.partition_point(|newline| *newline < *offset);
+            for targets in sites.into_iter().chain(cycles) {
+                for offset in targets.values_mut() {
+                    *offset = 1 + newlines.partition_point(|newline| *newline < *offset);
+                }
             }
         }
-        self.offsets
+        (self.offsets, self.cycle_offsets)
+    }
+}
+
+fn record_first(
+    offsets: &mut DependencyLines,
+    paths: &mut Paths,
+    path: &str,
+    target: &Arc<str>,
+    offset: usize,
+) {
+    let targets = match offsets.get_mut(path) {
+        Some(targets) => targets,
+        None => offsets.entry(paths.intern(path)).or_default(),
+    };
+    if let Some(first) = targets.get_mut(target) {
+        *first = (*first).min(offset);
+    } else {
+        targets.insert(target.clone(), offset);
     }
 }
 
 #[derive(Debug, Default)]
 pub struct DependencyGraph {
-    edges: BTreeMap<String, BTreeSet<String>>,
-    cycle_edges: BTreeMap<String, BTreeSet<String>>,
-    excluded_imports: ExcludedImports,
+    edges: Edges,
+    cycle_edges: DependencyLines,
+    dependency_lines: DependencyLines,
 }
 
 impl DependencyGraph {
@@ -105,7 +195,7 @@ impl DependencyGraph {
                     .insert(file.path.clone(), source);
             }
         }
-        let mut sites = ImportSites::default();
+        let mut sites = ImportSites::new(&selected, &prepared.config);
         for file in &prepared.excluded_source_files {
             sites.excluded.insert(&file.path);
             if file.language == "rust" {
@@ -123,7 +213,12 @@ impl DependencyGraph {
         let mut cpp = by_language.remove("cpp").unwrap_or_default();
         cpp.append(&mut by_language.remove("objective-c").unwrap_or_default());
         resolved.merge(cpp_graph(&cpp, &mut sites));
-        resolved.merge(owner_graph(by_language.get("csharp"), &CSHARP_TYPE));
+        resolved.merge(owner_graph(
+            by_language.get("csharp"),
+            &CSHARP_TYPE,
+            crate::csharp_rules::code_mask,
+            &mut sites,
+        ));
         resolved.merge(dart_graph(
             by_language.get("dart"),
             Path::new(&prepared.root),
@@ -138,45 +233,68 @@ impl DependencyGraph {
 
         let mut javascript = by_language.remove("javascript").unwrap_or_default();
         javascript.append(&mut by_language.remove("typescript").unwrap_or_default());
-        let (javascript_edges, javascript_cycle_edges) = javascript_graph(&javascript, &mut sites);
-        resolved.merge_with_cycle_edges(javascript_edges, javascript_cycle_edges);
+        resolved.merge(javascript_graph(&javascript, &mut sites));
         resolved.merge(go_graph(by_language.get("go"), &selected, &mut sites));
-        resolved.merge(owner_graph(by_language.get("java"), &JAVA_TYPE));
+        resolved.merge(owner_graph(
+            by_language.get("java"),
+            &JAVA_TYPE,
+            crate::trivial_wrappers::mask_comments_and_strings,
+            &mut sites,
+        ));
         resolved.merge(wren_graph(by_language.get("wren"), &mut sites));
-        let (lua_edges, lua_cycle_edges) = lua_graph(by_language.get("lua"), &mut sites);
-        resolved.merge_with_cycle_edges(lua_edges, lua_cycle_edges);
+        resolved.merge(lua_graph(by_language.get("lua"), &mut sites));
 
         resolved
             .edges
-            .retain(|source, _| selected.contains(source.as_str()));
-        resolved.excluded_imports = sites.into_lines(&prepared.sources);
-        resolved
-            .cycle_edges
-            .retain(|source, _| selected.contains(source.as_str()));
-        for targets in resolved
-            .edges
-            .values_mut()
-            .chain(resolved.cycle_edges.values_mut())
-        {
-            targets.retain(|target| selected.contains(target.as_str()));
+            .retain(|source, _| selected.contains(source.as_ref()));
+        (resolved.dependency_lines, resolved.cycle_edges) = sites.into_lines(&prepared.sources);
+        for targets in resolved.edges.values_mut() {
+            targets.retain(|target| selected.contains(target.as_ref()));
         }
         (resolved, rust_sources)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_edges(
         edges: BTreeMap<String, BTreeSet<String>>,
-        cycle_edges: BTreeMap<String, BTreeSet<String>>,
-        excluded_imports: ExcludedImports,
+        cycle_edges: OwnedLines,
+        dependency_lines: OwnedLines,
     ) -> Self {
+        let mut paths = Paths::default();
+        let edges = edges
+            .into_iter()
+            .map(|(source, targets)| {
+                (
+                    paths.intern(&source),
+                    targets
+                        .into_iter()
+                        .map(|target| paths.intern(&target))
+                        .collect(),
+                )
+            })
+            .collect();
+        let mut lines = |map: OwnedLines| {
+            map.into_iter()
+                .map(|(source, targets)| {
+                    (
+                        paths.intern(&source),
+                        targets
+                            .into_iter()
+                            .map(|(target, line)| (paths.intern(&target), line))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
         Self {
             edges,
-            cycle_edges,
-            excluded_imports,
+            cycle_edges: lines(cycle_edges),
+            dependency_lines: lines(dependency_lines),
         }
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = &str> {
-        self.edges.keys().map(String::as_str)
+        self.edges.keys().map(AsRef::as_ref)
     }
 
     pub fn dependencies(&self, source: &str) -> impl Iterator<Item = &str> {
@@ -184,19 +302,31 @@ impl DependencyGraph {
             .get(source)
             .into_iter()
             .flatten()
-            .map(String::as_str)
+            .map(AsRef::as_ref)
     }
 
-    pub(crate) fn excluded_imports(&self) -> &ExcludedImports {
-        &self.excluded_imports
+    pub(crate) fn dependency_line(&self, source: &str, target: &str) -> usize {
+        self.dependency_lines
+            .get(source)
+            .and_then(|targets| targets.get(target))
+            .copied()
+            .unwrap_or(1)
+    }
+
+    pub(crate) fn dependency_lines(&self) -> &DependencyLines {
+        &self.dependency_lines
+    }
+
+    pub(crate) fn cycle_edges(&self) -> &DependencyLines {
+        &self.cycle_edges
     }
 
     pub fn cycle_dependencies(&self, source: &str) -> impl Iterator<Item = &str> {
         self.cycle_edges
             .get(source)
             .into_iter()
-            .flatten()
-            .map(String::as_str)
+            .flat_map(|targets| targets.keys())
+            .map(AsRef::as_ref)
     }
 
     pub fn contains(&self, node: &str) -> bool {
@@ -207,8 +337,8 @@ impl DependencyGraph {
             .iter()
             .filter_map(|path| {
                 self.edges
-                    .get_key_value(path)
-                    .map(|(path, _)| path.as_str())
+                    .get_key_value(path.as_str())
+                    .map(|(path, _)| path.as_ref())
             })
             .collect::<BTreeSet<_>>();
         if !configured.is_empty() {
@@ -235,8 +365,8 @@ impl DependencyGraph {
         ) else {
             return Vec::new();
         };
-        let start = start.as_str();
-        let goal = goal.as_str();
+        let start = start.as_ref();
+        let goal = goal.as_ref();
         let mut pending = VecDeque::from([start]);
         let mut predecessor = BTreeMap::<&str, Option<&str>>::from([(start, None)]);
         while let Some(node) = pending.pop_front() {
@@ -260,24 +390,21 @@ impl DependencyGraph {
         Vec::new()
     }
 
-    fn merge(&mut self, other: BTreeMap<String, BTreeSet<String>>) {
-        self.cycle_edges.extend(other.clone());
+    fn merge(&mut self, other: Edges) {
         self.edges.extend(other);
-    }
-
-    fn merge_with_cycle_edges(
-        &mut self,
-        edges: BTreeMap<String, BTreeSet<String>>,
-        cycle_edges: BTreeMap<String, BTreeSet<String>>,
-    ) {
-        self.edges.extend(edges);
-        self.cycle_edges.extend(cycle_edges);
     }
 }
 
 enum CppInclude<'a> {
     Local(regex::Match<'a>),
     System(&'a str),
+}
+
+pub(crate) fn cpp_local_include_labels(source: &str) -> impl Iterator<Item = &str> {
+    cpp_includes(source).filter_map(|include| match include {
+        CppInclude::Local(path) => Some(path.as_str()),
+        CppInclude::System(_) => None,
+    })
 }
 
 pub(crate) fn cpp_include_labels(source: &str) -> impl Iterator<Item = &str> {
@@ -299,10 +426,7 @@ fn cpp_includes(source: &str) -> impl Iterator<Item = CppInclude<'_>> {
     })
 }
 
-fn cpp_graph(
-    sources: &LanguageSources<'_>,
-    sites: &mut ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+fn cpp_graph(sources: &LanguageSources<'_>, sites: &mut ImportSites<'_>) -> Edges {
     const EXTENSIONS: &[&str] = &[
         ".h", ".hh", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm",
     ];
@@ -333,11 +457,10 @@ fn cpp_graph(
                     .find(|value| sources.contains_key(value))
                     && candidate != *path
                 {
-                    sites.record(path, &candidate, offset);
-                    dependencies.insert(candidate);
+                    dependencies.insert(sites.record(path, &candidate, offset));
                 }
             }
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }
@@ -345,30 +468,51 @@ fn cpp_graph(
 fn owner_graph(
     sources: Option<&LanguageSources<'_>>,
     declarations: &Regex,
-) -> BTreeMap<String, BTreeSet<String>> {
+    mask: fn(&str) -> String,
+    sites: &mut ImportSites<'_>,
+) -> Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
+    let code = sources
+        .iter()
+        .map(|(path, source)| (path, mask(source)))
+        .collect::<Vec<_>>();
     let mut owners = BTreeMap::new();
-    for (path, source) in sources {
+    let mut attributes = BTreeMap::new();
+    for &(path, ref source) in &code {
         for declaration in declarations
             .captures_iter(source)
             .filter_map(|capture| capture.get(1))
         {
             owners.entry(declaration.as_str()).or_insert(path);
+            if let Some(name) = csharp::attribute_name(path, declaration, source) {
+                attributes.entry(name).or_insert(path);
+            }
         }
     }
-    sources
-        .iter()
-        .map(|(path, source)| {
+    code.iter()
+        .map(|&(path, ref source)| {
+            let references = csharp::References::collect(path, source);
             let dependencies = IDENTIFIER
                 .find_iter(source)
-                .filter_map(|token| owners.get(token.as_str()))
-                .copied()
-                .filter(|owner| *owner != path)
-                .cloned()
+                .filter_map(|token| {
+                    if references.is_member(token.start()) {
+                        return None;
+                    }
+                    let name = token.as_str();
+                    let &owner = if references.is_attribute(token.start()) {
+                        attributes.get(name).or_else(|| owners.get(name))
+                    } else {
+                        owners.get(name)
+                    }?;
+                    if owner == path {
+                        return None;
+                    }
+                    Some(sites.record(path, owner, token.start()))
+                })
                 .collect();
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }

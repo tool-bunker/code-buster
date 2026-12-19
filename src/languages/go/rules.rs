@@ -9,7 +9,7 @@ use crate::rule_catalog;
 
 mod copy_lock_receiver;
 mod declarations;
-pub(crate) use declarations::import_paths;
+pub(crate) use declarations::{import_paths, top_level_declarations};
 
 pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     let go_sources = sources
@@ -552,18 +552,15 @@ fn regexp_compiled_in_loop(sources: &BTreeMap<String, String>) -> Vec<Finding> {
 fn hardcoded_secrets(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (path, source) in sources {
-        let mut in_block_comment = false;
-        for (index, raw_line) in source.split('\n').enumerate() {
-            let masked = mask_non_code(raw_line, &mut in_block_comment);
-            if masked.trim().is_empty() {
-                continue;
-            }
-            let Some(captures) = GO_SECRET_ASSIGNMENT.captures(raw_line) else {
+        let code = go_structure(source);
+        for (index, (raw, masked)) in source.lines().zip(code.lines()).enumerate() {
+            let Some(captures) = GO_SECRET_ASSIGNMENT.captures_iter(raw).find(|m| {
+                m.get(1)
+                    .is_some_and(|id| masked.get(id.range()) == Some(id.as_str()))
+            }) else {
                 continue;
             };
-            let identifier = &captures[1];
-            let literal = &captures[2];
-            if is_go_secret_candidate(identifier, literal) {
+            if is_go_secret_candidate(&captures[1], &captures[2]) {
                 findings.push(finding(
                     "go-hardcoded-secret",
                     path,
@@ -577,12 +574,26 @@ fn hardcoded_secrets(sources: &BTreeMap<String, String>) -> Vec<Finding> {
     findings
 }
 
+// A template selector often repeats its identifier as a slug.
+fn is_template_selector(lower_id: &str, lower_val: &str) -> bool {
+    lower_id.contains("template")
+        && lower_val
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'))
+        && lower_id
+            .replace('_', "")
+            .contains(&lower_val.replace(['-', '_'], ""))
+}
+
 fn is_go_secret_candidate(identifier: &str, literal: &str) -> bool {
     const NON_SECRET_ID_PARTS: &[&str] = &["header", "env", "name", "path", "url"];
     const PLACEHOLDER_PARTS: &[&str] = &["example", "placeholder", "changeme", "test"];
     let lower_id = identifier.to_ascii_lowercase();
     let lower_val = literal.to_ascii_lowercase();
     if literal.len() < 12 || literal.contains([' ', '/']) {
+        return false;
+    }
+    if is_template_selector(&lower_id, &lower_val) {
         return false;
     }
     if NON_SECRET_ID_PARTS
@@ -910,7 +921,7 @@ static CONSTANT_GO_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
 });
 static GO_SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b([A-Za-z_]\w*(?:secret|apiKey|api_key|authToken|auth_token|accessToken|access_token|privateKey|private_key|password|passwd)\w*)\s*:?=\s*"([^"\\\r\n]{12,})""#,
+        r#"(?i)\b((?:[A-Za-z_]\w*)?(?:secret|apiKey|api_key|authToken|auth_token|accessToken|access_token|privateKey|private_key|password|passwd)\w*)\s*:?=\s*"([^"\\\r\n]{12,})""#,
     )
     .unwrap()
 });

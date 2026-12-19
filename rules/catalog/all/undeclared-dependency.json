@@ -1,0 +1,39 @@
+{
+  "id": "undeclared-dependency",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review undeclared dependency",
+  "title": "Declare an imported dependency",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "An import that relies on a transitive or hoisted package may stop resolving after an unrelated dependency update.",
+  "suggestion": "Verify the import and add a direct dependency to the importing package if required.",
+  "version": 5,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "dead"
+  ],
+  "implementation": "src/graph/export_analysis/undeclared.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "dart"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Recognizes direct npm build, test, lint and typecheck commands in tooling directories and their directly imported tooling helpers. Shell wrappers, computed paths and conditional bundler aliases may be unresolved.",
+    "For npm, ignores benchmark modules and named helpers imported by tests unless runtime imports, configured entries or literal package entry points select them.",
+    "Runs in cb dead for private npm applications and Dart packages. Groups production imports by owning manifest and package name.",
+    "Requires a versioned installation in package-lock.json v2 or v3 or a transitive entry in a local pubspec.lock. Checks the nearest locked installation from the workspace member up to the lockfile root.",
+    "Skips npm workspace roots, links, built-ins and explicit type imports. Custom resolvers, aliases and stale locks can affect results."
+  ]
+}

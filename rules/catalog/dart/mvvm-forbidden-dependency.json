@@ -9,7 +9,7 @@
   "legacyGroup": "architecture",
   "why": "MVVM layers remain testable when presentation, state, domain, and data dependencies point in deliberate directions.",
   "suggestion": "Move the dependency behind a ViewModel or invert it through a model/repository abstraction.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -28,6 +28,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Repeated imports of the same target use the first resolved directive URI.",
     "Evaluates repository-local source and manifest evidence; external consumers and dynamic reflection are not resolved."
   ]
 }

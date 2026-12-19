@@ -1,13 +1,13 @@
 use super::masking::code_positions;
 use super::{dirname, normalize_join};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub(super) fn odin_graph(
     sources: Option<&super::LanguageSources<'_>>,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -37,12 +37,9 @@ pub(super) fn odin_graph(
                         .map(move |target| (*target, offset))
                 })
                 .filter(|(target, _)| *target != path)
-                .map(|(target, offset)| {
-                    sites.record(path, target, offset);
-                    target.to_owned()
-                })
+                .map(|(target, offset)| sites.record(path, target, offset))
                 .collect();
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }

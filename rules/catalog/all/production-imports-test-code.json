@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Production code that depends on tests, fixtures, mocks, benchmarks, or examples can fail in packaged builds and reverses the intended dependency direction.",
   "suggestion": "Move shared behavior into production code and import it from both production and test code.",
-  "version": 9,
+  "version": 13,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -28,11 +28,13 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Jest and Vitest config imports are intentional. Rust module-level test gates are recognized in the first 4096 bytes of excluded modules.",
     "Repeated imports of the same excluded file are grouped at the first resolved import site.",
     "Go imports resolve to packages. A package with selected Go implementation files does not establish a dependency on excluded helpers alongside them. Individual symbol use and build tags are not resolved.",
     "Only imports resolved by Code Buster's static dependency graph are reported.",
     "The rule is disabled when tests or examples are explicitly included in the analysis.",
     "Intentional test command entry points, fixture and testkit sources, tooling under scripts, tools or tooling, feature-gated test support, excluded test setup files, and Python test-support imports confined to explicit test APIs are accepted.",
-    "Sibling implementations of explicitly exported Rust procedural test attributes are accepted; an ordinary same-named function or an attribute inside comment/string text is not an export contract."
+    "Sibling implementations of explicitly exported Rust procedural test attributes are accepted; an ordinary same-named function or an attribute inside comment/string text is not an export contract.",
+    "Dart libraries under lib with a package:test import and a public test function can provide test suites to consumers. Standalone suites with main remain test sources."
   ]
 }

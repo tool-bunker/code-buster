@@ -1,5 +1,11 @@
+pub(crate) fn ambient_declaration_module(path: &str) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
+}
+
 fn javascript_functions(path: &str, source: &str) -> Vec<FunctionSource> {
-    let masked = mask_javascript_strings_and_comments(source);
+    let masked = javascript_function_syntax(source);
     let candidates = javascript_function_candidates(&masked);
     javascript_sources_from_candidates(path, source, &masked, &candidates)
 }
@@ -27,9 +33,12 @@ pub(crate) fn javascript_function_regions(masked: &str) -> Vec<JavascriptFunctio
 fn javascript_function_candidates(source: &str) -> BTreeMap<usize, (usize, String)> {
     let mut candidates = BTreeMap::new();
     javascript_keyword_function_candidates(source, &mut candidates);
-    javascript_named_block_candidates(source, &JS_BLOCK_METHOD, b'(', &mut candidates);
-    javascript_named_block_candidates(source, &JS_ARROW, b'=', &mut candidates);
-    javascript_anonymous_arrow_candidates(source, &mut candidates);
+    javascript_method_candidates(source, &mut candidates);
+    // Private names are extracted separately for the private method rule.
+    if source.contains('#') {
+        candidates.retain(|_, (_, name)| !name.starts_with('#'));
+    }
+    javascript_arrow_candidates(source, &mut candidates);
     candidates
 }
 
@@ -51,46 +60,90 @@ fn javascript_keyword_function_candidates(
     }
 }
 
-fn javascript_named_block_candidates(
+fn javascript_method_candidates(
     source: &str,
-    pattern: &Regex,
-    required_line_token: u8,
     candidates: &mut BTreeMap<usize, (usize, String)>,
 ) {
-    for captures in pattern.captures_iter(source) {
-        let Some(complete) = captures.get(0) else {
-            continue;
-        };
-        let line_end = source[complete.start()..]
-            .find('\n')
-            .map_or(source.len(), |relative| complete.start() + relative);
-        if !source.as_bytes()[complete.start()..line_end].contains(&required_line_token) {
-            continue;
-        }
-        let Some(relative_opening) = complete.as_str().find('{') else {
-            continue;
-        };
-        let Some(name) = captures.name("name") else {
+    for captures in JS_BLOCK_METHOD.captures_iter(source) {
+        let (Some(complete), Some(name)) = (captures.get(0), captures.name("name")) else {
             continue;
         };
         if is_control_keyword(name.as_str()) {
             continue;
         }
-        candidates
-            .entry(complete.start() + relative_opening)
-            .or_insert((complete.start(), name.as_str().to_owned()));
+        let header = javascript_header(source, complete.start());
+        if let Some(body) = javascript_function_body(header, complete.end() - 1, true) {
+            candidates
+                .entry(body)
+                .or_insert((complete.start(), name.as_str().to_owned()));
+        }
     }
 }
 
-fn javascript_anonymous_arrow_candidates(
+fn javascript_arrow_candidates(
     source: &str,
     candidates: &mut BTreeMap<usize, (usize, String)>,
 ) {
-    for matched in JS_BLOCK_ARROW.find_iter(source) {
-        candidates
-            .entry(matched.end() - 1)
-            .or_insert((matched.start(), "<anonymous>".to_owned()));
+    if !source.contains("=>") {
+        return;
     }
+    for captures in JS_ARROW.captures_iter(source) {
+        let (Some(prefix), Some(name)) = (captures.get(0), captures.name("name")) else {
+            continue;
+        };
+        let header = javascript_header(source, prefix.start());
+        let Some(end) = javascript_arrow_body(header, prefix.end()) else {
+            continue;
+        };
+        candidates
+            .entry(end)
+            .or_insert((prefix.start(), name.as_str().to_owned()));
+    }
+    for matched in JS_BLOCK_ARROW.find_iter(source) {
+        candidates.entry(matched.end() - 1).or_insert_with(|| {
+            let start = javascript_arrow_default_start(source, matched.start())
+                .unwrap_or(matched.start());
+            (start, "<anonymous>".to_owned())
+        });
+    }
+}
+
+// Match the whole parameter list. A grouped JSX initializer may contain
+// another arrow, but that arrow is not the initializer itself.
+fn javascript_arrow_body(header: &str, prefix_end: usize) -> Option<usize> {
+    let end = if header.as_bytes().get(prefix_end - 1) == Some(&b'(') {
+        matching_delimiter(header, prefix_end - 1, b'(', b')')? + 1
+    } else {
+        prefix_end
+    };
+    Some(end + JS_ARROW_TAIL.find(header.get(end..)?)?.end() - 1)
+}
+
+// Include defaults in a block callback's own score. Keep the existing arrow
+// location when there is no initializer in the parameter list.
+fn javascript_arrow_default_start(source: &str, arrow: usize) -> Option<usize> {
+    let prefix = source[..arrow].trim_end();
+    let close = prefix.rfind([')', ';', '{', '}'])?;
+    if prefix.as_bytes()[close] != b')' || !JS_ARROW_RETURN.is_match(&prefix[close + 1..]) {
+        return None;
+    }
+    let bytes = prefix.as_bytes();
+    let mut depth = 1usize;
+    for offset in (close.saturating_sub(64 * 1024)..close).rev() {
+        match bytes[offset] {
+            b')' => depth += 1,
+            b'(' => {
+                depth -= 1;
+                if depth == 0 {
+                    let has_default = bytes[offset..close].windows(2)
+                        .any(|pair| pair[0] == b'=' && pair[1] != b'>');
+                    return has_default.then_some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn javascript_sources_from_candidates(
@@ -144,9 +197,19 @@ fn javascript_source_from_candidate(
     })
 }
 
+// Keep delimiter searches bounded even on incomplete editor input.
+fn javascript_header(source: &str, start: usize) -> &str {
+    let mut end = (start + 64 * 1024).min(source.len());
+    while !source.is_char_boundary(end) {
+        end -= 1;
+    }
+    &source[..end]
+}
+
 fn javascript_function_candidate(source: &str, keyword: usize) -> Option<(usize, String)> {
+    let source = javascript_header(source, keyword);
     let bytes = source.as_bytes();
-    let limit = (keyword + 64 * 1024).min(bytes.len());
+    let limit = bytes.len();
     let mut offset = skip_javascript_whitespace(bytes, keyword + "function".len(), limit);
     if bytes.get(offset) == Some(&b'*') {
         offset = skip_javascript_whitespace(bytes, offset + 1, limit);
@@ -160,33 +223,82 @@ fn javascript_function_candidate(source: &str, keyword: usize) -> Option<(usize,
     } else {
         &source[name_start..offset]
     };
-    let opening = javascript_function_body(bytes, offset, limit)?;
+    // A generic declaration or callback can put type parameters between
+    // the function name (or generator star) and the parameter list.
+    offset = skip_javascript_whitespace(bytes, offset, limit);
+    if offset < limit && bytes[offset] == b'<' {
+        offset = typescript_type_arguments_end(source, offset)? + 1;
+    }
+    let params = skip_javascript_whitespace(bytes, offset, limit);
+    let opening = javascript_function_body(source, params, false)?;
     Some((opening, name.to_owned()))
 }
 
-fn javascript_function_body(bytes: &[u8], offset: usize, limit: usize) -> Option<usize> {
-    let mut offset = skip_javascript_whitespace(bytes, offset, limit);
-    if bytes.get(offset) != Some(&b'(') {
+fn javascript_function_body(source: &str, params: usize, method: bool) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(params) != Some(&b'(') {
         return None;
     }
-    let mut depth = 1usize;
-    offset += 1;
-    while offset < limit && depth > 0 {
-        match bytes[offset] {
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            _ => {}
+    let end = matching_delimiter(source, params, b'(', b')')? + 1;
+    let next = skip_javascript_whitespace(bytes, end, bytes.len());
+    match bytes.get(next)? {
+        // A bare call may be followed by an independent statement block.
+        b'{' if method && source[end..next].contains('\n') => None,
+        b'{' => Some(next),
+        b':' => typescript_body_after_return_type(source, next + 1),
+        _ => None,
+    }
+}
+
+// A return annotation can itself contain object literals, including unions
+// and nested generic arguments. Only a brace after a complete type opens code.
+fn typescript_body_after_return_type(source: &str, mut offset: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut needs_type = true;
+    while let Some(&byte) = bytes.get(offset) {
+        if byte == b'{' && !needs_type {
+            return Some(offset);
         }
-        offset += 1;
+        if byte == b'\n' && !needs_type {
+            let next = skip_javascript_whitespace(bytes, offset, bytes.len());
+            if !matches!(bytes.get(next), Some(b'{' | b'|' | b'&')) {
+                return None;
+            }
+        }
+        if !byte.is_ascii_whitespace() {
+            needs_type = matches!(byte, b'|' | b'&' | b'=' | b'?' | b':');
+        }
+        offset = typescript_type_token_end(source, offset, byte)? + 1;
     }
-    if depth != 0 {
-        return None;
+    None
+}
+
+fn typescript_type_token_end(source: &str, offset: usize, byte: u8) -> Option<usize> {
+    match byte {
+        b'{' => matching_delimiter(source, offset, b'{', b'}'),
+        b'(' => matching_delimiter(source, offset, b'(', b')'),
+        b'[' => matching_delimiter(source, offset, b'[', b']'),
+        b'<' => typescript_type_arguments_end(source, offset),
+        b'=' if source.as_bytes().get(offset + 1) == Some(&b'>') => Some(offset + 1),
+        b';' | b'=' | b',' | b')' | b'}' | b']' | b'>' => None,
+        _ => Some(offset),
     }
-    while offset < limit {
+}
+
+// A callback type's arrow does not close its enclosing generic argument.
+fn typescript_type_arguments_end(source: &str, open: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 1usize;
+    for offset in open + 1..bytes.len() {
         match bytes[offset] {
-            b'{' => return Some(offset),
-            b';' | b'=' => return None,
-            _ => offset += 1,
+            b'<' => depth += 1,
+            b'>' if bytes[offset - 1] != b'=' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(offset);
+                }
+            }
+            _ => {}
         }
     }
     None
@@ -217,11 +329,11 @@ fn javascript_matching_braces(source: &str) -> BTreeMap<usize, usize> {
 }
 
 pub(crate) fn mask_javascript_strings_and_comments(source: &str) -> String {
-    mask_javascript_source(source, JavascriptScan::OpaqueTemplates)
+    mask_javascript_source(source, JavascriptScan::OpaqueTemplates, false)
 }
 
 pub(crate) fn mask_javascript_strings_and_comments_with_interpolations(source: &str) -> String {
-    mask_javascript_source(source, JavascriptScan::Interpolated)
+    mask_javascript_source(source, JavascriptScan::Interpolated, false)
 }
 
 pub(crate) fn visit_javascript_comments(
@@ -325,11 +437,23 @@ impl JavascriptBraces {
     }
 }
 
-fn mask_javascript_source(source: &str, mode: JavascriptScan) -> String {
+pub(crate) fn javascript_function_syntax(source: &str) -> String {
+    mask_javascript_source(source, JavascriptScan::Interpolated, true)
+}
+
+fn mask_javascript_source(source: &str, mode: JavascriptScan, keep_literal_tokens: bool) -> String {
     let mut result = source.as_bytes().to_vec();
-    scan_javascript_spans(source, mode, |_, span| {
+    scan_javascript_spans(source, mode, |kind, span| {
+        let start = span.start;
         for line in result[span].split_mut(|byte| matches!(*byte, b'\n' | b'\r')) {
             line.fill(b' ');
+        }
+        // Keep a token for quoted literal types without exposing their text.
+        // Otherwise a body after a string union looks like an object type.
+        if keep_literal_tokens && kind == JavascriptSpan::Literal
+            && matches!(source.as_bytes().get(start), Some(b'\'' | b'"' | b'`'))
+        {
+            result[start] = b'0';
         }
     });
     String::from_utf8(result).expect("masking preserves UTF-8 bytes")
@@ -431,7 +555,7 @@ fn javascript_slash_span(
                 .map_or(bytes.len(), |end| index + end + 4),
             JavascriptSpan::Comment,
         )),
-        _ if mode.allows_regex(source, index, regex_allowed) => {
+        _ if mode.allows_regex(source, index, regex_allowed) && !is_jsx_closing_slash(source, index) => {
             Some((javascript_regex_end(bytes, index), JavascriptSpan::Literal))
         }
         _ => None,
@@ -524,10 +648,25 @@ pub(crate) fn relative_javascript_module(path: &str, import: &str) -> Option<Str
     })
 }
 
+pub(crate) static JSX_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$-]*(?:[.:][A-Za-z_$][\w$-]*)*").unwrap());
+
+fn is_jsx_closing_slash(source: &str, index: usize) -> bool {
+    if index == 0 || source.as_bytes()[index - 1] != b'<' {
+        return false;
+    }
+    let tail = &source[index + 1..];
+    tail.starts_with('>')
+        || JSX_NAME
+            .find(tail)
+            .is_some_and(|name| tail[name.end()..].trim_start().starts_with('>'))
+}
+
 pub(crate) fn javascript_regex_literal_end(source: &str, index: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     (bytes.get(index) == Some(&b'/')
         && !matches!(bytes.get(index + 1), Some(b'/' | b'*'))
+        && !is_jsx_closing_slash(source, index)
         && starts_javascript_regex_literal(source, index))
     .then(|| javascript_regex_end(bytes, index))
 }
@@ -563,7 +702,10 @@ fn javascript_string_end(bytes: &[u8], mut index: usize, quote: u8) -> usize {
     index += 1;
     while let Some(&byte) = bytes.get(index) {
         match byte {
-            b'\\' => index = javascript_escape_end(bytes, index),
+            b'\\' if bytes[index..].starts_with(b"\\\r\n") => index += 3,
+            b'\\' => index = (index + 2).min(bytes.len()),
+            // An apostrophe in JSX prose cannot open a multiline JS string.
+            b'\r' | b'\n' if quote != b'`' => return index,
             byte if byte == quote => return index + 1,
             _ => index += 1,
         }
@@ -663,12 +805,32 @@ static JS_RELATIVE_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     .expect("relative JavaScript import regex must compile")
 });
 static JS_BLOCK_METHOD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*(?:(?:public|private|protected|static|abstract|override|readonly|async|get|set)[ \t]+)*(?P<name>[A-Za-z_$][\w$]*)[ \t]*(?:<[^>{}]*>)?[ \t]*\([^();{}]*\)[ \t]*(?::[ \t]*[^={};]+)?[ \t]*\{")
+    Regex::new(r"(?m)^[ \t]*(?:(?:public|private|protected|static|abstract|override|readonly|async|get|set)[ \t]+)*(?P<name>#?[A-Za-z_$][\w$]*)[ \t]*(?:<[^>{}]*>)?[ \t]*\(")
         .expect("JavaScript method regex must compile")
 });
+
+pub(crate) fn javascript_private_methods(
+    path: &str,
+    source: &str,
+    masked: &str,
+) -> Vec<FunctionSource> {
+    let mut candidates = BTreeMap::new();
+    javascript_method_candidates(masked, &mut candidates);
+    candidates.retain(|_, (start, name)| {
+        name.starts_with('#') || masked[*start..].trim_start().starts_with("private ")
+    });
+    javascript_sources_from_candidates(path, source, masked, &candidates)
+}
+
 static JS_ARROW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*(?:const|let|var)[ \t]+(?P<name>[A-Za-z_$][\w$]*)[ \t]*(?:\??[ \t]*:[ \t]*[^=]+)?=[ \t]*(?:async[ \t]+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)[ \t]*(?::[ \t]*[^=]+)?=>[ \t]*\{")
-        .expect("JavaScript arrow regex must compile")
+    Regex::new(r"(?m)^[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+(?P<name>[A-Za-z_$][\w$]*)[ \t]*(?:\??[ \t]*:[ \t]*[^=;\n]+)?=[ \t]*(?:async[ \t]+)?(?:\(|[A-Za-z_$][\w$]*)")
+        .expect("JavaScript arrow prefix regex must compile")
+});
+static JS_ARROW_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[ \t]*(?::[ \t]*[^=;\n]+)?=>\s*\{").unwrap()
+});
+static JS_ARROW_RETURN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:\s*:\s*[A-Za-z_$][\w$.]*(?:<[^=;{}]+>)?)?\z").unwrap()
 });
 static JS_BLOCK_ARROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"=>\s*\{").expect("JavaScript block arrow regex must compile"));

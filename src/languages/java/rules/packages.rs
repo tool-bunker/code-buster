@@ -111,18 +111,23 @@ fn imported_package<'a>(
     nodes_by_package: &'a BTreeMap<String, BTreeSet<String>>,
     imported: &str,
 ) -> Option<&'a str> {
-    nodes_by_package
-        .keys()
-        .filter(|candidate| {
-            imported == candidate.as_str() || imported.starts_with(&format!("{candidate}."))
-        })
-        .max_by_key(|candidate| candidate.len())
-        .map(String::as_str)
+    // Check the longest package first, then strip class or member suffixes.
+    let mut prefix = imported;
+    loop {
+        if let Some((name, _)) = nodes_by_package.get_key_value(prefix) {
+            return Some(name);
+        }
+        prefix = prefix.rsplit_once('.')?.0;
+    }
 }
 
 fn emit_package_cycles(edges: &BTreeMap<String, BTreeSet<String>>) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for component in strongly_connected_components(edges) {
+    for component in
+        crate::graph::cycles::cyclic_components(edges.keys().map(String::as_str), |node| {
+            edges[node].iter().map(String::as_str)
+        })
+    {
         if let Some(finding) = package_cycle_finding(edges, &component) {
             findings.push(finding);
         }
@@ -132,14 +137,14 @@ fn emit_package_cycles(edges: &BTreeMap<String, BTreeSet<String>>) -> Vec<Findin
 
 fn package_cycle_finding(
     edges: &BTreeMap<String, BTreeSet<String>>,
-    component: &BTreeSet<String>,
+    component: &BTreeSet<&str>,
 ) -> Option<Finding> {
     if component.len() < 2 {
         return None;
     }
     let cycle = representative_cycle(edges, component)?;
     let cycle_start = cycle.first()?;
-    let represented = cycle.iter().cloned().collect::<BTreeSet<_>>();
+    let represented = cycle.iter().copied().collect::<BTreeSet<_>>();
     let related = component
         .difference(&represented)
         .take(20)
@@ -164,143 +169,30 @@ fn package_cycle_finding(
     ))
 }
 
-struct Tarjan<'a> {
+// Java package cycles must return to the first package, even when an
+// earlier back edge would close a shorter cycle elsewhere in the component.
+fn representative_cycle<'a>(
     edges: &'a BTreeMap<String, BTreeSet<String>>,
-    next_index: usize,
-    indices: BTreeMap<String, usize>,
-    low_links: BTreeMap<String, usize>,
-    stack: Vec<String>,
-    on_stack: BTreeSet<String>,
-    components: Vec<BTreeSet<String>>,
-}
-
-impl<'a> Tarjan<'a> {
-    fn new(edges: &'a BTreeMap<String, BTreeSet<String>>) -> Self {
-        Self {
-            edges,
-            next_index: 0,
-            indices: BTreeMap::new(),
-            low_links: BTreeMap::new(),
-            stack: Vec::new(),
-            on_stack: BTreeSet::new(),
-            components: Vec::new(),
-        }
-    }
-
-    fn collect_components(mut self) -> Vec<BTreeSet<String>> {
-        for node in self.edges.keys() {
-            if !self.indices.contains_key(node) {
-                self.visit(node);
-            }
-        }
-        self.components
-    }
-
-    fn visit(&mut self, node: &str) {
-        let Some(dependencies) = self.edges.get(node) else {
-            return;
-        };
-        self.begin_visit(node);
-        for dependency in dependencies {
-            self.follow_dependency(node, dependency);
-        }
-        self.finalize_component(node);
-    }
-
-    fn begin_visit(&mut self, node: &str) {
-        let index = self.next_index;
-        self.next_index += 1;
-        self.indices.insert(node.to_owned(), index);
-        self.low_links.insert(node.to_owned(), index);
-        self.stack.push(node.to_owned());
-        self.on_stack.insert(node.to_owned());
-    }
-
-    fn follow_dependency(&mut self, node: &str, dependency: &str) {
-        if !self.edges.contains_key(dependency) {
-            return;
-        }
-        if !self.indices.contains_key(dependency) {
-            self.visit(dependency);
-            self.apply_child_low_link(node, dependency);
-        } else if self.on_stack.contains(dependency) {
-            self.apply_back_edge(node, dependency);
-        }
-    }
-
-    fn apply_child_low_link(&mut self, node: &str, dependency: &str) {
-        let low = self.low_links[node].min(self.low_links[dependency]);
-        self.low_links.insert(node.to_owned(), low);
-    }
-
-    fn apply_back_edge(&mut self, node: &str, dependency: &str) {
-        let low = self.low_links[node].min(self.indices[dependency]);
-        self.low_links.insert(node.to_owned(), low);
-    }
-
-    fn finalize_component(&mut self, node: &str) {
-        if self.low_links[node] != self.indices[node] {
-            return;
-        }
-        let mut component = BTreeSet::new();
-        loop {
-            let Some(member) = self.stack.pop() else {
-                return;
-            };
-            let is_root = member == node;
-            self.on_stack.remove(&member);
-            component.insert(member);
-            if is_root {
-                break;
-            }
-        }
-        self.components.push(component);
-    }
-}
-
-fn strongly_connected_components(
-    edges: &BTreeMap<String, BTreeSet<String>>,
-) -> Vec<BTreeSet<String>> {
-    Tarjan::new(edges).collect_components()
-}
-
-fn representative_cycle(
-    edges: &BTreeMap<String, BTreeSet<String>>,
-    component: &BTreeSet<String>,
-) -> Option<Vec<String>> {
-    fn search(
-        current: &str,
-        start: &str,
-        edges: &BTreeMap<String, BTreeSet<String>>,
-        component: &BTreeSet<String>,
-        path: &mut Vec<String>,
-        visited: &mut BTreeSet<String>,
-    ) -> bool {
-        path.push(current.to_owned());
-        visited.insert(current.to_owned());
-        let Some(dependencies) = edges.get(current) else {
+    component: &BTreeSet<&'a str>,
+) -> Option<Vec<&'a str>> {
+    let start = *component.first()?;
+    let mut visited = BTreeSet::from([start]);
+    let mut path = vec![(start, edges[start].iter())];
+    while let Some((_, targets)) = path.last_mut() {
+        let Some(next) = targets.next().map(String::as_str) else {
             path.pop();
-            return false;
+            continue;
         };
-        for next in dependencies {
-            if !component.contains(next) {
-                continue;
-            }
-            if next == start {
-                path.push(start.to_owned());
-                return true;
-            }
-            if !visited.contains(next) && search(next, start, edges, component, path, visited) {
-                return true;
-            }
+        if next == start {
+            let mut cycle = path.into_iter().map(|(node, _)| node).collect::<Vec<_>>();
+            cycle.push(start);
+            return Some(cycle);
         }
-        path.pop();
-        false
+        if component.contains(next) && visited.insert(next) {
+            path.push((next, edges[next].iter()));
+        }
     }
-    let start = component.first()?;
-    let mut path = Vec::new();
-    let mut visited = BTreeSet::new();
-    search(start, start, edges, component, &mut path, &mut visited).then_some(path)
+    None
 }
 
 fn module_for(path: &str) -> &str {

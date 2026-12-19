@@ -27,6 +27,7 @@ pub(crate) fn cache_material(config: &Config, kind: &str) -> String {
         config.cognitive_threshold.to_string(),
         config.max_file_lines.to_string(),
         config.max_function_lines.to_string(),
+        config.function_limit_configured.to_string(),
         config.csharp_dead_code.to_string(),
         config.quality_profile.clone(),
         dart_list(config.quality_gates.iter()),

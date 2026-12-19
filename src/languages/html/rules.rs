@@ -7,6 +7,7 @@ use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
+mod submit_listeners;
 #[cfg(test)]
 mod svelte_alias_tests;
 #[cfg(test)]
@@ -58,7 +59,11 @@ fn analyze_file(
             blank_targets: blank_targets_without_rel(&active_markup),
             images_without_alt: start_tags_without_attribute(&active_markup, &IMG_TAG, &HAS_ALT),
             inputs_without_label: input_label_lines,
-            forms_without_method: forms_without_native_method(&active_markup),
+            forms_without_method: forms_without_native_method(
+                &active_markup,
+                &semantic_markup,
+                is_svelte,
+            ),
             template_conditions: template_conditions(&lines),
             ids: BTreeMap::new(),
             blank_target_reported: false,
@@ -244,6 +249,23 @@ fn report_document_findings(path: &str, source: &str, markup: &str, findings: &m
             "document missing title",
         ));
     }
+}
+
+pub(crate) fn module_scripts(source: &str) -> Vec<String> {
+    let markup = mask_html_raw_text(&mask_html_comments(source));
+    MarkupTagScanner::new(&markup)
+        .filter(|tag| !tag.closing && tag.name.eq_ignore_ascii_case("script"))
+        .filter(|tag| attribute(tag.raw, "type").eq_ignore_ascii_case("module"))
+        .map(|tag| attribute(tag.raw, "src").to_owned())
+        .filter(|src| !src.is_empty())
+        .collect()
+}
+
+pub(crate) fn component_scripts(source: &str) -> Vec<&str> {
+    let markup = mask_html_raw_text(&mask_html_comments(source));
+    svelte_inputs::top_level_scripts(source, &markup)
+        .map(|(_, script)| script)
+        .collect()
 }
 
 fn mask_html_comments(source: &str) -> String {
@@ -684,19 +706,36 @@ fn has_start_tag_with_attribute_value(
     })
 }
 
-fn forms_without_native_method(source: &str) -> BTreeSet<usize> {
-    FORM_TAG
-        .find_iter(source)
-        .filter(|matched| {
-            let tag = matched.as_str();
-            !METHOD_ATTRIBUTE.is_match(tag) && !prevents_native_form_submission(tag)
+fn forms_without_native_method(source: &str, markup: &str, svelte: bool) -> BTreeSet<usize> {
+    if !FORM_START.is_match(markup) {
+        return BTreeSet::new();
+    }
+    let tags = if svelte {
+        MarkupTagScanner::svelte(markup)
+    } else {
+        MarkupTagScanner::new(markup)
+    };
+    let handlers = svelte.then(|| svelte_inputs::cancelling_handlers(source, markup));
+    let cancelled = if svelte {
+        BTreeSet::new()
+    } else {
+        submit_listeners::cancelled_forms(source, markup)
+    };
+    tags.filter(|tag| !tag.closing && is_native_markup_tag(tag.name, "form", svelte))
+        .filter(|tag| !cancelled.contains(&tag.start))
+        .filter(|tag| !METHOD_ATTRIBUTE.is_match(tag.raw))
+        .filter(|tag| match &handlers {
+            Some(handlers) => !svelte_inputs::cancels_submit(tag.raw, handlers),
+            None => !prevents_native_form_submission(tag.raw),
         })
-        .map(|matched| line_at(source, matched.start()))
+        .map(|tag| line_at(source, tag.start))
         .collect()
 }
 
 fn prevents_native_form_submission(tag: &str) -> bool {
-    FORM_PREVENT_MODIFIER.is_match(tag)
+    // A Thymeleaf fragment replaces the entire tag, including its attributes.
+    attribute(tag, "th:replace").trim().starts_with("~{")
+        || FORM_PREVENT_MODIFIER.is_match(tag)
         || ON_SUBMIT.is_match(tag) && (PREVENT_DEFAULT.is_match(tag) || RETURN_FALSE.is_match(tag))
 }
 
@@ -939,7 +978,7 @@ static LABEL_CLOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</label\
 static INPUT_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<input\b[^>]*>").unwrap());
 static IMG_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
 static META_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<meta\b[^>]*>").unwrap());
-static FORM_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<form\b[^>]*>").unwrap());
+static FORM_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<form\b").unwrap());
 static ANCHOR_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<a\b[^>]*>").unwrap());
 static LINK_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<link\b[^>]*>").unwrap());
 static SCRIPT_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>").unwrap());

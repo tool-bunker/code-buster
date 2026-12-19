@@ -1,0 +1,33 @@
+{
+  "id": "long-dependency-chain",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review long dependency chain",
+  "title": "Review long dependency chain",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A long sequence of private dependencies makes it harder to trace a change through intermediate modules.",
+  "suggestion": "Trace the listed modules and collapse pass-through layers where they add no independent behavior. Keep deliberate pipelines.",
+  "version": 2,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "graph"
+  ],
+  "packs": [
+    "dependency-structure"
+  ],
+  "implementation": "src/rule_packs/445-dependency-structure.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Reports each linear segment of at least eight edges once. Intermediate files must have one importer and one dependency. Closed loops are skipped.",
+    "An import path does not establish a runtime call chain.",
+    "Uses resolved eager file dependencies among selected files. Go package imports are excluded. Rust requires an explicit use at the recorded edge location. External and unresolved dependencies are invisible."
+  ]
+}

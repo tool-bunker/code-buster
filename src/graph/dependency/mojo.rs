@@ -1,12 +1,12 @@
 use super::stem;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub(super) fn mojo_graph(
     sources: Option<&super::LanguageSources<'_>>,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -28,11 +28,10 @@ pub(super) fn mojo_graph(
                     if *target == path {
                         return None;
                     }
-                    sites.record(path, target, module.start());
-                    Some((*target).to_owned())
+                    Some(sites.record(path, target, module.start()))
                 })
                 .collect();
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }

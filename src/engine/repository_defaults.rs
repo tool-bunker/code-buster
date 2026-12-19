@@ -30,6 +30,14 @@ pub struct RepositoryInspection {
 }
 
 impl RepositoryDefaults {
+    pub(super) fn with_tests(&self, examples: bool, vendored: bool) -> Self {
+        let profiles = self.profiles.iter().cloned().collect();
+        Self {
+            ignores: infer_ignores(&profiles, true, examples, vendored),
+            ..self.clone()
+        }
+    }
+
     pub fn inspect(
         root: &Path,
         include_tests: bool,
@@ -615,8 +623,7 @@ const EXAMPLE_IGNORES: &[&str] = &[
     "**/bench-*/**",
     "**/*-benchmark/**",
     "**/benchmark-*/**",
-    "**/playground/**",
-    "**/playgrounds/**",
+    // Discovery distinguishes playground examples from application routes.
     "**/benchmark.*",
     "**/bench.*",
     "**/storybook/**",

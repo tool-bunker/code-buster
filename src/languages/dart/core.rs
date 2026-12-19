@@ -107,7 +107,13 @@ impl LineCommentMasker {
 }
 
 pub(crate) fn mask_comments_preserving_strings(source: &str) -> String {
-    DartCommentMasker::new(source).mask()
+    DartCommentMasker::new(source).mask(false)
+}
+
+// Flatten newlines inside literals so a line-anchored directive cannot
+// start inside one. Keep URI contents and original byte offsets available.
+pub(crate) fn directive_source(source: &str) -> String {
+    DartCommentMasker::new(source).mask(true)
 }
 
 struct DartCommentMasker<'a> {
@@ -133,11 +139,14 @@ impl<'a> DartCommentMasker<'a> {
         }
     }
 
-    fn mask(mut self) -> String {
+    fn mask(mut self, flatten_literals: bool) -> String {
         while self.index < self.bytes.len() {
             if self.block_depth > 0 {
                 self.consume_block_comment();
             } else if self.quote.is_some() {
+                if flatten_literals && self.triple && self.bytes[self.index] == b'\n' {
+                    self.masked[self.index] = b' ';
+                }
                 self.consume_quoted_byte();
             } else {
                 self.consume_code_byte();

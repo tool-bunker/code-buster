@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use crate::analysis_cache::AnalysisCache;
+use crate::analysis_cache::{AnalysisCache, FindingCacheInputs};
 use crate::app::{CommandResult, Outcome};
 use crate::dead_analysis;
-use crate::discovery::prepare;
+use crate::discovery::{DeadInputs, is_builtin_production_path, prepare_dead};
 use crate::export_analysis;
 use crate::finding_controls;
 use crate::options::PreviewOptions;
@@ -11,18 +11,49 @@ use crate::report::{FindingReport, render};
 use crate::sarif_ingestion;
 
 pub fn execute(options: &PreviewOptions) -> CommandResult {
-    let mut prepared = prepare(options)?;
+    let mut inputs = DeadInputs::default();
+    let mut prepared = prepare_dead(options, &mut inputs)?;
+    let DeadInputs {
+        tests,
+        components: mut auxiliary,
+    } = inputs;
     super::require_sources(&prepared, options)?;
-    let mut cache = AnalysisCache::new(options, Path::new(&prepared.root));
+    let root = Path::new(&prepared.root);
+    auxiliary.extend(export_analysis::package_manifests(
+        root,
+        prepared.sources.keys().chain(tests.keys()),
+    ));
+    let mut cache = AnalysisCache::new(options, root).with_finding_inputs(FindingCacheInputs::new(
+        &tests,
+        &prepared.changed_paths,
+        &auxiliary,
+    ));
     let graph = cache.graph(&prepared);
     let mut findings = if let Some(findings) = cache.findings(&prepared, "command.dead") {
         findings
     } else {
         let mut findings = dead_analysis::analyze(&prepared, &graph);
-        findings.extend(export_analysis::analyze(
-            Path::new(&prepared.root),
-            &prepared.sources,
-        ));
+        findings.extend(
+            export_analysis::analyze(&prepared, &graph, &auxiliary, &tests)
+                .into_iter()
+                .filter_map(|mut finding| {
+                    if finding.code == "dev-dependency-in-production" {
+                        finding.related_files.retain(|path| {
+                            is_builtin_production_path(path)
+                                && !prepared.inferred_test_files.contains(path)
+                        });
+                        return (!finding.related_files.is_empty()).then_some(finding);
+                    }
+                    Some(finding)
+                })
+                .filter(|finding| {
+                    !matches!(
+                        finding.code.as_str(),
+                        "dead-export" | "dead-file" | "undeclared-dependency"
+                    ) || (is_builtin_production_path(&finding.path)
+                        && !prepared.inferred_test_files.contains(&finding.path))
+                }),
+        );
         cache.store_findings(&prepared, "command.dead", &findings);
         findings
     };
@@ -61,7 +92,15 @@ pub fn execute(options: &PreviewOptions) -> CommandResult {
 fn dead_group(code: &str) -> &'static str {
     if code.starts_with("architecture-") {
         "architecture"
-    } else if code.starts_with("mvvm-") {
+    } else if code.starts_with("mvvm-")
+        || matches!(
+            code,
+            "unused-dependency"
+                | "undeclared-dependency"
+                | "test-only-dependency"
+                | "dev-dependency-in-production"
+        )
+    {
         "maintainability"
     } else {
         "correctness"

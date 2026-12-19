@@ -130,7 +130,7 @@ fn dependency_mermaid(graph: &DependencyGraph) -> String {
 fn architecture_mermaid(graph: &DependencyGraph, layers: &[String]) -> String {
     let mut output = String::from("graph TD\n");
     for (source, targets) in architecture_graph::layer_edges(graph, layers) {
-        for target in targets {
+        for target in targets.keys() {
             let _ = writeln!(output, "  \"{source}\" --> \"{target}\"");
         }
     }

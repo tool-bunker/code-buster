@@ -22,6 +22,8 @@ languages = ["auto"]
 # duplication_min_lines = 15
 # complexity_threshold = 10
 # cognitive_complexity_threshold = 15
+# max_file_lines = 2000
+# max_function_lines = 200
 
 # Enforce a physical source layout.
 # [structure]
@@ -279,6 +281,9 @@ const SEMANTIC_GROUPS: &[&str] = &[
     "experimental",
 ];
 
+const DEFAULT_FILE_LINES: i64 = 2_000;
+const DEFAULT_FUNCTION_LINES: i64 = 200;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub root: PathBuf,
@@ -299,9 +304,8 @@ pub struct Config {
     pub complexity_threshold: i64,
     pub cognitive_threshold: i64,
     pub max_file_lines: i64,
-    // Parsed now because these settings are part of the shared analysis contract.
-    #[allow(dead_code)]
     pub max_function_lines: i64,
+    pub function_limit_configured: bool,
     #[allow(dead_code)]
     pub csharp_dead_code: bool,
     pub quality_profile: String,
@@ -353,8 +357,9 @@ impl Config {
             duplication_mode: "exact".to_owned(),
             complexity_threshold: 10,
             cognitive_threshold: 15,
-            max_file_lines: 0,
-            max_function_lines: 0,
+            max_file_lines: DEFAULT_FILE_LINES,
+            max_function_lines: DEFAULT_FUNCTION_LINES,
+            function_limit_configured: false,
             csharp_dead_code: false,
             quality_profile: "standard".to_owned(),
             quality_gates: vec!["findings == 0".to_owned()],
@@ -477,15 +482,19 @@ impl Config {
                 "max_file_lines",
                 Some(values),
                 "max_file_lines",
-                0,
+                DEFAULT_FILE_LINES,
             )?,
             max_function_lines: preferred_integer(
                 sections.analysis,
                 "max_function_lines",
                 Some(values),
                 "max_function_lines",
-                0,
+                DEFAULT_FUNCTION_LINES,
             )?,
+            function_limit_configured: sections
+                .analysis
+                .is_some_and(|table| table.contains_key("max_function_lines"))
+                || values.contains_key("max_function_lines"),
             csharp_dead_code: preferred_boolean(
                 sections.analysis,
                 "csharp_dead_code",

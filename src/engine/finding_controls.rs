@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::config::Config;
-use crate::dependency_graph::python_source_with_comment_markers;
+use crate::dependency_graph::python_source_with_markers;
 use crate::findings::{Finding, Severity, read_baseline};
 use crate::function_sources::visit_javascript_comments;
 use crate::languages::rust::rules::rust_comment_ranges;
@@ -205,7 +205,7 @@ fn suppression_directives(path: &str, source: &str) -> Vec<SuppressionDirective>
             visit_javascript_comments(source, slash_suppression_visitor(source, &mut directives));
         }
         Some(SuppressionSyntax::Python) => {
-            let masked = python_source_with_comment_markers(source);
+            let masked = python_source_with_markers(source);
             for (index, (line, mask)) in source.lines().zip(masked.lines()).enumerate() {
                 if let Some(start) = mask.find('#') {
                     directives.extend(parse_suppression(&line[start + 1..], index + 1));
@@ -310,6 +310,10 @@ pub(crate) fn mode_for_code<'a>(code: &str, config: &'a Config, group: &str) -> 
     }
     if let Some(mode) = config.group_modes.get(group) {
         return mode;
+    }
+    // Explicit function limits were actionable before the advisory default.
+    if code == "long-function" && !config.function_limit_configured {
+        return "count";
     }
     if matches!(
         code,

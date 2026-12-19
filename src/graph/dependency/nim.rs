@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn nim_graph(
     sources: Option<&super::LanguageSources<'_>>,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -16,11 +16,10 @@ pub(super) fn nim_graph(
             let dependencies = candidates
                 .filter_map(|(module, offset)| {
                     let target = resolve_nim_module(path, &module, sources)?;
-                    sites.record(path, &target, offset);
-                    Some(target)
+                    Some(sites.record(path, &target, offset))
                 })
                 .collect::<BTreeSet<_>>();
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }

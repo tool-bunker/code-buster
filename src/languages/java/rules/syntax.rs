@@ -20,7 +20,7 @@ pub(super) fn matching_delimiter(
     None
 }
 
-pub(super) fn java_source_without_comments(source: &str) -> String {
+pub(crate) fn java_source_without_comments(source: &str) -> String {
     let mut in_block_comment = false;
     source
         .split('\n')

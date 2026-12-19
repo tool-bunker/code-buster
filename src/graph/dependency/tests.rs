@@ -64,15 +64,34 @@ import (
     assert_eq!(
         graph["cmd/main.go"],
         BTreeSet::from([
-            "main.go".to_owned(),
-            "doc.go".to_owned(),
-            "consumer.go".to_owned(),
-            "helper/core.go".to_owned()
+            "main.go".into(),
+            "doc.go".into(),
+            "consumer.go".into(),
+            "helper/core.go".into()
         ])
     );
     assert_eq!(
         graph["consumer.go"],
-        BTreeSet::from(["tests/data.go".to_owned()])
+        BTreeSet::from(["tests/data.go".into()])
+    );
+}
+
+#[test]
+fn dart_directives_ignore_documentation_and_commented_conditional_uris() {
+    let source = r#"
+/* /* nested */
+import 'wrong.dart';
+*/
+import """actual.dart""";
+export 'real.dart' /* if (dart.library.io) 'ignored.dart' */
+    if (dart.library.html) 'web.dart';
+const example = r"""é
+part 'sample.dart';
+""";
+"#;
+    assert_eq!(
+        dart_directive_uris(source),
+        ["actual.dart", "real.dart", "web.dart"]
     );
 }
 
@@ -112,11 +131,11 @@ fn python_graph_ignores_imports_in_triple_quoted_documentation() {
 
     assert_eq!(
         python_graph(Some(&borrowed(&sources)), &mut Default::default())["package/application.py"],
-        ["package/routing.py".to_owned()].into_iter().collect()
+        ["package/routing.py".into()].into_iter().collect()
     );
 }
 
-fn rust_edges(sources: BTreeMap<String, String>) -> BTreeMap<String, BTreeSet<String>> {
+fn rust_edges(sources: BTreeMap<String, String>) -> super::Edges {
     rust_graph(
         &sources
             .into_iter()
@@ -173,7 +192,7 @@ fn rust_graph_ignores_test_only_module_declarations() {
     let graph = rust_edges(sources);
     assert_eq!(
         graph["src/lib.rs"],
-        ["src/runtime.rs".to_owned()].into_iter().collect()
+        ["src/runtime.rs".into()].into_iter().collect()
     );
     assert!(
         graph["workspace/app/src/lib.rs"].is_empty(),
@@ -192,13 +211,10 @@ fn rust_module_resolution_handles_parents_that_sort_after_children() {
         ("src/child.rs".to_owned(), String::new()),
         ("src/lib.rs".to_owned(), "mod alpha;".to_owned()),
     ]));
-    assert_eq!(
-        graph["src/lib.rs"],
-        BTreeSet::from(["src/alpha.rs".to_owned()])
-    );
+    assert_eq!(graph["src/lib.rs"], BTreeSet::from(["src/alpha.rs".into()]));
     assert_eq!(
         graph["src/alpha.rs"],
-        BTreeSet::from(["src/alpha/child.rs".to_owned()])
+        BTreeSet::from(["src/alpha/child.rs".into()])
     );
 }
 
@@ -228,21 +244,19 @@ fn rust_graph_resolves_named_module_children_without_sibling_edges() {
     assert_eq!(
         graph["src/ordinary.rs"],
         [
-            "src/ordinary/nested/mod.rs".to_owned(),
-            "src/ordinary/test.rs".to_owned(),
+            "src/ordinary/nested/mod.rs".into(),
+            "src/ordinary/test.rs".into(),
         ]
         .into_iter()
         .collect()
     );
     assert_eq!(
         graph["src/ordinary/nested/mod.rs"],
-        ["src/ordinary/nested/leaf.rs".to_owned()]
-            .into_iter()
-            .collect()
+        ["src/ordinary/nested/leaf.rs".into()].into_iter().collect()
     );
     assert_eq!(
         graph["crates/custom/src/custom.rs"],
-        ["crates/custom/src/support.rs".to_owned()]
+        ["crates/custom/src/support.rs".into()]
             .into_iter()
             .collect()
     );
@@ -251,7 +265,15 @@ fn rust_graph_resolves_named_module_children_without_sibling_edges() {
 #[test]
 fn malformed_dependency_directives_are_ignored() {
     let csharp = BTreeMap::from([("main.cs".to_owned(), "public class".to_owned())]);
-    assert!(owner_graph(Some(&borrowed(&csharp)), &CSHARP_TYPE)["main.cs"].is_empty());
+    assert!(
+        owner_graph(
+            Some(&borrowed(&csharp)),
+            &CSHARP_TYPE,
+            crate::csharp_rules::code_mask,
+            &mut Default::default()
+        )["main.cs"]
+            .is_empty()
+    );
 
     assert!(dart_directive_uris("import 'unterminated;").is_empty());
 
@@ -321,20 +343,19 @@ fn javascript_resolution_preserves_target_priority_and_eager_edges() {
         ("src/ordered/index.js".to_owned(), String::new()),
         ("src/indexed/index.ts".to_owned(), String::new()),
     ]);
-    let (all, eager) = javascript_graph(&borrowed(&sources), &mut Default::default());
+    let mut sites = super::ImportSites::default();
+    let all = javascript_graph(&borrowed(&sources), &mut sites);
+    let (_, eager) = sites.into_lines(&sources);
     assert_eq!(
         all["src/main.js"],
         ["src/direct", "src/indexed/index.ts", "src/ordered.js"]
-            .map(str::to_owned)
+            .map(std::sync::Arc::from)
             .into_iter()
             .collect()
     );
     assert_eq!(
         eager["src/main.js"],
-        ["src/direct", "src/ordered.js"]
-            .map(str::to_owned)
-            .into_iter()
-            .collect()
+        BTreeMap::from([("src/direct".into(), 1), ("src/ordered.js".into(), 1)])
     );
 }
 
@@ -489,12 +510,17 @@ require("eager")"#
         ("eager.lua".to_owned(), String::new()),
         ("ignored.lua".to_owned(), String::new()),
     ]);
-    let (all, load_time) = lua_graph(Some(&borrowed(&sources)), &mut Default::default());
+    let mut sites = super::ImportSites::default();
+    let all = lua_graph(Some(&borrowed(&sources)), &mut sites);
+    let (_, load_time) = sites.into_lines(&sources);
     assert_eq!(
         all["main.lua"],
-        ["eager.lua".to_owned(), "lazy.lua".to_owned()].into()
+        ["eager.lua".into(), "lazy.lua".into()].into()
     );
-    assert_eq!(load_time["main.lua"], ["eager.lua".to_owned()].into());
+    assert_eq!(
+        load_time["main.lua"],
+        BTreeMap::from([("eager.lua".into(), 6)])
+    );
 }
 
 #[test]
@@ -562,7 +588,7 @@ from pkg import (example,)
     let edges = python_graph(Some(&borrowed(&sources)), &mut Default::default());
     assert_eq!(
         edges["app/sub/main.py"],
-        expected.map(str::to_owned).into_iter().collect()
+        expected.map(std::sync::Arc::from).into_iter().collect()
     );
 }
 
@@ -578,6 +604,118 @@ fn python_rejects_unclosed_import_groups_without_swallowing_later_imports() {
     ]);
     assert_eq!(
         python_graph(Some(&borrowed(&sources)), &mut Default::default())["main.py"],
-        BTreeSet::from(["valid.py".to_owned()])
+        BTreeSet::from(["valid.py".into()])
+    );
+}
+
+#[test]
+fn import_sites_share_paths_across_sources_and_line_indexes() {
+    let mut sites = super::ImportSites {
+        mvvm: true,
+        ..Default::default()
+    };
+    let first = sites.record("a.dart", "shared.dart", 4);
+    let second = sites.record("b.dart", "shared.dart", 6);
+    let (boundary, eager) = sites.into_lines(&BTreeMap::new());
+    for path in [
+        &second,
+        boundary["a.dart"].first_key_value().unwrap().0,
+        eager["b.dart"].first_key_value().unwrap().0,
+    ] {
+        assert!(std::sync::Arc::ptr_eq(&first, path));
+    }
+}
+
+#[test]
+fn restored_graph_shares_node_paths_with_edges_and_evidence() {
+    let input = super::DependencyGraph::from_edges(
+        BTreeMap::from([
+            ("a".into(), BTreeSet::from(["b".into()])),
+            ("b".into(), BTreeSet::new()),
+        ]),
+        BTreeMap::from([("a".into(), BTreeMap::from([("b".into(), 3)]))]),
+        BTreeMap::from([(
+            "a".into(),
+            BTreeMap::from([("b".into(), 1), ("test\"file".into(), 7)]),
+        )]),
+    );
+    let bytes = serde_json::to_vec(&input.cache_entry(1)).unwrap();
+    let cached: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(cached["paths"], serde_json::json!(["a", "b", "test\"file"]));
+    assert_eq!(cached["edges"], serde_json::json!([[0, [1]], [1, []]]));
+    assert_eq!(cached["cycleEdges"], serde_json::json!([[0, [[1, 3]]]]));
+    assert_eq!(
+        cached["dependencyLines"],
+        serde_json::json!([[0, [[1, 1], [2, 7]]]])
+    );
+    let graph = super::DependencyGraph::decode_cache(&bytes, 1).unwrap();
+    assert_eq!(serde_json::to_vec(&graph.cache_entry(1)).unwrap(), bytes);
+    assert_eq!(graph.nodes().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(graph.dependencies("a").collect::<Vec<_>>(), ["b"]);
+    assert_eq!(graph.dependency_line("a", "test\"file"), 7);
+    assert_eq!(graph.dependency_line("a", "b"), 1);
+    assert_eq!(graph.cycle_edges["a"]["b"], 3);
+    let node = graph.edges.get_key_value("b").unwrap().0;
+    for path in [
+        graph.edges["a"].first().unwrap(),
+        graph.dependency_lines["a"].first_key_value().unwrap().0,
+        graph.cycle_edges["a"].first_key_value().unwrap().0,
+    ] {
+        assert!(std::sync::Arc::ptr_eq(node, path));
+    }
+}
+
+#[test]
+fn invalid_graph_cache_is_a_miss() {
+    let valid = r#"{"schemaVersion":1,"kind":"graph","paths":["a","b"],"edges":[[0,[1]]],"cycleEdges":[[0,[[1,2]]]],"dependencyLines":[]}"#;
+    assert!(super::DependencyGraph::decode_cache(valid.as_bytes(), 1).is_some());
+    for invalid in [
+        valid.replace("graph", "findings"),
+        valid.replace("Version\":1", "Version\":2"),
+        valid.replace("\"b\"", "\"a\""),
+        valid.replace("[1,2]", "[1,0]"),
+        valid.replace("[1,2]", "[2,2]"),
+        valid.replace("[1,2]", "[1,2],[1,3]"),
+        valid.replace("[0,[[", "[2,[["),
+        valid.replace("[0,[1]]", "[2,[1]]"),
+        valid.replace("[0,[1]]", "[0,[2]]"),
+        valid.replace("[0,[1]]", "[0,[1,1]]"),
+        valid.replace("[0,[1]]", "[0,[1]],[0,[]]"),
+        valid.replace("\"edges\":", "\"edges\":[],\"edges\":"),
+        valid.replace("\"paths\"", "\"missing\""),
+        format!("{valid}null"),
+    ] {
+        assert!(
+            super::DependencyGraph::decode_cache(invalid.as_bytes(), 1).is_none(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn csharp_enum_declarations_do_not_import_namesake_types() {
+    let sources = BTreeMap::from([
+        ("kind.cs".to_owned(), "public enum Kind : byte {\r\n First, /* End } */ [Tag(1, 2)] Second = Values.Two, Last\r\n}".to_owned()),
+        ("first.cs".to_owned(), "class First {}".to_owned()),
+        ("second.cs".to_owned(), "class Second {}".to_owned()),
+        ("last.cs".to_owned(), "class Last {}".to_owned()),
+        ("values.cs".to_owned(), "class Values {}".to_owned()),
+        ("tag.cs".to_owned(), "class TagAttribute : Attribute {}".to_owned()),
+        ("other.cs".to_owned(), "class Tag {}".to_owned()),
+        ("use.cs".to_owned(), "class Example { First item; Tag tag; }".to_owned()),
+    ]);
+    let edges = owner_graph(
+        Some(&borrowed(&sources)),
+        &CSHARP_TYPE,
+        crate::csharp_rules::code_mask,
+        &mut Default::default(),
+    );
+    assert_eq!(
+        edges["kind.cs"],
+        ["values.cs".into(), "tag.cs".into()].into_iter().collect()
+    );
+    assert_eq!(
+        edges["use.cs"],
+        ["first.cs".into(), "other.cs".into()].into_iter().collect()
     );
 }

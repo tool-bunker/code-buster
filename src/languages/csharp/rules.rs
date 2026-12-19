@@ -25,6 +25,10 @@ use std::fs;
 use std::sync::LazyLock;
 use structure::{analyze_structure, lines_for_type_aliases};
 
+pub(crate) fn code_mask(source: &str) -> String {
+    CommentScanner::dependency_mask(source)
+}
+
 pub fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
     let prefers_file_scoped_namespaces = fs::read_to_string(config.root.join(".editorconfig"))
         .ok()

@@ -25,7 +25,7 @@ pub(super) fn go_graph(
     sources: Option<&super::LanguageSources<'_>>,
     selected: &BTreeSet<&str>,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -57,13 +57,12 @@ pub(super) fn go_graph(
                                 .iter()
                                 .copied()
                                 .filter(|target| *target != path)
-                                .inspect(|target| sites.record(path, target, offset))
-                                .map(str::to_owned),
+                                .map(|target| sites.record(path, target, offset)),
                         );
                     }
                 }
             }
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }

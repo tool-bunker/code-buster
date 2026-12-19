@@ -58,23 +58,31 @@ fn analyze_sources(sources: Vec<(&str, &str)>) -> Vec<Finding> {
     }
     let metadata = rule_catalog::metadata("dart-package-cycle")
         .expect("Dart package cycle metadata must exist");
-    cycles(&edges)
-        .into_iter()
-        .map(|cycle| Finding {
-            code: "dart-package-cycle".to_owned(),
-            severity: Severity::Warn,
-            path: cycle[0].clone(),
-            line: 1,
-            end_line: 0,
-            message: format!("Dart package cycle: {}", cycle.join(" -> ")),
-            confidence: "high".to_owned(),
-            why: metadata.why.to_owned(),
-            suggestion: metadata.suggestion.to_owned(),
-            related_files: cycle[1..cycle.len() - 1].to_vec(),
-            snippet: String::new(),
-            code_flow: Vec::new(),
-        })
-        .collect()
+    let mut findings = Vec::new();
+    crate::graph::cycles::visit_cycles(
+        edges.keys().map(String::as_str),
+        |node| edges[node].iter().map(String::as_str),
+        |cycle| {
+            findings.push(Finding {
+                code: "dart-package-cycle".to_owned(),
+                severity: Severity::Warn,
+                path: cycle[0].to_owned(),
+                line: 1,
+                end_line: 0,
+                message: format!("Dart package cycle: {}", cycle.join(" -> ")),
+                confidence: "high".to_owned(),
+                why: metadata.why.to_owned(),
+                suggestion: metadata.suggestion.to_owned(),
+                related_files: cycle[1..cycle.len() - 1]
+                    .iter()
+                    .map(|&name| name.to_owned())
+                    .collect(),
+                snippet: String::new(),
+                code_flow: Vec::new(),
+            })
+        },
+    );
+    findings
 }
 
 fn owner(path: &str) -> String {
@@ -90,61 +98,6 @@ fn owner(path: &str) -> String {
         .rposition(|segment| *segment == "lib")
         .filter(|index| *index > 0)
         .map_or_else(|| "root".to_owned(), |index| segments[index - 1].to_owned())
-}
-
-fn cycles(edges: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
-    fn visit(
-        node: &str,
-        edges: &BTreeMap<String, BTreeSet<String>>,
-        visiting: &mut BTreeSet<String>,
-        visited: &mut BTreeSet<String>,
-        stack: &mut Vec<String>,
-        emitted: &mut BTreeSet<String>,
-        result: &mut Vec<Vec<String>>,
-    ) {
-        if visiting.contains(node) {
-            if let Some(index) = stack.iter().position(|entry| entry == node) {
-                let mut cycle = stack[index..].to_vec();
-                cycle.push(node.to_owned());
-                let mut canonical = cycle[..cycle.len() - 1].to_vec();
-                canonical.sort();
-                if emitted.insert(canonical.join("|")) {
-                    result.push(cycle);
-                }
-            }
-            return;
-        }
-        if !visited.insert(node.to_owned()) {
-            return;
-        }
-        visiting.insert(node.to_owned());
-        stack.push(node.to_owned());
-        if let Some(dependencies) = edges.get(node) {
-            for dependency in dependencies {
-                visit(dependency, edges, visiting, visited, stack, emitted, result);
-            }
-        }
-        stack.pop();
-        visiting.remove(node);
-    }
-
-    let mut visiting = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    let mut stack = Vec::new();
-    let mut emitted = BTreeSet::new();
-    let mut result = Vec::new();
-    for node in edges.keys() {
-        visit(
-            node,
-            edges,
-            &mut visiting,
-            &mut visited,
-            &mut stack,
-            &mut emitted,
-            &mut result,
-        );
-    }
-    result
 }
 
 static PACKAGE_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {

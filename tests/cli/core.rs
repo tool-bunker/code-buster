@@ -470,7 +470,8 @@ fn summary_reuses_and_invalidates_the_persistent_analysis_cache() {
                 .into_owned()
         })
         .collect::<Vec<_>>();
-    assert_eq!(cache_files.len(), 3);
+    assert!(cache_files.iter().any(|name| name == ".cb-prune-v1"));
+    assert_eq!(cache_files.len(), 4);
     assert_eq!(
         first_report["sourceMetrics"],
         second_report["sourceMetrics"]

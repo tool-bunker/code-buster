@@ -1,12 +1,12 @@
 use super::{dirname, normalize_join};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub(super) fn wren_graph(
     sources: Option<&super::LanguageSources<'_>>,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
@@ -27,10 +27,10 @@ pub(super) fn wren_graph(
                     ]
                     .into_iter()
                     .find(|candidate| sources.contains_key(candidate) && candidate != path)
-                    .inspect(|target| sites.record(path, target, matched.start()))
+                    .map(|target| sites.record(path, &target, matched.start()))
                 })
                 .collect();
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }

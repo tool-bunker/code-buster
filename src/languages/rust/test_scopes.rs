@@ -3,16 +3,24 @@ use std::collections::BTreeSet;
 /// Returns zero-based source lines belonging to items that are unconditionally
 /// test-only according to a test-harness attribute or test-support `cfg`.
 pub(crate) fn test_lines(source: &str, masked: &str) -> BTreeSet<usize> {
-    if source.len() != masked.len() {
-        return BTreeSet::new();
-    }
     let mut lines = BTreeSet::new();
-    let bytes = masked.as_bytes();
     let line_starts = std::cell::LazyCell::new(|| {
         std::iter::once(0)
             .chain(masked.match_indices('\n').map(|(offset, _)| offset + 1))
             .collect::<Vec<_>>()
     });
+    for item in test_items(source, masked) {
+        insert_line_range(&mut lines, &line_starts, item.start, item.end);
+    }
+    lines
+}
+
+pub(super) fn test_items(source: &str, masked: &str) -> Vec<std::ops::Range<usize>> {
+    let mut items = Vec::new();
+    if source.len() != masked.len() {
+        return items;
+    }
+    let bytes = masked.as_bytes();
     let mut cursor = 0;
 
     while let Some(offset) = masked[cursor..].find('#') {
@@ -37,7 +45,7 @@ pub(crate) fn test_lines(source: &str, masked: &str) -> BTreeSet<usize> {
         }
 
         if implies_test && let Some(item_end) = attributed_item_end(masked, end) {
-            insert_line_range(&mut lines, &line_starts, attribute_start, item_end);
+            items.push(attribute_start..item_end);
             cursor = item_end;
             continue;
         }
@@ -47,7 +55,7 @@ pub(crate) fn test_lines(source: &str, masked: &str) -> BTreeSet<usize> {
         cursor = end.max(cursor + 1);
     }
 
-    lines
+    items
 }
 
 struct Attribute {
@@ -60,6 +68,29 @@ impl Attribute {
     fn content<'a>(&self, source: &'a str) -> &'a str {
         &source[self.content_start..self.content_end]
     }
+}
+
+pub(crate) fn has_inner_test_gate(header: &str) -> bool {
+    if !header.contains("cfg") {
+        return false;
+    }
+    let masked = crate::rust_rules::source_lexical_mask(header);
+    let mut rest = masked.trim_start_matches('\u{feff}').trim_start();
+    while let Some(attribute) = rest.strip_prefix("#!") {
+        let attribute = attribute.trim_start();
+        if !attribute.starts_with('[') {
+            return false;
+        }
+        let Some(end) = matching_delimiter(attribute, 0) else {
+            return false;
+        };
+        let mut parser = Parser::new(&attribute[1..end]);
+        if parser.identifier() == Some("cfg") && parser.cfg_attribute() {
+            return true;
+        }
+        rest = attribute[end + 1..].trim_start();
+    }
+    false
 }
 
 fn outer_attribute(source: &str, start: usize) -> Option<Attribute> {

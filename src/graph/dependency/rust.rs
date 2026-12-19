@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 pub(super) fn rust_graph(
     sources: &RustGraphSources,
     sites: &mut super::ImportSites<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> super::Edges {
     let mut by_stem: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut module_files = BTreeSet::new();
     let mut files = Vec::with_capacity(sources.len());
@@ -38,8 +38,7 @@ pub(super) fn rust_graph(
             let named_module = module_files.contains(path);
             let mut dependencies = BTreeSet::new();
             let mut add = |target: String, offset| {
-                sites.record(path, &target, offset);
-                dependencies.insert(target);
+                dependencies.insert(sites.record(path, &target, offset));
             };
             for module in modules {
                 resolve_rust_module(path, module.as_str(), sources, named_module)
@@ -54,7 +53,7 @@ pub(super) fn rust_graph(
                     add(target, module.start());
                 }
             }
-            (path.clone(), dependencies)
+            (sites.paths.intern(path), dependencies)
         })
         .collect()
 }
@@ -69,6 +68,23 @@ fn rust_use_candidates(code: &str) -> impl Iterator<Item = regex::Match<'_>> {
     RUST_USE
         .captures_iter(code)
         .filter_map(|capture| capture.get(1))
+}
+
+// Only explicit imports support file-level coupling claims. The graph
+// also retains module declarations for reachability and cycle analysis.
+pub(crate) fn rust_import_lines(masked: &str) -> BTreeSet<usize> {
+    let mut previous = 0;
+    let mut line = 1;
+    rust_use_candidates(masked)
+        .map(|name| {
+            line += masked[previous..name.start()]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count();
+            previous = name.start();
+            line
+        })
+        .collect()
 }
 
 fn resolve_rust_module(

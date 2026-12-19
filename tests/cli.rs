@@ -177,5 +177,11 @@ impl TempDirectory {
     }
 }
 
+#[path = "cli/cache_pruning.rs"]
+mod cache_pruning;
+
 #[path = "cli/migration.rs"]
 mod migration;
+
+#[path = "cli/private_packages.rs"]
+mod private_packages;

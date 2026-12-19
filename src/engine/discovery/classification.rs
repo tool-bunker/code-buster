@@ -162,12 +162,17 @@ pub(crate) fn classify_target(
             matched: Some(pattern.to_owned()),
         });
     }
+    let path = root.join(relative);
+    let mut role = source_file_role(&path, relative, &RepositoryPolicy::infer(root));
+    if role == SourceRole::Production
+        && relative.ends_with(".css")
+        && path.is_file()
+        && std::fs::read(path).is_ok_and(|bytes| super::bundled_icons::matches(relative, &bytes))
+    {
+        role = SourceRole::Vendored;
+    }
     Ok(TargetClassification {
-        role: source_file_role(
-            &root.join(relative),
-            relative,
-            &RepositoryPolicy::infer(root),
-        ),
+        role,
         source: "built-in language/framework defaults",
         matched: None,
     })
@@ -179,9 +184,35 @@ pub(super) fn source_file_role(
     policy: &RepositoryPolicy,
 ) -> SourceRole {
     match classify_file_role(relative, policy) {
+        SourceRole::Test if is_dart_test_library(path, relative, policy) => SourceRole::Production,
         SourceRole::Production if is_rust_ui_fixture(path, relative) => SourceRole::Test,
         role => role,
     }
+}
+
+// A reusable Dart test suite can be a package API under lib/. Keep the
+// normal test classification for executable suites and test directories.
+fn is_dart_test_library(path: &Path, relative: &str, policy: &RepositoryPolicy) -> bool {
+    static SUITE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^void\s+test[A-Z]\w*\s*\(").unwrap());
+    static MAIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*(?:(?:void|Future<void>)\s+)?main\s*\(").unwrap());
+    static TEST_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)^\s*import\s+['"]package:test/test\.dart['"]"#).unwrap()
+    });
+    let Some(stem) = relative.strip_suffix("_tests.dart") else {
+        return false;
+    };
+    if !relative.split('/').any(|part| part == "lib")
+        || classify_file_role(&format!("{stem}.dart"), policy) != SourceRole::Production
+    {
+        return false;
+    }
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let code = crate::dart_core_rules::directive_source(&source);
+    TEST_IMPORT.is_match(&code) && SUITE.is_match(&code) && !MAIN.is_match(&code)
 }
 
 pub(super) fn coverage_reason(role: SourceRole) -> &'static str {
@@ -467,8 +498,19 @@ fn is_test_path_segment(segment: &str) -> bool {
         || UNIT_TEST_PATH_SEGMENTS.contains(&segment)
 }
 
+fn is_playground_example(segments: &[&str]) -> bool {
+    segments.iter().enumerate().any(|(i, part)| {
+        matches!(*part, "playground" | "playgrounds")
+            && !segments[..i].windows(2).any(|s| s == ["src", "routes"])
+            && !segments[..i]
+                .windows(3)
+                .any(|s| s == ["src", "lib", "components"])
+    })
+}
+
 fn is_example_path(segments: &[&str]) -> bool {
     segments.first() == Some(&"templates")
+        || is_playground_example(segments)
         || [
             "example",
             "examples",
@@ -483,8 +525,6 @@ fn is_example_path(segments: &[&str]) -> bool {
             "benchmarks",
             "profiling",
             "jmh",
-            "playground",
-            "playgrounds",
             "storybook",
             "evals",
         ]

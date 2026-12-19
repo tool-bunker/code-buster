@@ -429,7 +429,7 @@ fn module_script(tag: &MarkupTag<'_>) -> bool {
         .any(|attr| attr.name == "module" || attr.name == "context" && attr.value == "module")
 }
 
-fn top_level_scripts<'a, 'markup>(
+pub(super) fn top_level_scripts<'a, 'markup>(
     source: &'a str,
     markup: &'markup str,
 ) -> impl Iterator<Item = (MarkupTag<'markup>, &'a str)> {
@@ -1122,4 +1122,98 @@ fn empty_tag_end(tags: &mut MarkupTagScanner<'_>, open: &MarkupTag<'_>) -> Optio
         && closing.name == open.name
         && tags.source[open.end..closing.start].trim().is_empty())
     .then_some(closing.end)
+}
+
+#[derive(Default)]
+pub(super) struct SubmitHandlers {
+    direct: BTreeSet<String>,
+    wrappers: BTreeSet<String>,
+}
+
+fn legacy_wrappers(script: &str, code: &str, wrappers: &mut BTreeSet<String>) {
+    static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\b(import)\s*\{([^{}]*)\}\s*from\s*["']svelte/legacy["']"#).unwrap()
+    });
+    for import in IMPORT.captures_iter(script) {
+        let (Some(keyword), Some(names)) = (import.get(1), import.get(2)) else {
+            continue;
+        };
+        if &code[keyword.range()] != "import" {
+            continue;
+        }
+        let bindings = &code[names.range()];
+        for (symbol, local) in bindings.split(',').filter_map(binding_names) {
+            if symbol == "preventDefault" {
+                wrappers.insert(local.to_owned());
+            }
+        }
+    }
+}
+
+// Require a direct binding and an unconditional first statement on the
+// handler's own event parameter. A conditional cancellation can still submit.
+pub(super) fn cancelling_handlers(source: &str, markup: &str) -> SubmitHandlers {
+    static PARAMETER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\(\s*([\w$]+)\s*(?::[^,()]+)?\)").unwrap());
+    let mut handlers = SubmitHandlers::default();
+    for (tag, body) in top_level_scripts(source, markup) {
+        if module_script(&tag) || !body.contains("preventDefault") {
+            continue;
+        }
+        let code = mask_javascript_strings_and_comments(body);
+        legacy_wrappers(body, &code, &mut handlers.wrappers);
+        for function in crate::function_sources::javascript_function_regions(&code) {
+            let body = &code[function.body.clone()];
+            let header = &code[function.start..function.body.start];
+            if (header.starts_with("function ") || header.trim_start().starts_with("const "))
+                && PARAMETER
+                    .captures(header)
+                    .is_some_and(|p| cancels_event(&p[1], body))
+            {
+                handlers.direct.insert(function.name);
+            }
+        }
+    }
+    handlers
+}
+
+fn cancels_event(parameter: &str, body: &str) -> bool {
+    static CANCEL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*([\w$]+)\s*\.\s*preventDefault\s*\(\s*\)").unwrap());
+    CANCEL.captures(body).is_some_and(|c| &c[1] == parameter)
+}
+
+fn cancelling_arrow(value: &str) -> bool {
+    static ARROW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:async\s+)?(?:\(\s*([\w$]+)\s*(?::[^,()]+)?\)|([\w$]+))\s*=>\s*\{?")
+            .unwrap()
+    });
+    if !value.contains("preventDefault") {
+        return false;
+    }
+    let code = mask_javascript_strings_and_comments(value);
+    let Some(header) = ARROW.captures(&code) else {
+        return false;
+    };
+    let Some(parameter) = header.get(1).or_else(|| header.get(2)) else {
+        return false;
+    };
+    cancels_event(parameter.as_str(), &code[header[0].len()..])
+}
+
+pub(super) fn cancels_submit(tag: &str, handlers: &SubmitHandlers) -> bool {
+    attributes(tag).any(|a| {
+        let mut parts = a.name.split('|');
+        match parts.next() {
+            Some("on:submit") if parts.any(|part| part == "preventDefault") => true,
+            Some("onsubmit" | "on:submit") if a.dynamic => {
+                handlers.direct.contains(a.value.trim())
+                    || cancelling_arrow(a.value)
+                    || a.value
+                        .split_once('(')
+                        .is_some_and(|(callee, _)| handlers.wrappers.contains(callee.trim()))
+            }
+            _ => false,
+        }
+    })
 }
