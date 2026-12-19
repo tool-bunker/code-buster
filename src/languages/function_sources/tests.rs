@@ -357,7 +357,7 @@ fn after() {}"###
                 .collect::<Vec<_>>(),
             [
                 ("named", 1),
-                ("<anonymous>", 2),
+                ("exported", 2),
                 ("<anonymous>", 3),
                 ("outer", 4),
                 ("nested", 5),
@@ -366,6 +366,48 @@ fn after() {}"###
         assert!(!functions[3].source.contains("if (nested)"));
         assert!(functions[3].source.contains("if (outer)"));
     }
+    #[test]
+    fn literal_return_types_and_separate_statement_blocks_keep_their_owner() {
+        let source = r#"function status(): "yes" | "no" {
+  if (ok) return "yes";
+  return "no";
+}
+function outer() {
+  check()
+  {
+    if (ok) log();
+  }
+}"#;
+        let functions = extract(&BTreeMap::from([("api.ts".to_owned(), source.to_owned())]));
+        let spans = functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.line, f.end_line))
+            .collect::<Vec<_>>();
+        assert_eq!(spans, [("status", 1, 4), ("outer", 5, 10)]);
+        assert!(functions[1].source.contains("if (ok)"));
+    }
+
+    #[test]
+    fn typed_signatures_and_calls_do_not_claim_following_bodies() {
+        let source = r#"interface Reader {
+  read(): { data: string; error?: string }
+  write(value: string): void
+}
+declare function preview(): { ok: boolean };
+function load(): { data: string } | { error: string } {
+  run(() => work());
+  if (bad) return { error: reason };
+  return { data: value };
+}
+function after() {}"#;
+        let functions = extract(&BTreeMap::from([("api.ts".to_owned(), source.to_owned())]));
+        let spans = functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.line, f.end_line))
+            .collect::<Vec<_>>();
+        assert_eq!(spans, [("load", 6, 10), ("after", 11, 11)]);
+    }
+
     #[test]
     fn javascript_arrow_candidates_do_not_cross_statement_boundaries() {
         let functions = extract(&BTreeMap::from([(
@@ -390,6 +432,40 @@ fn after() {}"###
         );
         assert!(functions[0].source.contains("if (signal)"));
         assert!(!functions[0].source.contains("new Error"));
+    }
+
+    #[test]
+    fn nested_script_templates_do_not_consume_following_declarations() {
+        let source = r#"function render(value) {
+  return `prefix ${value.replace("a", `'suffix`)}`;
+}
+function next() {
+  if (ready) send();
+}"#;
+        for code in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let functions = extract(&BTreeMap::from([("view.ts".to_owned(), code)]));
+            let spans = functions.iter().map(|f| (f.line, f.end_line)).collect::<Vec<_>>();
+            assert_eq!(spans, [(1, 3), (4, 6)]);
+        }
+    }
+
+    #[test]
+    fn jsx_text_and_closing_tags_preserve_function_boundaries() {
+        let source = r#"function Page() {
+  const pattern = n</[}]/.test(value);
+  const title = "continued\
+    }";
+  return <>
+    <h1>Today's updates</h1>
+    {active && <UI.Text>{name}</UI.Text>}
+  </>;
+}
+function next() {}"#;
+        for code in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let functions = extract(&BTreeMap::from([("view.tsx".to_owned(), code)]));
+            let spans = functions.iter().map(|f| (f.line, f.end_line)).collect::<Vec<_>>();
+            assert_eq!(spans, [(1, 9), (10, 10)]);
+        }
     }
 
     #[test]
@@ -431,6 +507,31 @@ while (next()) {
         assert!(functions[0].source.contains(": '''\nwhile (next()) {"));
         assert!(functions[0].source.contains("\n'''}\n'''"));
     }
+    #[test]
+    fn java_extraction_ignores_documentation_and_literal_braces() {
+        let source = r#"class Handler {
+    /**
+     * public void sample() {
+     * }
+     */
+    String example = """
+        public void imaginary() {
+        }
+        """;
+    void submit() {
+        log("}");
+        // }
+        save();
+    }
+}"#;
+        for code in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let functions = extract(&BTreeMap::from([("Handler.java".to_owned(), code)]));
+            assert_eq!(functions.len(), 1, "{functions:?}");
+            assert_eq!(functions[0].name, "submit");
+            assert_eq!((functions[0].line, functions[0].end_line), (10, 14));
+        }
+    }
+
     #[test]
     fn java_extraction_skips_nested_anonymous_class_methods() {
         let functions = extract(&BTreeMap::from([(
@@ -589,4 +690,27 @@ while (next()) {
         );
     }
 
+    #[test]
+    fn python_multiline_strings_preserve_body_and_stop_before_module_statements() {
+        let source = r#"def render(value):
+    """Describe formatting.
+Unindented example.
+"""
+    log(
+        f"""
+{value}
+""".strip()
+    )
+    return value
+"module string"
+def after():
+    return 2"#;
+        for code in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let functions = extract(&BTreeMap::from([("service.py".to_owned(), code)]));
+            assert_eq!(functions.len(), 2);
+            assert_eq!(functions[0].end_line, 10);
+            assert!(functions[0].source.trim_end().ends_with("return value"));
+            assert_eq!(functions[1].line, 12);
+        }
+    }
 }

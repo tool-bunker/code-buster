@@ -8,6 +8,7 @@ use crate::discovery::prepare;
 use crate::finding_controls;
 use crate::function_sources;
 use crate::options::PreviewOptions;
+use crate::rule_catalog::taxonomy_group;
 use crate::sarif_ingestion;
 
 pub fn execute(options: &PreviewOptions) -> CommandResult {
@@ -31,25 +32,17 @@ pub fn execute(options: &PreviewOptions) -> CommandResult {
         options,
         &prepared.config,
         &prepared.sources,
-        complexity_group,
+        taxonomy_group,
     )?;
     let (detailed, actionable_count, advisory_summary) =
-        finding_controls::detailed(controlled, options, complexity_group);
+        finding_controls::detailed(controlled, options, taxonomy_group);
     print_quality_report(
         options,
         &prepared,
         &detailed,
-        complexity_group,
+        taxonomy_group,
         actionable_count,
         &advisory_summary,
     )?;
     Ok(Outcome::for_issues(options, actionable_count > 0))
-}
-
-fn complexity_group(code: &str) -> &'static str {
-    if code == "complex-function" {
-        "maintainability"
-    } else {
-        "correctness"
-    }
 }

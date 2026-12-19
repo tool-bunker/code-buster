@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "suspicious",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 17,
+  "why": "Comparing a value with itself can hide a missing operand and make a branch always take the same path.",
+  "suggestion": "Check which two values the condition should compare. Use an explicit NaN check if that was the intent.",
+  "version": 18,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [

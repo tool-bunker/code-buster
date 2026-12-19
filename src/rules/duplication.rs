@@ -1,4 +1,4 @@
-mod conditions;
+pub(crate) mod conditions;
 mod dart;
 mod declarations;
 mod exclusions;
@@ -10,11 +10,11 @@ mod tests;
 
 use super::{is_localization_path, standalone_template_scope};
 use crate::findings::{Finding, Severity};
+use crate::function_sources::ambient_declaration_module;
 use crate::source_analysis_context::SourceAnalysisContext;
-pub use conditions::repeated_condition_findings;
 use exclusions::{
-    ambient_declaration_module, historical_sql, mechanical_shell_completion, mostly_case_labels,
-    mostly_literal_data, mutually_exclusive_go_builds, rust_trait_delegation,
+    historical_sql, mechanical_shell_completion, mostly_case_labels, mostly_literal_data,
+    mutually_exclusive_go_builds, rust_trait_delegation,
 };
 use normalization::normalized_lines;
 use regex::Regex;
@@ -489,10 +489,52 @@ fn occupy_duplicate_spans<'a>(
     }
 }
 
+// Rust callers reuse project lexical facts when they are available.
+pub(crate) fn duplication_mask(path: &str, source: &str) -> Option<String> {
+    let code = match crate::trivial_wrappers::source_language(path)? {
+        "javascript" | "typescript" => {
+            crate::function_sources::mask_javascript_strings_and_comments(source)
+        }
+        "go" => crate::go_rules::go_structure(source),
+        "java" => crate::java_rules::java_structure(source),
+        "csharp" => crate::csharp_rules::code_mask(source),
+        "dart" => crate::trivial_wrappers::mask_comments_and_strings(source),
+        "rust" => crate::rust_rules::source_lexical_mask(source),
+        _ => return None,
+    };
+    (code.len() == source.len()).then_some(code)
+}
+
 pub(crate) fn structural_tokens(source: &str) -> Vec<String> {
-    let no_strings = STRING_LITERAL.replace_all(source, " STR ");
+    tokens_after_literal_masking(&STRING_LITERAL.replace_all(source, " STR "))
+}
+
+// Splitting one Java string over several source lines adds no operations.
+// Only fold neighboring string literals, never characters or runtime terms.
+pub(crate) fn java_structural_tokens(source: &str) -> Vec<String> {
+    if !source.contains('+') || source.contains("\"\"\"") {
+        return structural_tokens(source);
+    }
+    let mut masked = String::with_capacity(source.len());
+    let mut end = 0;
+    let mut previous_string = false;
+    for literal in STRING_LITERAL.find_iter(source) {
+        let between = &source[end..literal.start()];
+        let string = literal.as_str().starts_with('"');
+        if !(previous_string && string && between.trim() == "+") {
+            masked.push_str(between);
+            masked.push_str(" STR ");
+        }
+        previous_string = string;
+        end = literal.end();
+    }
+    masked.push_str(&source[end..]);
+    tokens_after_literal_masking(&masked)
+}
+
+fn tokens_after_literal_masking(masked: &str) -> Vec<String> {
     let raw: Vec<&str> = STRUCTURAL_TOKEN
-        .find_iter(&no_strings)
+        .find_iter(masked)
         .map(|token| token.as_str())
         .collect();
     raw.iter()

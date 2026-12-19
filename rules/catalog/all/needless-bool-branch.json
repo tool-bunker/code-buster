@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "suspicious",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 1,
+  "why": "Returning true and false from opposite branches can obscure the condition that determines the result.",
+  "suggestion": "Return the condition directly when it already produces a boolean and neither branch has side effects.",
+  "version": 2,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Recognizes simple return patterns. Check truthiness and conversion semantics before removing a branch."
   ]
 }

@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "core",
-  "why": "Two function bodies are structurally similar.",
+  "why": "Multiple function bodies are structurally similar.",
   "suggestion": "Extract shared behavior if their distinction is not intentional.",
-  "version": 1,
+  "version": 8,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,15 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Normalized and semantic modes compare functions of 7 or more lines excluding trailing whitespace-only lines and 20 to 400 structural tokens within the same file extension.",
+    "Equal token sequences require a consistent parameter or simple local rename in Rust, Go, Java, C#, Dart, JavaScript or TypeScript. Other text must match. Exact copies remain the responsibility of duplicate-block.",
+    "JavaScript, TypeScript and Java comments and standalone Java @Override markers are excluded from structural comparison. Lines emptied by removing them do not pad the seven-line minimum. Other annotations and runtime strings remain comparable.",
+    "Adjacent Java double-quoted literals joined by + count as one structural token. Character literals, runtime terms and functions containing text blocks retain ordinary tokenization.",
+    "Simple Java anonymous objects with a no-argument constructor and only empty public void overrides are excluded. Initializers and nonempty method bodies remain candidates.",
+    "A standalone leading Python text literal on its own lines is excluded from line counts and structural tokens. Parenthesized and concatenated strings, inline suites and lines shared with executable code remain comparable.",
+    "Python declaration-only stubs are excluded. Simple try/catch wrappers that return a single call and fall back to null, false or undefined must agree on the final call name. Nested calls and complex arguments are outside this check.",
+    "For anonymous JavaScript and TypeScript arrow callbacks that read a property, guard the local and make one simple call, the final call names must match. Nested callbacks are analyzed separately.",
+    "Names are matched lexically without resolving types or scopes. Review intent before extracting shared behavior.",
+    "Reports up to 60 groups. Each linked function directly matches the reference function at 86% similarity or above. Group confidence uses the lowest similarity. A linked function can anchor another group when matches are not transitive."
   ]
 }

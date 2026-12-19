@@ -1310,5 +1310,8 @@ const IGNORED_TYPES: &[&str] = &[
     "bool", "double", "dynamic", "int", "num", "Object", "String",
 ];
 
+mod abstractions;
+use abstractions::{middle_men, single_use_abstractions};
+
 include!("oop/smells.rs");
 include!("oop/tests.rs");

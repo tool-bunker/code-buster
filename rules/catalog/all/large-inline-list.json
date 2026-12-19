@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "suspicious",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 9,
+  "why": "A long collection on one line makes individual entries and changed values difficult to review.",
+  "suggestion": "Put entries on separate lines or extract a named collection when its purpose is unclear.",
+  "version": 10,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [

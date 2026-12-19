@@ -26,10 +26,14 @@ pub(crate) struct YagniAnalysisOutput {
 
 #[cfg(test)]
 pub(crate) fn analyze(index: &YagniCallIndex<'_>) -> Vec<Finding> {
-    analyze_core(index, false).findings
+    analyze_core(index, &BTreeMap::new(), false).findings
 }
 
-fn analyze_core(index: &YagniCallIndex<'_>, collect_timings: bool) -> YagniAnalysisOutput {
+fn analyze_core(
+    index: &YagniCallIndex<'_>,
+    sources: &BTreeMap<String, String>,
+    collect_timings: bool,
+) -> YagniAnalysisOutput {
     let mut findings = Vec::new();
     let mut durations = BTreeMap::new();
     macro_rules! run {
@@ -43,7 +47,10 @@ fn analyze_core(index: &YagniCallIndex<'_>, collect_timings: bool) -> YagniAnaly
             }
         }};
     }
-    run!("single-product-factory", single_product_factories(index));
+    run!(
+        "single-product-factory",
+        single_product_factories(index, sources)
+    );
     run!(
         "unused-customization-hook",
         unused_customization_hooks(index)
@@ -68,7 +75,7 @@ pub(crate) fn analyze_profiled(
     sources: &BTreeMap<String, String>,
     collect_timings: bool,
 ) -> YagniAnalysisOutput {
-    let mut output = analyze_core(index, collect_timings);
+    let mut output = analyze_core(index, sources, collect_timings);
     if collect_timings {
         let started = Instant::now();
         output
@@ -498,7 +505,10 @@ fn source_line(source: &str, offset: usize) -> usize {
         + 1
 }
 
-fn single_product_factories(index: &YagniCallIndex<'_>) -> Vec<Finding> {
+fn single_product_factories(
+    index: &YagniCallIndex<'_>,
+    sources: &BTreeMap<String, String>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (target, function) in index.ordered.iter().enumerate() {
         if !supports(function, SINGLE_PRODUCT_FACTORY_LANGUAGES)
@@ -511,8 +521,7 @@ fn single_product_factories(index: &YagniCallIndex<'_>) -> Vec<Finding> {
         let Some(product) = single_product(function) else {
             continue;
         };
-        let calls = index.visible_calls(target, &function.name);
-        if calls.len() != 1 || index.reference_counts.get(function.name.as_str()) != Some(&2) {
+        if !sole_factory_call(index, target, function, sources) {
             continue;
         }
         findings.push(finding(
@@ -525,6 +534,45 @@ fn single_product_factories(index: &YagniCallIndex<'_>) -> Vec<Finding> {
         ));
     }
     findings
+}
+
+fn sole_factory_call(
+    index: &YagniCallIndex<'_>,
+    target: usize,
+    function: &FunctionSource,
+    sources: &BTreeMap<String, String>,
+) -> bool {
+    let calls = index.visible_calls(target, &function.name);
+    if calls.len() != 1 || index.reference_counts.get(function.name.as_str()) != Some(&2) {
+        return false;
+    }
+    if !matches!(source_language(&function.path), Some("rust" | "go")) {
+        return true;
+    }
+    if index.ordered[calls[0].owner].path != function.path {
+        return false;
+    }
+    // Function bodies omit top-level references such as callback registrations.
+    if function.path.ends_with(".go") {
+        return go_factory_references(function, sources) == 2;
+    }
+    sources
+        .get(&function.path)
+        .is_some_and(|source| identifier_count(&source_lexical_mask(source), &function.name) == 2)
+}
+
+fn go_factory_references(function: &FunctionSource, sources: &BTreeMap<String, String>) -> usize {
+    // Unexported Go functions are visible in sibling files in the package.
+    let directory = Path::new(&function.path).parent();
+    sources
+        .iter()
+        .filter(|(path, source)| {
+            path.ends_with(".go")
+                && Path::new(path).parent() == directory
+                && source.contains(&function.name)
+        })
+        .map(|(_, source)| identifier_count(&mask_comments_and_strings(source), &function.name))
+        .sum()
 }
 
 fn unused_customization_hooks(index: &YagniCallIndex<'_>) -> Vec<Finding> {
@@ -662,14 +710,30 @@ fn read_configuration_keys<'body>(
 }
 
 fn single_product(function: &FunctionSource) -> Option<String> {
-    if !FACTORY_NAME.is_match(&function.name) {
+    if !(FACTORY_NAME.is_match(&function.name)
+        || function.path.ends_with(".go") && GO_FACTORY.is_match(&function.name))
+    {
         return None;
     }
     let language = source_language(&function.path)?;
     let open = declaration_open(&function.source, &function.name)?;
     let close = matching_delimiter(&function.source, open, b'(', b')')?;
-    let parameters = forwarded_parameter_names(&function.source[open + 1..close], language)?;
+    let signature = &function.source[open + 1..close];
+    if signature.contains('=') {
+        return None;
+    }
+    let parameters = forwarded_parameter_names(signature, language)?;
+    if matches!(language, "rust" | "go") {
+        return record_product(function, &parameters, &function.source[close + 1..]);
+    }
     let expression = direct_returned_expression(&function.source[close + 1..])?;
+    // A capitalized receiver can also own static methods. In these languages
+    // a direct call without new is not a constructor expression.
+    if matches!(language, "java" | "csharp" | "javascript" | "typescript")
+        && expression.split_whitespace().next() != Some("new")
+    {
+        return None;
+    }
     let construction = CONSTRUCTION.captures(expression)?;
     let arguments = split_top_level(construction.get(2)?.as_str())
         .into_iter()
@@ -680,6 +744,74 @@ fn single_product(function: &FunctionSource) -> Option<String> {
         return None;
     }
     Some(construction.get(1)?.as_str().to_owned())
+}
+
+static GO_FACTORY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^new[A-Z]").unwrap());
+static RECORD_PRODUCT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(&?)([A-Za-z_]\w*)\s*\{([^{}]*)\}$").unwrap());
+
+fn record_product(function: &FunctionSource, parameters: &[&str], tail: &str) -> Option<String> {
+    let rust = function.path.ends_with(".rs");
+    if function.contract_signature || parameters.is_empty() || !plain_factory(function, rust) {
+        return None;
+    }
+    let (result, body) = tail.split_once('{')?;
+    let body = body.trim_end().strip_suffix('}')?.trim();
+    let expression = if rust {
+        body.strip_prefix("return ").unwrap_or(body)
+    } else {
+        body.strip_prefix("return ")?
+    };
+    let product = RECORD_PRODUCT.captures(expression.trim_end_matches(';').trim_end())?;
+    let name = product.get(2)?.as_str();
+    if !matches_result(result.trim(), name, rust, !product[1].is_empty()) {
+        return None;
+    }
+    let fields = product[3]
+        .trim()
+        .trim_end_matches(',')
+        .split(',')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if fields.len() != parameters.len() {
+        return None;
+    }
+    fields
+        .iter()
+        .zip(parameters)
+        .all(|(&field, &param)| unchanged_field(field, param, rust))
+        .then(|| name.to_owned())
+}
+
+fn plain_factory(function: &FunctionSource, rust: bool) -> bool {
+    let source = function.source.trim_start();
+    if rust {
+        source.starts_with("fn ")
+    } else {
+        source
+            .strip_prefix("func ")
+            .is_some_and(|tail| tail.trim_start().starts_with(&function.name))
+    }
+}
+
+fn matches_result(result: &str, name: &str, rust: bool, pointer: bool) -> bool {
+    match (rust, pointer) {
+        (true, false) => result
+            .strip_prefix("->")
+            .is_some_and(|ty| ty.trim() == name),
+        (true, true) => false,
+        (false, true) => result.strip_prefix('*').is_some_and(|ty| ty.trim() == name),
+        (false, false) => result == name,
+    }
+}
+
+fn unchanged_field(field: &str, param: &str, rust: bool) -> bool {
+    if rust && field == param {
+        return true;
+    }
+    field
+        .split_once(':')
+        .is_some_and(|(key, value)| key.trim() == param && value.trim() == param)
 }
 
 fn function_body_code(function: &FunctionSource) -> String {
@@ -1070,6 +1202,8 @@ fn legacy_end_line(function: &FunctionSource) -> usize {
 }
 
 const SINGLE_PRODUCT_FACTORY_LANGUAGES: &[&str] = &[
+    "rust",
+    "go",
     "cpp",
     "csharp",
     "dart",
@@ -1315,6 +1449,41 @@ const SAMPLE: &str = r##"fn sample<Element>() { convert::<Element>(Element); }"#
                 codes(path, source).contains("single-product-factory"),
                 "{path}"
             );
+        }
+    }
+
+    #[test]
+    fn factories_require_construction_in_languages_with_new() {
+        let cases = [
+            (
+                "Factory.java",
+                "class Factory {\n private static Product createProduct(int value) { return new Product(value); }\n static Product load() { return createProduct(1); }\n}",
+            ),
+            (
+                "Factory.cs",
+                "class Factory {\n private static Product CreateProduct(int value) { return new Product(value); }\n public static Product Load() { return CreateProduct(1); }\n}",
+            ),
+            (
+                "factory.ts",
+                "function _createProduct(value: number) { return new Product(value); }\nfunction load() { return _createProduct(1); }",
+            ),
+            (
+                "factory.js",
+                "function _createProduct(value) { return new Product(value); }\nfunction load() { return _createProduct(1); }",
+            ),
+        ];
+        for (path, source) in cases {
+            assert!(
+                codes(path, source).contains("single-product-factory"),
+                "{path}"
+            );
+            for call in ["Registry.create", "Product", "Product.from"] {
+                let forwarded = source.replace("new Product", call);
+                assert!(
+                    !codes(path, &forwarded).contains("single-product-factory"),
+                    "{path}: {call}"
+                );
+            }
         }
     }
 

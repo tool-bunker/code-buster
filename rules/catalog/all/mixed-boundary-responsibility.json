@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "One function coordinates several unrelated external boundaries, increasing coupling and change surface.",
   "suggestion": "Keep orchestration explicit, or move independently changing boundary work behind focused operations.",
-  "version": 4,
+  "version": 7,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,7 +26,10 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Control-flow blocks are not treated as functions. Comments and supported string literals are masked before brace-delimited function extraction.",
-    "Persistence requires a database/repository receiver, a connection/transaction operation, or an explicit SQL API. Generic collection insertion, UI/entity update calls, lowercase file accessors, and thread spawning are not evidence of persistence, filesystem construction, or process execution. Process evidence requires a recognizable process API; aliased or user-defined wrappers are not resolved."
+    "Calls inside recognized single-line Python helpers belong to the helper alone.",
+    "Persistence requires a database/repository receiver, a connection/transaction operation, or an explicit SQL API. Qualified File and Directory variants such as Row::File do not count as filesystem constructors. Generic collection insertion, UI/entity update calls, lowercase file accessors, and thread spawning are not evidence of persistence, filesystem construction, or process execution. Process evidence requires a recognizable process API; aliased or user-defined wrappers are not resolved.",
+    "Uses named functions of at least eight lines. Supports Python def and async def, JavaScript and TypeScript block functions and named block arrows. Nested named functions in these languages are measured separately. Inline callbacks contribute to the enclosing function.",
+    "Other brace-delimited declarations must start their parameter list on the first line and reach the opening brace within 32 lines. Unsupported syntax, aliases and wrappers can be missed.",
+    "Routine logging and property reads are not independent telemetry or navigation operations. API names are heuristic and do not establish which implementation was called."
   ]
 }

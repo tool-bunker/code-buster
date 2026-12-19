@@ -1,0 +1,35 @@
+{
+  "id": "mixed-file-responsibilities",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review file responsibilities",
+  "title": "Review file responsibilities",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "Different groups of functions in one file handle independent external systems that may evolve separately.",
+  "suggestion": "Review the named functions together and separate boundary-specific operations when they change independently.",
+  "version": 4,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "clean-code"
+  ],
+  "implementation": "src/rules/clean_code/functions.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Calls inside recognized single-line Python helpers belong to the helper alone.",
+    "Requires at least three boundary types with two distinct named functions each, or two types with four each. Each function must span at least eight lines and touch only one detected boundary. Telemetry and common orchestrators do not count.",
+    "Uses named functions of at least eight lines. Supports Python def and async def, JavaScript and TypeScript block functions and named block arrows. Nested named functions in these languages are measured separately. Inline callbacks contribute to the enclosing function.",
+    "Other brace-delimited declarations must start their parameter list on the first line and reach the opening brace within 32 lines. Unsupported syntax, aliases and wrappers can be missed.",
+    "Routine logging and property reads are not independent telemetry or navigation operations. API names are heuristic and do not establish which implementation was called."
+  ]
+}

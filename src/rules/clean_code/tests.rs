@@ -258,3 +258,212 @@ fn sources(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
 fn set(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|path| (*path).to_owned()).collect()
 }
+
+#[test]
+fn two_substantial_boundary_groups_need_four_distinct_functions_each() {
+    let files = |network: usize, io: &str| {
+        let mut code = String::new();
+        for (prefix, count, operation) in [("load", 4, io), ("send", network, "client.post(url)")] {
+            for i in 0..count {
+                code.push_str(&format!("fn {prefix}_{i}() {{\n start();\n // db.insert();\n prepare();\n {operation};\n clean();\n finish();\n}}\n"));
+            }
+        }
+        sources(&[("src/worker.rs", &code)])
+    };
+    let positive = files(4, "readFile(path)");
+    let findings = mixed_boundary_responsibilities(&unchanged(&positive));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "mixed-file-responsibilities");
+    assert_eq!(findings[0].line, 1);
+    assert_eq!(findings[0].confidence, "medium");
+    for negative in [
+        files(3, "readFile(path)"),
+        files(4, "Row::File(key)"),
+        files(4, "Row::Directory(key)"),
+    ] {
+        assert!(mixed_boundary_responsibilities(&unchanged(&negative)).is_empty());
+    }
+}
+
+#[test]
+fn responsibility_spans_cover_multiline_declarations_and_named_arrows() {
+    for (path, code) in [
+        (
+            "src/send.ts",
+            "export const publish = async (\n  input: Input & { id: string },\n) => {\n  db.save(input);\n  await fetch(url);\n  writeFile(path);\n  finish();\n};",
+        ),
+        (
+            "src/send.js",
+            "async function publish(\n  input,\n) {\n  db.save(input);\n  await fetch(url);\n  writeFile(path);\n  finish();\n}",
+        ),
+        (
+            "src/send.cs",
+            "public void publish(\n  Data input)\n{\n  db.save(input);\n  client.post(url);\n  writeFile(path);\n  finish();\n}",
+        ),
+        (
+            "src/send.py",
+            "@decorator\nasync def publish(\n    input: dict,\n) -> None:\n    db.save(input)\n    with open(path) as output:\n        send(output)\n    requests.post(url)\n    finish()",
+        ),
+    ] {
+        let sources = sources(&[(path, &code.replace('\n', "\r\n"))]);
+        let findings = mixed_boundary_responsibilities(&unchanged(&sources));
+        assert_eq!(findings.len(), 1, "{path} {findings:?}");
+        assert_eq!(findings[0].code, "mixed-boundary-responsibility");
+        assert_eq!(findings[0].line, if path.ends_with(".py") { 2 } else { 1 });
+        assert_eq!(
+            findings[0].message,
+            "publish directly coordinates persistence, network, filesystem boundaries"
+        );
+    }
+}
+
+#[test]
+fn nested_functions_literals_and_adjacent_declarations_do_not_leak_boundaries() {
+    let sources = sources(&[
+        (
+            "src/render.ts",
+            "export function render() {\n db.save(input);\n fetch(url);\n const nested = () => {\n  writeFile(path);\n };\n const text = `\n readFile(path);\n `;\n finish();\n}",
+        ),
+        (
+            "src/render.py",
+            "def render():\n    db.save(input)\n    fetch(url)\n    def nested():\n        readFile(path)\n    # subprocess.run(cmd)\n    text = '''\n    logger.warn()\n    '''\n    finish()\n\ndef other():\n    readFile(path)\n",
+        ),
+        (
+            "src/render.cs",
+            "void dispatch();\nif (check(\n  id)) {\n  db.save(input);\n  fetch(url);\n  writeFile(path);\n  finish();\n  clean();\n}\n",
+        ),
+    ]);
+    assert!(mixed_boundary_responsibilities(&unchanged(&sources)).is_empty());
+}
+
+#[test]
+fn browser_properties_are_not_navigation_or_telemetry() {
+    let code = "function draw() {\n  const connection = navigator.connection;\n  track.style.height = size;\n  fetch(url);\n  start();\n  drawFrame();\n  finish();\n}";
+    let files = sources(&[("src/scroll.js", code)]);
+    assert!(mixed_boundary_responsibilities(&unchanged(&files)).is_empty());
+    let positive = code
+        .replace("navigator.connection", "Navigator.of(context)")
+        .replace("track.style.height = size", "analytics.track(size)");
+    let files = sources(&[("src/route.js", &positive)]);
+    assert_eq!(mixed_boundary_responsibilities(&unchanged(&files)).len(), 1);
+}
+
+#[test]
+fn python_continuations_keep_the_body_and_exclude_default_arguments() {
+    let code = "def send(\n    client=fetch(url),\n):\n    db.save(value)\n    result = build(\n        value,\n)\n    with open(path) as output:\n        output.write(result)\n    return result";
+    let files = sources(&[("src/worker.py", code)]);
+    assert!(mixed_boundary_responsibilities(&unchanged(&files)).is_empty());
+    let extended = code.replace("return result", "httpx.post(url)\n    return result");
+    let files = sources(&[("src/worker.py", &extended)]);
+    assert_eq!(mixed_boundary_responsibilities(&unchanged(&files)).len(), 1);
+}
+
+#[test]
+fn diagnostic_logging_is_not_an_independent_external_system() {
+    let code = "def convert(path):\n    logger.info(path)\n    with open(path) as output:\n        subprocess.run(args, stdout=output)\n    prepare()\n    clean()\n    finish()\n    return path";
+    let files = sources(&[("src/worker.py", code)]);
+    assert!(mixed_boundary_responsibilities(&unchanged(&files)).is_empty());
+    let positive = code.replace("logger.info(path)", "metrics.increment(counter)");
+    let files = sources(&[("src/worker.py", &positive)]);
+    assert_eq!(mixed_boundary_responsibilities(&unchanged(&files)).len(), 1);
+}
+
+#[test]
+fn file_groups_include_python_methods_and_block_arrows() {
+    let mut python = String::from("class Worker:\n");
+    let mut script = String::new();
+    for (index, call) in [
+        "db.save(x)",
+        "db.load(x)",
+        "client.post(x)",
+        "fetch(x)",
+        "subprocess.run(x)",
+        "subprocess.call(x)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        python.push_str(&format!("    def step{index}(\n        self, x,\n    ):\n        prepare()\n        {call}\n        clean()\n        finish()\n        return x\n"));
+        script.push_str(&format!("export const step{index} = (\n  x: Data,\n) => {{\n  prepare();\n  {call};\n  clean();\n  return x;\n}};\n"));
+    }
+    let files = sources(&[
+        ("src/worker.py", &python),
+        ("src/worker.mts", &script),
+        ("tests/worker.py", &python),
+    ]);
+    let findings = mixed_boundary_responsibilities(&unchanged(&files));
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.code == "mixed-file-responsibilities" && f.confidence == "medium")
+    );
+    assert_eq!(findings[0].line, 1);
+    assert_eq!(findings[1].line, 2);
+}
+
+#[test]
+fn nested_script_helpers_preserve_unicode_offsets_and_outer_calls() {
+    let code = r#"// Före
+function publish() {
+    const title = "日本語";
+    db.save(title);
+    const helper = () => {
+        const label = "🎨";
+        navigate(label);
+    };
+    fetch(url);
+    writeFile(path);
+}"#;
+    let files = sources(&[("src/worker.ts", code)]);
+    let findings = mixed_boundary_responsibilities(&unchanged(&files));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].line, 2);
+    assert_eq!(
+        findings[0].message,
+        "publish directly coordinates persistence, network, filesystem boundaries"
+    );
+}
+
+#[test]
+fn one_line_python_helpers_own_their_boundary_calls() {
+    let code = "def prepare(item):\n    db.save(item)\n    fetch(url)\n    async def store(): writeFile(path)\n    def run(): subprocess.run(cmd)\n    schedule(store)\n    schedule(run)\n    return item";
+    let inputs = sources(&[("src/task.py", code)]);
+    assert!(mixed_boundary_responsibilities(&unchanged(&inputs)).is_empty());
+    let direct = code.replace("schedule(store)", "writeFile(path)");
+    let inputs = sources(&[("src/task.py", &direct)]);
+    let findings = mixed_boundary_responsibilities(&unchanged(&inputs));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].message,
+        "prepare directly coordinates persistence, network, filesystem boundaries"
+    );
+}
+
+#[test]
+fn changed_script_configuration_keys_are_not_branch_growth() {
+    let path = "src/options.ts";
+    let base = sources(&[(path, "function setup() { initialize(); }")]);
+    let changed = set(&[path]);
+    for (statement, expected) in [
+        ("run({ catch: handle });", 0),
+        ("task.catch(handle);", 0),
+        ("show(<p>Wait for help if needed</p>);", 0),
+        ("show(<p>Common case.</p>);", 0),
+        ("run((arg = value || other) => { send(arg); });", 0),
+        ("switch (kind) { case 1: run(); }", 1),
+        ("const value = data?.field ?? fallback;", 0),
+        ("run(() => { if (failed) handle(); });", 0),
+        ("const value = active ? start() : stop();", 1),
+        ("try { run(); } catch (error) { handle(error); }", 1),
+        ("if (failed) handle();", 1),
+    ] {
+        let code = format!(
+            "function setup() {{\n{}}}",
+            format!("{statement}\n").repeat(10)
+        );
+        let current = sources(&[(path, &code)]);
+        let context = SourceAnalysisContext::new(&current, &base, &changed, true);
+        assert_eq!(changed_complexity_regressions(&context).len(), expected);
+    }
+}

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::{RepositoryViewOptions, WriteTarget, summary};
 use crate::app::{CommandResult, Outcome};
 use crate::findings::{Finding, active_ledger_identity, complexity_parts};
+use crate::model::analysis::PreparedPreview;
 use crate::rule_catalog;
 
 pub(super) fn execute(options: &RepositoryViewOptions) -> CommandResult {
@@ -34,7 +35,7 @@ pub(super) fn execute(options: &RepositoryViewOptions) -> CommandResult {
     if run.prepared.files.is_empty() || !run.prepared.diagnostics.is_empty() {
         return Err("baseline migration requires a complete, nonempty scan".into());
     }
-    let changed = migrate(entries, &run.findings);
+    let changed = migrate(entries, &run);
     let encoded = serde_json::to_vec_pretty(&ledger).map_err(|e| e.to_string())?;
     WriteTarget::new(&output, None)
         .and_then(|target| target.publish_new(|file| file.write_all(&encoded)))
@@ -46,8 +47,20 @@ pub(super) fn execute(options: &RepositoryViewOptions) -> CommandResult {
     Ok(Outcome::Success)
 }
 
-fn compatible(code: &str, version: u64, old: &str, current: &str) -> bool {
+fn compatible(finding: &Finding, version: u64, old: &str, project: &PreparedPreview) -> bool {
+    let code = finding.code.as_str();
+    let current = finding.message.as_str();
     match (code, version) {
+        ("large-file", 2) => project.sources.get(&finding.path).is_some_and(|source| {
+            source.ends_with('\n')
+                && old
+                    == format!(
+                        "{} lines > {}",
+                        source.lines().count() + 1,
+                        project.config.max_file_lines
+                    )
+        }),
+        ("long-function", 1) => legacy_function_length(finding, old, project),
         ("complex-function", 15) => {
             let (Some((before, _, _)), Some((after, _, _))) =
                 (complexity_parts(old), complexity_parts(current))
@@ -64,6 +77,29 @@ fn compatible(code: &str, version: u64, old: &str, current: &str) -> bool {
     }
 }
 
+// Only transfer the old extra-line decision when the extracted function
+// really ends in a newline. A shorter body alone is insufficient evidence.
+fn legacy_function_length(finding: &Finding, old: &str, project: &PreparedPreview) -> bool {
+    let Some(source) = project.sources.get(&finding.path) else {
+        return false;
+    };
+    let sources = BTreeMap::from([(finding.path.clone(), source.clone())]);
+    crate::function_sources::extract(&sources)
+        .iter()
+        .any(|function| {
+            function.line == finding.line
+                && function.name != "<anonymous>"
+                && function.source.ends_with('\n')
+                && old
+                    == format!(
+                        "{} has {} lines (threshold {})",
+                        function.name,
+                        function.source.lines().count() + 1,
+                        project.config.max_function_lines
+                    )
+        })
+}
+
 // A fingerprint can cover multiple lines. Never transfer an old decision
 // onto a second occurrence or a finding already represented in the ledger.
 #[derive(Default)]
@@ -78,7 +114,10 @@ impl<'a> Candidates<'a> {
     fn new(entries: &[Value], findings: &'a [Finding]) -> Self {
         let mut index = Self::default();
         for finding in findings {
-            if !matches!(finding.code.as_str(), "complex-function" | "ts-inner-html") {
+            if !matches!(
+                finding.code.as_str(),
+                "complex-function" | "ts-inner-html" | "large-file" | "long-function"
+            ) {
                 continue;
             }
             let key = (finding.code.as_str(), finding.path.as_str(), finding.line);
@@ -117,7 +156,7 @@ impl<'a> Candidates<'a> {
         }
     }
 
-    fn replacement(&self, entry: &Value) -> Option<&'a Finding> {
+    fn replacement(&self, entry: &Value, project: &PreparedPreview) -> Option<&'a Finding> {
         entry["status"].as_str()?;
         let (code, path, message) = active_ledger_identity(entry)?;
         let line = usize::try_from(entry["line"].as_u64()?).ok()?;
@@ -132,15 +171,15 @@ impl<'a> Candidates<'a> {
         {
             return None;
         }
-        compatible(code, version, message, &finding.message).then_some(finding)
+        compatible(finding, version, message, project).then_some(finding)
     }
 }
 
-fn migrate(entries: &mut [Value], findings: &[Finding]) -> usize {
-    let mut index = Candidates::new(entries, findings);
+fn migrate(entries: &mut [Value], run: &summary::AnalysisRun) -> usize {
+    let mut index = Candidates::new(entries, &run.findings);
     let mut changed = 0;
     for entry in entries {
-        let Some(finding) = index.replacement(entry) else {
+        let Some(finding) = index.replacement(entry, &run.prepared) else {
             continue;
         };
         let Some(metadata) = rule_catalog::metadata(&finding.code) else {
@@ -159,6 +198,9 @@ fn migrate(entries: &mut [Value], findings: &[Finding]) -> usize {
         history.push(event);
         let new = finding.fingerprint();
         entry["message"] = json!(finding.message);
+        if finding.code == "long-function" {
+            entry["end_line"] = json!(finding.end_line);
+        }
         entry["fingerprint"] = json!(new);
         entry["rule_version"] = json!(metadata.version);
         index.prior.insert(new);

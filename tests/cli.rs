@@ -126,6 +126,9 @@ mod core_commands {
     include!("cli/core.rs");
 }
 
+#[path = "cli/duplication_renames.rs"]
+mod duplication_renames;
+
 mod analysis_commands {
     use super::*;
 

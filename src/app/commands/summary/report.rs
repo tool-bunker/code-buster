@@ -104,7 +104,7 @@ fn retain_review_scope(
         .filter_map(|path| std::str::from_utf8(path).ok())
         .filter(|path| !path.is_empty())
         .collect::<BTreeSet<_>>();
-    findings.retain(|finding| {
+    findings.retain_mut(|finding| {
         if finding.code == local_targets::RULE
             && finding
                 .related_files
@@ -113,26 +113,66 @@ fn retain_review_scope(
         {
             return true;
         }
-        if !prepared.changed_paths.contains(&finding.path) {
-            return false;
-        }
-        in_changed_lines(finding, prepared)
+        in_review_scope(&finding.path, finding.line, finding.end_line, prepared)
+            || (finding.code == "near-duplicate-function"
+                && select_changed_match(finding, prepared))
     });
     Ok(())
 }
 
-fn in_changed_lines(finding: &Finding, prepared: &PreparedPreview) -> bool {
+// The cached group is project-wide. A changed-line review should point to
+// a changed member even when the reference function is outside the diff.
+fn select_changed_match(finding: &mut Finding, prepared: &PreparedPreview) -> bool {
+    for related in &mut finding.related_files {
+        let Some((path, start, end)) = function_location(related) else {
+            continue;
+        };
+        if !in_review_scope(path, start, end, prepared) {
+            continue;
+        }
+        let original = format!("{}:{}-{}", finding.path, finding.line, finding.end_line);
+        finding.snippet = prepared
+            .sources
+            .get(path)
+            .map(|source| {
+                source
+                    .lines()
+                    .skip(start - 1)
+                    .take((end - start + 1).min(3))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        finding.path = path.to_owned();
+        finding.line = start;
+        finding.end_line = end;
+        *related = original;
+        return true;
+    }
+    false
+}
+
+fn function_location(location: &str) -> Option<(&str, usize, usize)> {
+    let (path, range) = location.rsplit_once(':')?;
+    let (start, end) = range.split_once('-')?;
+    let (start, end) = (start.parse().ok()?, end.parse().ok()?);
+    (start > 0 && start <= end).then_some((path, start, end))
+}
+
+fn in_review_scope(path: &str, start: usize, end: usize, prepared: &PreparedPreview) -> bool {
+    if !prepared.changed_paths.contains(path) {
+        return false;
+    }
     if !prepared.config.changed_lines {
         return true;
     }
-    let end = finding.end_line.max(finding.line);
     prepared
         .changed_line_ranges
-        .get(&finding.path)
+        .get(path)
         .is_some_and(|ranges| {
             ranges
                 .iter()
-                .any(|range| finding.line <= range.end && end >= range.start)
+                .any(|range| start <= range.end && end.max(start) >= range.start)
         })
 }
 

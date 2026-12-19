@@ -39,11 +39,13 @@ fn brace_functions(path: &str, source: &str, patterns: &[&Regex]) -> Vec<Functio
 
 fn java_functions(path: &str, source: &str) -> Vec<FunctionSource> {
     let lines = source.split('\n').collect::<Vec<_>>();
+    let masked = mask_comments_and_strings(source);
+    let code = masked.split('\n').collect::<Vec<_>>();
     let mut functions = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let declaration = JAVA_LEADING_BLOCK
-            .replace(lines[index].trim_start(), "")
+            .replace(code[index].trim_start(), "")
             .into_owned();
         let Some(captures) = JAVA_METHOD.captures(&declaration) else {
             index += 1;
@@ -54,7 +56,7 @@ fn java_functions(path: &str, source: &str) -> Vec<FunctionSource> {
             continue;
         }
         let name = captures.name("name").unwrap().as_str().to_owned();
-        let end = brace_delimited_end(&lines, index);
+        let end = brace_delimited_end(&code, index);
         functions.push(FunctionSource {
             path: path.to_owned(),
             name,

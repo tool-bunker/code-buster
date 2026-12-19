@@ -11,5 +11,8 @@ pub(super) const PACK: RulePack = RulePack::main(
 );
 
 fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, String> {
-    Ok(RulePackOutput::findings(crate::trivial_wrappers::analyze(context.functions)))
+    Ok(RulePackOutput::findings(crate::trivial_wrappers::analyze(
+        context.functions,
+        context.source_context.sources(),
+    )))
 }

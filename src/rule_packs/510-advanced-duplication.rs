@@ -15,7 +15,7 @@ fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, Stri
     if mode == "exact" {
         return Ok(RulePackOutput::default());
     }
-    let mut findings = crate::advanced_duplication::near_duplicate_functions(context.functions);
+    let mut findings = crate::advanced_duplication::near_duplicate_functions(context.functions, context.source_context);
     if mode == "semantic" {
         findings.extend(crate::advanced_duplication::parallel_contract_implementations(
             context.functions,

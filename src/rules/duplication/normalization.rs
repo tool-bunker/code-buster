@@ -1,5 +1,5 @@
 use super::dart::dart_forwarding_constructor_lines;
-use super::declarations::{java_excluded_lines, python_declaration_lines, rust_declaration_lines};
+use super::declarations::{java_excluded_lines, rust_declaration_lines, script_declaration_lines};
 use super::lua::without_lua_long_comments;
 use super::{NormalizedLine, WHITESPACE, slice_line};
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -15,7 +15,7 @@ enum LineTreatment {
 struct NormalizationExclusions<'a> {
     source_path: &'a str,
     dart_forwarding: &'a BTreeSet<usize>,
-    python_declarations: &'a BTreeSet<usize>,
+    script_declarations: &'a BTreeSet<usize>,
     java_directives: &'a BTreeSet<usize>,
     java_accessors: &'a BTreeSet<usize>,
     rust_tests: Option<&'a BTreeSet<usize>>,
@@ -40,9 +40,9 @@ impl NormalizationExclusions<'_> {
                 self.source_path
             ));
         }
-        if self.python_declarations.contains(&number) {
+        if self.script_declarations.contains(&number) {
             return LineTreatment::Unique(format!(
-                "__code_buster_python_declaration__{}:{number}",
+                "__code_buster_script_declaration__{}:{number}",
                 self.source_path
             ));
         }
@@ -210,7 +210,7 @@ pub(super) fn normalized_lines<'a>(
 ) -> Vec<NormalizedLine<'a>> {
     let raw_lines: Vec<&str> = source.split('\n').collect();
     let dart_forwarding = dart_forwarding_constructor_lines(&raw_lines, source_path);
-    let python_declarations = python_declaration_lines(source, source_path);
+    let script_declarations = script_declaration_lines(source, source_path);
     let (java_directives, java_accessors) = java_excluded_lines(source, source_path);
     let rust_facts = source_path
         .ends_with(".rs")
@@ -222,7 +222,7 @@ pub(super) fn normalized_lines<'a>(
     let exclusions = NormalizationExclusions {
         source_path,
         dart_forwarding: &dart_forwarding,
-        python_declarations: &python_declarations,
+        script_declarations: &script_declarations,
         java_directives: &java_directives,
         java_accessors: &java_accessors,
         rust_tests: rust_facts.map(|(_, tests)| tests),

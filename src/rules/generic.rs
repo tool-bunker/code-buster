@@ -779,9 +779,7 @@ fn skips_inline_lists(path: &str) -> bool {
         || Path::new(path)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("css"))
-        || [".d.ts", ".d.mts", ".d.cts"]
-            .iter()
-            .any(|suffix| path.ends_with(suffix))
+        || crate::function_sources::ambient_declaration_module(path)
 }
 
 fn has_large_collection(path: &str, code: &str) -> bool {

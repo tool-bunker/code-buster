@@ -1,3 +1,7 @@
+mod python;
+mod scripts;
+pub(crate) use scripts::{is_script, script_complexity_source};
+
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -55,11 +59,11 @@ fn analyze_with_contexts(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut localization = None;
-    for function in functions {
+    for (index, function) in functions.iter().enumerate() {
         let rust_context = rust_contexts.get(&function.path);
         let in_quote_template =
             rust_context.is_some_and(|context| context.contains_template_function(function.line));
-        let metrics = measure(function, rust_context);
+        let metrics = measure(function, rust_context, &functions[index + 1..]);
         if !in_quote_template
             && !metrics.declarative_map
             && (metrics.cyclomatic as i64 > config.complexity_threshold
@@ -68,6 +72,8 @@ fn analyze_with_contexts(
             record_complexity(&mut findings, &mut localization, function, metrics);
         }
         if config.max_function_lines > 0 && metrics.length as i64 > config.max_function_lines {
+            let metadata =
+                crate::rule_catalog::metadata("long-function").expect("complexity rule metadata");
             findings.push(Finding {
                 code: "long-function".to_owned(),
                 severity: Severity::Warn,
@@ -79,8 +85,8 @@ fn analyze_with_contexts(
                     function.name, metrics.length, config.max_function_lines
                 ),
                 confidence: String::new(),
-                why: String::new(),
-                suggestion: String::new(),
+                why: metadata.why.to_owned(),
+                suggestion: metadata.suggestion.to_owned(),
                 related_files: Vec::new(),
                 snippet: String::new(),
                 code_flow: Vec::new(),
@@ -139,17 +145,61 @@ fn record_complexity(
     }
 }
 
+fn update_indent_depth(
+    line: &str,
+    trimmed: &str,
+    indentation_scoped: bool,
+    scopes: &mut Vec<usize>,
+    depth: &mut isize,
+) -> Option<usize> {
+    if !indentation_scoped || trimmed.is_empty() {
+        return None;
+    }
+    let indent = line
+        .bytes()
+        .take_while(|byte| matches!(*byte, b' ' | b'\t'))
+        .count();
+    while scopes.last().is_some_and(|scope| indent <= *scope) {
+        scopes.pop();
+    }
+    *depth = scopes.len() as isize;
+    Some(indent)
+}
+
+fn cognitive_increment(controls: usize, depth: isize, line: &str, word_operators: bool) -> usize {
+    controls * (1 + (depth - 1).max(0) as usize) + logical_operator_sequences(line, word_operators)
+}
+
 fn measure(
     function: &FunctionSource,
     rust_context: Option<&RustComplexityContext>,
+    following: &[FunctionSource],
 ) -> FunctionMetrics {
     let extension = function
         .path
         .rsplit_once('.')
         .map_or("", |(_, extension)| extension);
+    if extension == "py" {
+        return python::measure(function, following);
+    }
     if extension == "rs" {
         return measure_rust(function, rust_context);
     }
+    let script = scripts::is_script(&function.path);
+    let source = match extension {
+        "go" => std::borrow::Cow::Owned(crate::go_rules::go_structure(&function.source)),
+        _ if script => std::borrow::Cow::Owned(script_complexity_source(&function.source)),
+        _ => std::borrow::Cow::Borrowed(&function.source),
+    };
+    measure_lines(function, &source, extension, script)
+}
+
+fn measure_lines(
+    function: &FunctionSource,
+    source: &str,
+    extension: &str,
+    script: bool,
+) -> FunctionMetrics {
     let mut cyclomatic = 1usize;
     let mut cognitive = 0usize;
     let mut length = 0;
@@ -157,35 +207,40 @@ fn measure(
     let mut indent_scopes = Vec::<usize>::new();
     let mut lexical = LexicalState::default();
     let dart = extension == "dart";
-    let python = extension == "py";
-    let indentation_scoped = matches!(extension, "py" | "mojo" | "nim" | "nims");
-    for line in function.source.split('\n') {
+    let indentation_scoped = matches!(extension, "mojo" | "nim" | "nims");
+    for line in source.lines() {
         length += 1;
-        let code = strip_code(line, &mut lexical, dart, python, indentation_scoped);
+        let stripped;
+        let code = if script || extension == "go" {
+            line
+        } else {
+            stripped = strip_code(line, &mut lexical, dart, indentation_scoped);
+            &stripped
+        };
         let trimmed = code.trim();
-        let indent = (indentation_scoped && !trimmed.is_empty()).then(|| {
-            line.bytes()
-                .take_while(|byte| matches!(*byte, b' ' | b'\t'))
-                .count()
-        });
-        if let Some(indent) = indent {
-            while indent_scopes.last().is_some_and(|scope| indent <= *scope) {
-                indent_scopes.pop();
-            }
-            depth = indent_scopes.len() as isize;
-        }
-        let (cyclomatic_signals, cognitive_controls) = control_signals(&code, indentation_scoped);
+        let indent = update_indent_depth(
+            line,
+            trimmed,
+            indentation_scoped,
+            &mut indent_scopes,
+            &mut depth,
+        );
+        let (cyclomatic_signals, cognitive_controls) =
+            control_signals(code, indentation_scoped, extension);
         cyclomatic += cyclomatic_signals;
-        cognitive += cognitive_controls * (1 + (depth - 1).max(0) as usize);
-        cognitive += logical_operator_sequences(&code, indentation_scoped);
+        cognitive += cognitive_increment(cognitive_controls, depth, code, indentation_scoped);
         if let Some(indent) = indent.filter(|_| {
             cognitive_controls > 0 && (trimmed.ends_with(':') || trimmed.ends_with('='))
         }) {
             indent_scopes.push(indent);
         }
         if !indentation_scoped {
-            depth = (depth + brace_depth_change(&code)).max(0);
+            depth = (depth + brace_depth_change(code)).max(0);
         }
+    }
+    // Dart normalizes whitespace in extracted bodies for comparison.
+    if dart {
+        length = function.end_line.saturating_sub(function.line) + 1;
     }
     FunctionMetrics {
         cyclomatic,
@@ -195,7 +250,18 @@ fn measure(
     }
 }
 
-fn control_signals(code: &str, indentation_scoped: bool) -> (usize, usize) {
+static GO_CYCLOMATIC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:if|for|case)\b|&&|\|\|").unwrap());
+static GO_COGNITIVE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:if|for|switch)\b").unwrap());
+
+fn control_signals(code: &str, indentation_scoped: bool, extension: &str) -> (usize, usize) {
+    if extension == "go" {
+        return (
+            GO_CYCLOMATIC.find_iter(code).count(),
+            GO_COGNITIVE.find_iter(code).count(),
+        );
+    }
     let mut cyclomatic = CYCLOMATIC_SIGNAL.find_iter(code).count();
     let mut cognitive = COGNITIVE_CONTROL.find_iter(code).count();
     if indentation_scoped {
@@ -306,7 +372,7 @@ fn measure_rust(
     let mut metrics = FunctionMetrics {
         cyclomatic: 1,
         cognitive: 0,
-        length: function.source.split('\n').count(),
+        length: function.source.lines().count(),
         declarative_map: false,
     };
     let mut nesting = RustComplexityNesting::default();
@@ -453,8 +519,10 @@ fn logical_operator_sequences(code: &str, word_operators: bool) -> usize {
 fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (path, source) in sources {
-        let line_count = source.split('\n').count();
+        let line_count = source.lines().count();
         if config.max_file_lines > 0 && line_count as i64 > config.max_file_lines {
+            let metadata =
+                crate::rule_catalog::metadata("large-file").expect("complexity rule metadata");
             findings.push(Finding {
                 code: "large-file".to_owned(),
                 severity: Severity::Warn,
@@ -463,8 +531,8 @@ fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Fin
                 end_line: 1,
                 message: format!("{line_count} lines > {}", config.max_file_lines),
                 confidence: "high".to_owned(),
-                why: String::new(),
-                suggestion: "Split the file along cohesive module responsibilities.".to_owned(),
+                why: metadata.why.to_owned(),
+                suggestion: metadata.suggestion.to_owned(),
                 related_files: Vec::new(),
                 snippet: String::new(),
                 code_flow: Vec::new(),
@@ -483,13 +551,15 @@ fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Fin
             .enumerate()
             .filter_map(|(index, line)| {
                 GOTO_STATEMENT
-                    .is_match(strip_code(line, &mut lexical, false, false, false).trim())
+                    .is_match(strip_code(line, &mut lexical, false, false).trim())
                     .then_some(index + 1)
             })
             .collect::<Vec<_>>();
         if goto_lines.is_empty() {
             continue;
         }
+        let metadata =
+            crate::rule_catalog::metadata("goto-statement").expect("complexity rule metadata");
         findings.push(Finding {
             code: "goto-statement".to_owned(),
             severity: Severity::Warn,
@@ -505,8 +575,8 @@ fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Fin
                 )
             },
             confidence: "high".to_owned(),
-            why: String::new(),
-            suggestion: "Use structured control flow, extraction, or early returns.".to_owned(),
+            why: metadata.why.to_owned(),
+            suggestion: metadata.suggestion.to_owned(),
             related_files: goto_lines
                 .iter()
                 .skip(1)
@@ -528,9 +598,6 @@ enum LexicalMode {
         quote: u8,
         raw: bool,
     },
-    PythonMultiline {
-        quote: u8,
-    },
 }
 
 #[derive(Default)]
@@ -544,26 +611,18 @@ struct CodeStripper<'a> {
     output: String,
     index: usize,
     dart: bool,
-    python: bool,
     hash_comments: bool,
     multiline_escaped: bool,
 }
 
 impl<'a> CodeStripper<'a> {
-    fn new(
-        line: &'a str,
-        state: &'a mut LexicalState,
-        dart: bool,
-        python: bool,
-        hash_comments: bool,
-    ) -> Self {
+    fn new(line: &'a str, state: &'a mut LexicalState, dart: bool, hash_comments: bool) -> Self {
         Self {
             bytes: line.as_bytes(),
             state,
             output: String::with_capacity(line.len()),
             index: 0,
             dart,
-            python,
             hash_comments,
             multiline_escaped: false,
         }
@@ -581,7 +640,6 @@ impl<'a> CodeStripper<'a> {
                 LexicalMode::DartMultiline { quote, raw } => {
                     self.scan_dart_multiline(quote, raw);
                 }
-                LexicalMode::PythonMultiline { quote } => self.scan_python_multiline(quote),
             }
         }
         self.output
@@ -630,26 +688,8 @@ impl<'a> CodeStripper<'a> {
         self.mask_bytes(1);
     }
 
-    fn scan_python_multiline(&mut self, quote: u8) {
-        let delimiter = [quote, quote, quote];
-        if self.starts_with(&delimiter) && !self.multiline_escaped {
-            self.state.mode = LexicalMode::Code;
-            self.mask_bytes(3);
-            return;
-        }
-
-        self.multiline_escaped = self.bytes[self.index] == b'\\' && !self.multiline_escaped;
-        self.mask_bytes(1);
-    }
-
     fn scan_quoted_literal(&mut self, quote: u8) {
         let raw = self.dart && is_dart_raw_prefix(self.bytes, self.index);
-        if self.python && self.starts_with(&[quote, quote, quote]) {
-            self.state.mode = LexicalMode::PythonMultiline { quote };
-            self.mask_bytes(3);
-            self.multiline_escaped = false;
-            return;
-        }
         if self.dart && self.starts_with(&[quote, quote, quote]) {
             self.state.mode = LexicalMode::DartMultiline { quote, raw };
             self.mask_bytes(3);
@@ -678,14 +718,8 @@ impl<'a> CodeStripper<'a> {
     }
 }
 
-fn strip_code(
-    line: &str,
-    state: &mut LexicalState,
-    dart: bool,
-    python: bool,
-    hash_comments: bool,
-) -> String {
-    CodeStripper::new(line, state, dart, python, hash_comments).strip()
+fn strip_code(line: &str, state: &mut LexicalState, dart: bool, hash_comments: bool) -> String {
+    CodeStripper::new(line, state, dart, hash_comments).strip()
 }
 
 fn is_dart_raw_prefix(bytes: &[u8], index: usize) -> bool {
@@ -763,11 +797,19 @@ static GOTO_STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use super::{FunctionMetrics, analyze, measure};
+    use super::{FunctionMetrics, analyze};
+
     use crate::config::Config;
     use crate::function_sources::{FunctionSource, RustComplexityContext, extract};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    fn measure(
+        function: &FunctionSource,
+        context: Option<&RustComplexityContext>,
+    ) -> FunctionMetrics {
+        super::measure(function, context, &[])
+    }
 
     #[test]
     fn resolves_qualified_forwarders_when_the_caller_only_names_an_alias() {
@@ -1459,6 +1501,50 @@ fn generate() {
     }
 
     #[test]
+    fn go_scores_only_named_bodies_and_go_decisions() {
+        let source = "package demo\n\
+            func external() int // implemented elsewhere\n\
+            func Map[T interface{ ~int | ~uint }](\n\
+                x T, opts struct{ ready bool },\n\
+            ) interface{ Read() } {\n\
+                if opts.ready && x > 0 { return nil }\n\
+                return nil\n\
+            }\n\
+            func (v View[T]) Δ(\n\
+                x interface{},\n\
+            ) {\n\
+                while, catch := true, false\n\
+                if while || catch { run() }\n\
+            }\n\
+            func next() {}\n";
+        for input in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let functions =
+                crate::function_sources::extract(&BTreeMap::from([("demo.go".into(), input)]));
+            let scores = functions
+                .iter()
+                .map(|f| {
+                    let metrics = measure(f, None);
+                    (
+                        f.name.as_str(),
+                        f.line,
+                        f.end_line,
+                        metrics.cyclomatic,
+                        metrics.cognitive,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                scores,
+                [
+                    ("Map", 3, 8, 3, 2),
+                    ("Δ", 9, 14, 3, 2),
+                    ("next", 15, 15, 1, 0)
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn measures_nested_control_flow() {
         let function = FunctionSource {
             path: "lib/logic.dart".to_owned(),
@@ -1621,3 +1707,6 @@ fn generate() {
         );
     }
 }
+
+#[cfg(test)]
+mod script_tests;

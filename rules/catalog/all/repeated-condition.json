@@ -9,7 +9,7 @@
   "legacyGroup": "design",
   "why": "A complex condition is repeated across multiple locations.",
   "suggestion": "Extract a named predicate or document the intentional repetition.",
-  "version": 4,
+  "version": 6,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,8 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Python strings and comments cannot supply a condition or its logical operator. In languages with lexical masks, incomplete bracketed condition prefixes and trailing continuations are skipped.",
+    "Requires at least three compound conditions on single lines in the same file. Rust, Go, Java, C#, Dart, JavaScript and TypeScript also compare checks on distinct fields or zero-argument methods of one consistently renamed receiver. Operators and numeric thresholds must agree.",
     "Repeated byte-scanner cursor conditions are treated as parser mechanics and excluded.",
     "Mechanical shell-completion dispatch is excluded because its repeated conditions are generated from command schemas.",
     "Rust conditions inside comments, string literals and test-only or explicit test-support scopes are excluded using the shared Rust lexical facts.",

@@ -1506,3 +1506,40 @@ fn baseline_stats_match_either_identifier_and_ignore_inactive_rows() {
     assert_eq!(legacy["matched"], 1);
     assert_eq!(legacy["stale"], 1);
 }
+
+#[test]
+fn review_changed_lines_selects_the_edited_duplicate_group_member() {
+    let root = TempDirectory::new("changed-duplicate-member");
+    root.write(
+        "code-buster.toml",
+        b"[analysis]\nduplication_mode = \"normalized\"\n",
+    );
+    let source = "pub fn first(item: Request) {\n    if item.ready {\n        validate(item);\n        update(item);\n        persist(item);\n    }\n}\n";
+    root.write("src/a.rs", source.as_bytes());
+    root.write("src/b.rs", source.replace("first", "second").as_bytes());
+    git(&root.path, &["init", "-q"]);
+    git(&root.path, &["add", "."]);
+    commit_review_fixture(&root.path);
+    root.write("src/b.rs", source.replace("first", "edited").as_bytes());
+    let output = run_root_command(
+        "review",
+        &root.path,
+        &[
+            "--changed-base",
+            "HEAD",
+            "--only",
+            "near-duplicate-function",
+            "--format",
+            "json",
+            "--verbose",
+            "--no-cache",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["actionableFindingCount"], 1);
+    let finding = &report["findings"][0];
+    assert_eq!(finding["path"], "src/b.rs");
+    assert_eq!(finding["related_files"][0], "src/a.rs:1-7");
+    assert!(finding["snippet"].as_str().unwrap().contains("edited"));
+}

@@ -1,0 +1,42 @@
+{
+  "id": "dependency-hotspot",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review dependency hotspot",
+  "title": "Review dependency hotspot",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "Changes to complex logic in a widely used file can affect many callers and require coordinating several dependencies.",
+  "suggestion": "Review the reported function with its callers. Isolate decisions from dependency coordination where they can be tested independently.",
+  "version": 10,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "functions",
+    "graph"
+  ],
+  "packs": [
+    "complexity",
+    "dependency-hotspot"
+  ],
+  "implementation": "src/rule_packs/560-dependency-hotspot.rs",
+  "languages": [],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Go extraction includes named generic functions and methods with bodies. Unusual line breaks in result types may prevent recognition.",
+    "Python counts conditions in f-string replacement fields, including nested format fields up to 32 levels. Only case statements at the first indentation level of a recognized match suite count as arms. Multiline match headers and incomplete syntax can remain approximate.",
+    "JavaScript and TypeScript block arrows use balanced parameter lists. Anonymous arrows with defaults can start at the parameter list. Complex return annotations and destructured variable bindings may not be recognized.",
+    "TypeScript function and method headers use balanced parameter lists and skip object and generic return types before the body. Header scanning is limited to 64 KiB. Complex conditional or literal types and computed method names may remain unresolved.",
+    "JavaScript and TypeScript if, for, while, switch and catch require a control header, including for await and optional catch bindings. Case labels require a recognized switch body and a colon. JSX text that resembles a full header or a label inside a switch can still contribute.",
+    "Uses the complex-function rule's treatment of nested Python functions and JavaScript and TypeScript configuration keys.",
+    "Requires at least five distinct files depending on this file, eight distinct local dependencies and a function above a configured complexity threshold.",
+    "Counts direct resolved dependencies among selected files. Repeated imports count once. Unresolved and external imports are not counted.",
+    "Reports the first complex function per qualifying file. Connectivity is file-level evidence and does not prove that the function uses every dependency.",
+    "For Go, both counts use distinct local packages. Imports refer to the package as a whole. Related files show up to eight example dependencies."
+  ]
+}

@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "A class whose public API mostly forwards unchanged operations adds navigation and maintenance without clearly owning policy.",
   "suggestion": "Consider exposing the collaborator directly or moving real policy into the boundary; retain the wrapper when it intentionally isolates an external contract.",
-  "version": 4,
+  "version": 5,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -24,7 +24,7 @@
     "csharp",
     "typescript"
   ],
-  "implementation": "src/languages/dart/oop/smells.rs",
+  "implementation": "src/rules/oop/abstractions.rs",
   "languages": [
     "dart",
     "csharp",
@@ -35,7 +35,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Requires at least five public instance methods, with at least four and eighty percent directly forwarding to the same private typed field.",
+    "Requires three or four public instance methods all forwarding to a single field without additional behavior, or at least five public instance methods with 80% forwarding to the same field.",
     "Forwarded methods must call the same method name with unchanged parameters using an expression body or one statement.",
     "Classes with inheritance or implemented contracts are excluded because proxy, adapter, and framework boundaries may require forwarding."
   ]

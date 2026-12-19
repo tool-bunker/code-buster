@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "core",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 2,
+  "why": "A jump can bypass intermediate steps and make it difficult to see which paths reach cleanup code.",
+  "suggestion": "Use structured control flow, extraction, or early returns.",
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -28,6 +28,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "C and C++ cleanup gotos are handled by language-specific review rather than this actionable rule."
+    "Groups C# goto statements by file. A shared exit or a jump between switch cases can be intentional."
   ]
 }

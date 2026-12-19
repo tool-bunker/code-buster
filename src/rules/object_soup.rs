@@ -120,6 +120,11 @@ fn is_domain_finding_factory(function: &FunctionSource, language: Language) -> b
         && function.source.contains("-> Finding")
 }
 
+pub(crate) fn python_stub(source: &str) -> bool {
+    let tokens = tokenize(source, Language::Python);
+    function_parameters(&tokens).is_some_and(|(_, end)| python_declaration_only(&tokens, end))
+}
+
 fn python_declaration_only(tokens: &[Token<'_>], parameters_end: usize) -> bool {
     let Some(colon) = tokens[parameters_end + 1..]
         .iter()

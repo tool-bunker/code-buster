@@ -141,7 +141,7 @@ duplication_min_lines = 3
 "#,
     );
     let source =
-        b"fn shared() {\n    let value = load();\n    save(value);\n    finish(value);\n}\n";
+        b"pub fn shared() {\n    let value = load();\n    save(value);\n    finish(value);\n}\n";
     root.write("src/a.rs", source);
     root.write("src/b.rs", source);
 
@@ -257,7 +257,7 @@ fn third(user: User) {
 }
 
 #[test]
-fn duplication_normalized_mode_reports_bidirectional_near_duplicates() {
+fn duplication_normalized_mode_groups_near_duplicates() {
     let root = TempDirectory::new("cbr-normalized-duplication");
     root.write(
         "code-buster.toml",
@@ -295,20 +295,20 @@ fn duplication_normalized_mode_reports_bidirectional_near_duplicates() {
     assert!(output.stderr.is_empty());
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("normalized report must parse");
-    assert_eq!(report["actionableFindingCount"], 2);
+    assert_eq!(report["actionableFindingCount"], 1);
     assert_eq!(report["advisorySummary"]["total"], 0);
     let findings = report["findings"]
         .as_array()
         .expect("findings must be an array");
-    assert_eq!(findings.len(), 2);
+    assert_eq!(findings.len(), 1);
     assert_eq!(findings[0]["code"], "near-duplicate-function");
     assert_eq!(
         findings[0]["message"],
         "load_user is 96% structurally similar to load_product"
     );
     assert_eq!(
-        findings[1]["message"],
-        "load_product is 96% structurally similar to load_user"
+        findings[0]["related_files"],
+        serde_json::json!(["src/b.rs:1-9"])
     );
 }
 
@@ -1570,4 +1570,239 @@ fn graph_python_resolves_later_imports_and_groups_once_per_target() {
     let report: serde_json::Value = serde_json::from_slice(&summary.stdout).expect("summary JSON");
     assert_eq!(report["findings"][0]["code"], "cycle");
     assert_eq!(report["findings"][0]["confidence"], "medium");
+}
+
+#[test]
+fn forbidden_dependencies_use_first_resolved_sites_after_graph_cache_hit() {
+    let root = TempDirectory::new("cb-architecture-sites");
+    let cache = TempDirectory::new("cb-architecture-cache");
+    root.write(
+        "code-buster.toml",
+        br#"[architecture]
+layers = ["ui", "domain", "shared"]
+allowed_dependencies = ["ui -> shared"]
+"#,
+    );
+    root.write("ui/main.ts", b"// worker\r\nimport {\r\n  run\r\n} from '../domain/worker';\r\nimport '../domain/worker';\r\nimport '../shared/log';\r\nimport './local';");
+    root.write("ui/local.ts", b"export const local = 1;");
+    root.write("shared/log.ts", b"export const log = 1;");
+    root.write("domain/worker.ts", b"export function run() {}");
+    root.write("domain/Order.java", b"class Order {}");
+    root.write("domain/Unused.java", b"class Unused {}");
+    root.write(
+        "ui/View.java",
+        b"// Order\nclass View {\n String name = \"Unused\";\n Order order;\n}",
+    );
+    root.write("domain/Item.cs", b"class Item {}");
+    root.write("domain/Skipped.cs", b"class Skipped {}");
+    root.write(
+        "ui/View.cs",
+        b"/* Item */\nclass View {\n string note = @\"Skipped\";\n string value = $\"{{Skipped}} {new Item()}\";\n}",
+    );
+    let dir = cache.path.to_str().expect("cache path");
+    assert!(
+        run_graph(&root.path, &["--format", "json", "--cache-dir", dir])
+            .status
+            .success()
+    );
+    let read = |extra: &[&str]| {
+        let args = [
+            "--only",
+            "architecture-forbidden-dependency",
+            "--format",
+            "json",
+            "--fail-on-issues",
+            "--verbose",
+        ];
+        let result = run_dead(&root.path, &[args.as_slice(), extra].concat());
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stderr.is_empty());
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).expect("dead JSON")
+    };
+    let cached = read(&["--cache-dir", dir]);
+    assert_eq!(
+        cached["manifest"]["cache"],
+        serde_json::json!({"graphHit":true,"findingsHit":false})
+    );
+    assert_eq!(cached["findings"], read(&["--no-cache"])["findings"]);
+    let findings = cached["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    for (path, target) in [
+        ("ui/main.ts", "domain/worker.ts"),
+        ("ui/View.java", "domain/Order.java"),
+        ("ui/View.cs", "domain/Item.cs"),
+    ] {
+        let f = findings.iter().find(|f| f["path"] == path).expect("source");
+        assert_eq!(f["code"], "architecture-forbidden-dependency");
+        assert_eq!(f["line"], 4, "{path}");
+        assert_eq!(f["end_line"], 4);
+        assert_eq!(f["confidence"], "high");
+        assert_eq!(f["related_files"], serde_json::json!([target]));
+    }
+}
+
+#[test]
+fn layer_cycle_reports_the_closing_import_and_preserves_ledger_identity() {
+    let root = TempDirectory::new("cb-layer-cycle-sites");
+    root.write(
+        "code-buster.toml",
+        br#"[architecture]
+layers = ["ui", "domain"]
+allowed_dependencies = ["ui -> domain", "domain -> ui"]
+"#,
+    );
+    root.write("ui/a.ts", b"// domain\nimport '../domain/a';\n");
+    root.write("ui/b.ts", b"export const b = 2;");
+    root.write(
+        "domain/a.ts",
+        b"// ui\r\n\r\nimport '../ui/b';\r\nimport '../ui/b';\r\n",
+    );
+    let report = dependency_site_report(&root, "architecture-layer-cycle", 3);
+    let f = &report["findings"][0];
+    assert_eq!(f["confidence"], "high");
+    assert_eq!(f["path"], "domain/a.ts");
+    assert_eq!(f["related_files"], serde_json::json!(["ui/b.ts"]));
+    assert_eq!(f["code_flow"][0]["path"], "ui/a.ts");
+    assert_eq!(f["code_flow"][0]["line"], 2);
+    assert_eq!(f["code_flow"][1]["path"], "domain/a.ts");
+    assert_eq!(f["code_flow"][1]["line"], 3);
+    assert_eq!(f["message"], "architecture layer cycle: ui -> domain -> ui");
+    // The pre-existing layer-level decision survives changes to the representative file.
+    let ledger = root.path.join("baseline.json");
+    let path = ledger.to_str().expect("baseline path");
+    let result = run_root_command("baseline", &root.path, &["--output", path, "--no-cache"]);
+    assert!(result.status.success(), "{result:?}");
+    let baseline: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    assert_eq!(baseline["entries"][0]["fingerprint"], "DA155752E9B5");
+    root.write("baseline.json", b"DA155752E9B5\n");
+    let suppressed = run_dead(
+        &root.path,
+        &["--baseline", path, "--format", "json", "--no-cache"],
+    );
+    assert!(suppressed.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&suppressed.stdout).unwrap();
+    assert_eq!(json["findings"], serde_json::json!([]));
+}
+
+#[test]
+fn mvvm_uses_the_first_directive_uri_without_explicit_layers() {
+    let root = TempDirectory::new("cb-mvvm-sites");
+    root.write(
+        "code-buster.toml",
+        b"[architecture]\nprofile = \"dart-mvvm\"\n",
+    );
+    root.write(
+        "lib/x/views/page.dart",
+        b"// store.dart\r\nimport\r\n  '../repositories/store.dart';\r\nimport '../repositories/store.dart';\r\n",
+    );
+    root.write("lib/x/repositories/store.dart", b"class Store {}");
+    root.write(
+        "lib/x/views/help.dart",
+        br#"/*
+import '../repositories/store.dart';
+*/
+const sample = """
+import '../repositories/store.dart';
+""";"#,
+    );
+    let report = dependency_site_report(&root, "mvvm-forbidden-dependency", 3);
+    let f = &report["findings"][0];
+    assert_eq!(f["confidence"], "high");
+    assert_eq!(f["path"], "lib/x/views/page.dart");
+    assert_eq!(
+        f["related_files"],
+        serde_json::json!(["lib/x/repositories/store.dart"])
+    );
+    assert_eq!(f["mode"], "count");
+}
+
+fn dependency_site_report(root: &TempDirectory, rule: &str, line: usize) -> serde_json::Value {
+    let cache = TempDirectory::new("cb-site-cache");
+    let dir = cache.path.to_str().expect("cache path");
+    let cached = ["--cache-dir", dir];
+    assert!(run_graph(&root.path, &cached).status.success());
+    let read = |extra: &[&str]| {
+        let args = [
+            "--format",
+            "json",
+            "--only",
+            rule,
+            "--verbose",
+            "--advisory",
+        ];
+        let result = run_dead(&root.path, &[args.as_slice(), extra].concat());
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).expect("dead JSON")
+    };
+    let report = read(&cached);
+    assert_eq!(
+        report["manifest"]["cache"],
+        serde_json::json!({"graphHit":true,"findingsHit":false})
+    );
+    assert_eq!(report["findings"], read(&cached)["findings"]);
+    assert_eq!(report["findings"], read(&["--no-cache"])["findings"]);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    let f = &report["findings"][0];
+    assert_eq!(f["code"], rule);
+    assert_eq!(f["line"], line);
+    assert_eq!(f["end_line"], line);
+    report
+}
+
+#[test]
+fn file_cycle_uses_eager_imports_and_keeps_architecture_evidence_separate() {
+    let root = TempDirectory::new("cb-file-cycle-sites");
+    root.write(
+        "code-buster.toml",
+        b"[architecture]\nlayers = [\"a\", \"b\"]\n",
+    );
+    root.write("a/mod.ts", b"// b\r\nimport('../b/mod');\r\nimport {\r\n  run\r\n} from '../b/mod';\r\nimport '../b/mod';\n");
+    root.write(
+        "b/mod.ts",
+        b"// a\n\nimport '../a/mod';\nexport function run() {}\n",
+    );
+    let report = dependency_site_report(&root, "cycle", 5);
+    let f = &report["findings"][0];
+    assert_eq!(f["path"], "a/mod.ts");
+    assert_eq!(f["confidence"], "medium");
+    assert_eq!(
+        f["message"],
+        "circular dependency: a/mod.ts -> b/mod.ts -> a/mod.ts"
+    );
+    assert_eq!(
+        f["code_flow"],
+        serde_json::json!([
+            {"path":"a/mod.ts","line":5,"message":"depends on b/mod.ts"},
+            {"path":"b/mod.ts","line":3,"message":"depends on a/mod.ts"}
+        ])
+    );
+    let output = run_dead(
+        &root.path,
+        &[
+            "--only",
+            "architecture-forbidden-dependency",
+            "--format",
+            "json",
+            "--no-cache",
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["findings"][0]["path"], "a/mod.ts");
+    assert_eq!(report["findings"][0]["line"], 2);
+}
+
+#[test]
+fn lua_cycle_skips_deferred_calls_to_the_same_module() {
+    let root = TempDirectory::new("cb-lua-cycle-sites");
+    root.write(
+        "a.lua",
+        b"local function later()\n  require('b')\nend\nrequire('b')\n",
+    );
+    root.write("b.lua", b"-- a\nrequire('a')\n");
+    let report = dependency_site_report(&root, "cycle", 4);
+    let f = &report["findings"][0];
+    assert_eq!(f["path"], "a.lua");
+    assert_eq!(f["confidence"], "high");
+    assert_eq!(f["code_flow"][1]["line"], 2);
 }

@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "core",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 2,
+  "why": "A large file can make it harder to locate related behavior and review changes in isolation.",
+  "suggestion": "Split the file along cohesive module responsibilities.",
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Counts physical lines including comments and blank lines. A final newline does not add a line. The default limit is 2,000 lines. Set analysis.max_file_lines to zero to disable it."
   ]
 }

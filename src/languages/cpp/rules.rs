@@ -410,7 +410,15 @@ fn whole_object_zeroing(findings: &mut Vec<Finding>, path: &str, code: &str) {
     }
 }
 
-fn mask_cpp_source_non_code(source: &str) -> String {
+fn mask_cpp_character(result: &mut String, character: char) {
+    if character == '\n' {
+        result.push('\n');
+    } else {
+        result.extend(std::iter::repeat_n(' ', character.len_utf8()));
+    }
+}
+
+pub(crate) fn mask_cpp_source_non_code(source: &str) -> String {
     let mut result = String::with_capacity(source.len());
     let mut state = MaskState::Code;
     let mut characters = source.char_indices().peekable();
@@ -426,7 +434,7 @@ fn mask_cpp_source_non_code(source: &str) -> String {
         state = next_state;
         match action {
             MaskAction::Copy => result.push(character),
-            MaskAction::Mask => result.push(if character == '\n' { '\n' } else { ' ' }),
+            MaskAction::Mask => mask_cpp_character(&mut result, character),
             MaskAction::MaskPair => {
                 result.push_str("  ");
                 characters.next();
@@ -451,7 +459,7 @@ fn try_mask_cpp_raw_string(
     };
     result.push(' ');
     while let Some((_, character)) = characters.next_if(|(offset, _)| *offset < end) {
-        result.push(if character == '\n' { '\n' } else { ' ' });
+        mask_cpp_character(result, character);
     }
     true
 }
@@ -469,7 +477,7 @@ fn mask_cpp_line_comment(
             }
             previous = None;
         } else {
-            result.push(' ');
+            mask_cpp_character(result, character);
             if character != '\r' {
                 previous = Some(character);
             }

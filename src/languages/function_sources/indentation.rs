@@ -5,10 +5,10 @@ fn indentation_functions(path: &str, source: &str, extension: &str) -> Vec<Funct
         _ => &*PYTHON_FUNCTION,
     };
     let lines: Vec<&str> = source.split('\n').collect();
-    let masked_source = if extension.starts_with("nim") {
-        super::nim::mask_comments_and_literals(source)
-    } else {
-        mask_comments_and_strings(source)
+    let masked_source = match extension {
+        "nim" | "nims" => super::nim::mask_comments_and_literals(source),
+        "py" => crate::dependency_graph::python_source_with_markers(source),
+        _ => mask_comments_and_strings(source),
     };
     let masked_lines = masked_source.split('\n').collect::<Vec<_>>();
     let mut result = Vec::new();
@@ -42,25 +42,49 @@ fn indentation_function_end(
     start: usize,
     extension: &str,
 ) -> usize {
+    if extension == "py" {
+        return python_function_end(masked_lines, start);
+    }
     let nim_tabs = extension.starts_with("nim");
     let indentation = indent(lines[start], nim_tabs);
-    let mut delimiter_depth = if extension == "py" || nim_tabs {
-        update_delimiter_depth(masked_lines[start], 0)
-    } else {
-        0
-    };
+    let mut depth = if nim_tabs { update_delimiter_depth(masked_lines[start], 0) } else { 0 };
     let mut end = start + 1;
-    while end < lines.len()
-        && (delimiter_depth > 0
-            || (if nim_tabs { masked_lines[end] } else { lines[end] })
-                .trim()
-                .is_empty()
-            || indent(lines[end], nim_tabs) > indentation)
-    {
-        if delimiter_depth > 0 || nim_tabs {
-            delimiter_depth = update_delimiter_depth(masked_lines[end], delimiter_depth);
+    while end < lines.len() {
+        let line = if nim_tabs { masked_lines[end] } else { lines[end] };
+        if depth == 0 && !line.trim().is_empty() && indent(lines[end], nim_tabs) <= indentation {
+            break;
+        }
+        if nim_tabs {
+            depth = update_delimiter_depth(masked_lines[end], depth);
         }
         end += 1;
+    }
+    end
+}
+
+// Comments do not dedent a Python suite. Keep an outdented comment only
+// when more of the function follows it, and track continuations in its body.
+fn python_function_end(lines: &[&str], start: usize) -> usize {
+    let base = indent(lines[start], false);
+    let mut end = start + 1;
+    let mut depth = update_delimiter_depth(lines[start], 0);
+    let mut continued = lines[start].trim_end().ends_with('\\');
+    let mut pending_comment = false;
+    for (index, line) in lines.iter().enumerate().skip(start + 1) {
+        let code = line.trim();
+        if code.starts_with('#') {
+            pending_comment |= indent(line, false) <= base;
+        } else if !code.is_empty() {
+            if depth == 0 && !continued && indent(line, false) <= base {
+                break;
+            }
+            pending_comment = false;
+            depth = update_delimiter_depth(line, depth);
+            continued = code.ends_with('\\');
+        }
+        if !pending_comment {
+            end = index + 1;
+        }
     }
     end
 }
@@ -126,3 +150,39 @@ static NIM_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*(?:proc|func|method|iterator)[ \t]+`?(?P<name>[A-Za-z_]\w*)`?[*]?[ \t]*(?:\[[^]]*\])?[ \t]*\(")
         .expect("Nim function regex must compile")
 });
+
+// Responsibility evidence starts after the signature. Track delimiters in
+// the body as well, since continued expressions can return to column zero.
+pub(crate) fn python_body_lines<'a>(
+    lines: &[&'a str],
+    start: usize,
+) -> Option<(&'a str, std::ops::Range<usize>)> {
+    let name = PYTHON_FUNCTION.captures(lines[start])?.name("name")?.as_str();
+    let base = indent(lines[start], false);
+    let mut depth = 0;
+    let mut body = None;
+    let mut end = start;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if index > start && depth == 0 && indent(line, false) <= base {
+            break;
+        }
+        depth = update_delimiter_depth(line, depth);
+        if body.is_none() && depth == 0 {
+            // An inline suite belongs to the helper too. Include its line
+            // so the enclosing function cannot inherit its boundary calls.
+            body = Some(if trimmed.ends_with(':') {
+                index + 1
+            } else if trimmed.contains(':') {
+                index
+            } else {
+                return None;
+            });
+        }
+        end = index + 1;
+    }
+    Some((name, body?..end))
+}

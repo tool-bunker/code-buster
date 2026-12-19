@@ -11,7 +11,7 @@ fn exact_findings(sources: &BTreeMap<String, String>, min_lines: i64) -> Vec<Fin
 }
 
 fn repeated_condition_findings(sources: &BTreeMap<String, String>) -> Vec<Finding> {
-    super::repeated_condition_findings(&SourceAnalysisContext::unmasked(sources))
+    super::conditions::repeated_condition_findings(&SourceAnalysisContext::unmasked(sources))
 }
 
 #[test]
@@ -632,6 +632,76 @@ fn excludes_rust_schema_and_constructor_parameter_contracts() {
 }
 
 #[test]
+fn shared_script_imports_do_not_pad_or_bridge_repeated_logic() {
+    for (ext, imports) in [
+        (
+            "py",
+            "from app import (\n    clean,\n    validate,\n)\nimport store\n",
+        ),
+        (
+            "ts",
+            "import type {\n  Input,\n  Result,\n} from './types';\nimport { clean } from './tools';\n",
+        ),
+        (
+            "jsx",
+            "import React from 'react'\nimport {\n   clean,\n   validate\n} from 'helpers'\n",
+        ),
+    ] {
+        for newline in ["\n", "\r\n"] {
+            let sources = |tail: &str| {
+                ["a", "b"]
+                    .map(|name| {
+                        (
+                            format!("{name}.{ext}"),
+                            format!("read()\n{imports}{tail}").replace('\n', newline),
+                        )
+                    })
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>()
+            };
+            assert!(
+                exact_findings(&sources("clean()\nsave()\n"), 3).is_empty(),
+                "{ext}"
+            );
+            let hits = exact_findings(&sources("clean()\nvalidate()\nsave()\n"), 3);
+            assert_eq!(hits.len(), 1, "{ext}");
+            assert_eq!(hits[0].line, imports.lines().count() + 2);
+            assert_eq!(hits[0].end_line, hits[0].line + 2);
+        }
+    }
+}
+
+#[test]
+fn dynamic_imports_and_runtime_code_remain_comparable() {
+    for (ext, block) in [
+        (
+            "ts",
+            "import('./start');\nimport('./load');\nimport('./finish');\n",
+        ),
+        (
+            "js",
+            "import 'prepare';\nimport 'connect';\nimport 'run';\n",
+        ),
+        (
+            "js",
+            "import { start } from 'boot'; start();\nload();\nfinish();\n",
+        ),
+        ("py", "import app; app.start()\nload()\nfinish()\n"),
+        ("py", "    import app\n    app.start()\n    finish()\n"),
+        (
+            "ts",
+            "const sample = `\nimport { a } from './a';\nimport { b } from './b';\nimport { c } from './c';\n`;\n",
+        ),
+    ] {
+        let sources = BTreeMap::from([
+            (format!("one.{ext}"), block.to_owned()),
+            (format!("two.{ext}"), block.to_owned()),
+        ]);
+        assert_eq!(exact_group_count(&sources, 3), 1, "{block}");
+    }
+}
+
+#[test]
 fn excludes_java_directives_but_preserves_runtime_duplication() {
     let header = "package app;\nimport java.util.List;\nimport java.util.Map;\nimport static\n    java.util.Collections\n    .emptyList;\n";
     let sources = BTreeMap::from([
@@ -899,4 +969,47 @@ fn retains_duplicate_group_and_location_caps() {
             .map(|index| format!("{index:02}.rs:1-3"))
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn svelte_binding_imports_separate_runtime_blocks_only_inside_scripts() {
+    let imports = "  import {\n    clean,\n    save\n  } from './tools';\n";
+    for newline in ["\n", "\r\n"] {
+        let sources = ["a", "b"].map(|name| {
+                let body = format!(
+                    "<script module>\n{imports}</script>\n<script lang=\"ts\">\n{name}();\n{imports}clean();\nsave();\nfinish();\n</script>\n<pre id=\"{name}\">\n{imports}</pre>"
+                );
+                (format!("{name}.svelte"), body.replace('\n', newline))
+            });
+        let hits = exact_findings(&BTreeMap::from(sources), 3);
+        let spans = hits
+            .iter()
+            .map(|hit| (hit.line, hit.end_line))
+            .collect::<Vec<_>>();
+        assert_eq!(spans, [(13, 16), (18, 22)]);
+    }
+}
+
+#[test]
+fn repeated_conditions_require_complete_executable_predicates() {
+    let python = "if record.count > minimum and record.status == 'active':\n    run()\n";
+    let partial = "if count > minimum and (\n    enabled):\n    run()\n";
+    let java = "if (size > minimum && (ready || active)\n    && enabled) { run(); }\n";
+    let source = format!(
+        "text = '''\n{}'''\n{}{}{}",
+        python.repeat(3),
+        partial.repeat(3),
+        "if enabled: # a > b and count == threshold\n    pass\n".repeat(3),
+        python.repeat(3)
+    );
+    for newline in ["\n", "\r\n"] {
+        let findings = repeated_condition_findings(&BTreeMap::from([
+            ("app.py".to_owned(), source.replace('\n', newline)),
+            ("Job.java".to_owned(), java.repeat(3).replace('\n', newline)),
+        ]));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].path, "app.py");
+        assert_eq!(findings[0].line, 24);
+        assert_eq!(findings[0].related_files, ["app.py:26", "app.py:28"]);
+    }
 }

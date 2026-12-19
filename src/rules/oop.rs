@@ -252,19 +252,24 @@ fn finding(
 }
 
 pub(crate) fn single_use_abstraction_finding(
-    code: &str,
+    method_count: usize,
     contract_name: &str,
     implementation_name: &str,
     contract_path: &str,
     contract_line: usize,
     implementation_path: &str,
 ) -> Finding {
+    let operations = if method_count == 1 {
+        "one small operation"
+    } else {
+        "two small operations"
+    };
     finding(
-        code,
+        "oop-single-use-abstraction",
         contract_path,
         contract_line,
         format!(
-            "{contract_name} is a speculative extension point: one stateless implementation, {implementation_name}, constructed once for one small operation"
+            "{contract_name} is a speculative extension point: one stateless implementation, {implementation_name}, constructed once for {operations}"
         ),
         "medium",
         if implementation_path == contract_path {
@@ -753,8 +758,12 @@ fn identifier_pattern(identifier: &str) -> Regex {
         .expect("escaped identifier regex must compile")
 }
 
-fn word_pattern(source: &str) -> Regex {
-    Regex::new(&format!(r"\b{}\b", regex::escape(source))).expect("escaped word regex must compile")
+pub(crate) fn forwarding_threshold(forwarded: usize, total: usize) -> bool {
+    match total {
+        0..=2 => false,
+        3..=4 => forwarded == total,
+        _ => forwarded * 5 >= total * 4,
+    }
 }
 
 static CLASS_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -880,6 +889,9 @@ static TS_OBJECT_PAIR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([a-z_$][\w$]*)\s*:\s*([a-z_$][\w$]*)\.([a-z_$][\w$]*)").unwrap()
 });
 static CALL_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+
+mod abstractions;
+use abstractions::{middle_men, single_use_abstractions};
 
 include!("oop/smells.rs");
 include!("oop/tests.rs");

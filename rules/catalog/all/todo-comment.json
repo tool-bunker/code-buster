@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "suspicious",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 2,
+  "why": "A TODO can leave pending work without an owner or a clear completion condition.",
+  "suggestion": "Finish the work, remove an obsolete note, or link the comment to a tracked issue.",
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Recognizes TODO at the start of a comment. A marker alone cannot establish whether the task is tracked."
   ]
 }

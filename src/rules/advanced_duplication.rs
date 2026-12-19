@@ -1,3 +1,9 @@
+mod comparison;
+mod http;
+mod python;
+mod renames;
+
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -7,12 +13,16 @@ use regex::Regex;
 use crate::duplication::{structural_keyword, structural_tokens};
 use crate::findings::{Finding, Severity};
 use crate::function_sources::FunctionSource;
+use crate::source_analysis_context::SourceAnalysisContext;
 
-const MAX_NEAR_DUPLICATE_PAIRS: usize = 30;
+const MAX_NEAR_DUPLICATE_GROUPS: usize = 60;
+const MAX_PARALLEL_CONTRACTS: usize = 30;
 
 struct TokenizedFragment<'a> {
     fragment: &'a FunctionSource,
     tokens: Vec<String>,
+    body: OnceCell<BodyKind>,
+    renamed: OnceCell<Option<renames::RenamedSource>>,
 }
 
 struct NearDuplicateIndex<'a> {
@@ -20,7 +30,7 @@ struct NearDuplicateIndex<'a> {
     buckets: BTreeMap<String, Vec<usize>>,
 }
 
-type NearDuplicateGroups = BTreeMap<usize, (usize, f64)>;
+type NearDuplicateGroups = BTreeMap<usize, Vec<(usize, f64)>>;
 
 #[derive(Clone)]
 struct ContractSignature {
@@ -35,25 +45,67 @@ struct ContractOccurrence<'a> {
     signature: ContractSignature,
 }
 
-pub fn near_duplicate_functions(fragments: &[FunctionSource]) -> Vec<Finding> {
-    let index = index_near_duplicate_candidates(fragments);
+pub fn near_duplicate_functions(
+    fragments: &[FunctionSource],
+    context: &SourceAnalysisContext<'_>,
+) -> Vec<Finding> {
+    let index = index_near_duplicate_candidates(fragments, context);
     let groups = assemble_near_duplicate_groups(&index);
     emit_near_duplicate_findings(&index.candidates, groups)
 }
 
-fn index_near_duplicate_candidates(fragments: &[FunctionSource]) -> NearDuplicateIndex<'_> {
+fn long_enough(
+    fragment: &FunctionSource,
+    source: &str,
+    context: &SourceAnalysisContext<'_>,
+) -> bool {
+    if !fragment.path.ends_with(".dart") {
+        return source.trim_end().split('\n').take(7).count() == 7;
+    }
+    // Dart source is flattened. Its reported span can also include attached
+    // documentation and annotations, which do not count toward the threshold.
+    let start = fragment.line.saturating_sub(1);
+    let Some(lines) = context
+        .masked_lines(&fragment.path)
+        .get(start..fragment.end_line)
+    else {
+        return false;
+    };
+    lines
+        .iter()
+        .skip_while(|line| crate::languages::dart::is_attachable_declaration_prefix(line.trim()))
+        .take(7)
+        .count()
+        == 7
+}
+
+fn index_near_duplicate_candidates<'a>(
+    fragments: &'a [FunctionSource],
+    context: &SourceAnalysisContext<'_>,
+) -> NearDuplicateIndex<'a> {
     let mut candidates = Vec::new();
     let mut buckets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for fragment in fragments {
+        if fragment.name.starts_with("accept") && fragment.name.ends_with("Visitor") {
+            continue;
+        }
+        let Some(source) = comparison::source(fragment) else {
+            continue;
+        };
+        if !long_enough(fragment, &source, context) {
+            continue;
+        }
         let candidate = TokenizedFragment {
             fragment,
-            tokens: structural_tokens(&fragment.source),
+            tokens: if fragment.path.ends_with(".java") {
+                crate::duplication::java_structural_tokens(&source)
+            } else {
+                structural_tokens(&source)
+            },
+            body: OnceCell::new(),
+            renamed: OnceCell::new(),
         };
-        if !(20..=400).contains(&candidate.tokens.len())
-            || candidate.fragment.source.split('\n').count() < 7
-            || (candidate.fragment.name.starts_with("accept")
-                && candidate.fragment.name.ends_with("Visitor"))
-        {
+        if !(20..=400).contains(&candidate.tokens.len()) {
             continue;
         }
         let candidate_index = candidates.len();
@@ -69,43 +121,128 @@ fn index_near_duplicate_candidates(fragments: &[FunctionSource]) -> NearDuplicat
     }
 }
 
+// A shared try/catch shell can outweigh the only operation in a short wrapper.
+// Limit this check to a single direct call and a constant fallback.
+static FALLBACK_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\A[^{}]*\{\s*try\s*\{\s*return\s+(?:await\s+)?",
+        r"(?:[\w$]+\s*\.\s*)*([\w$]+)\s*\([\w$.,\s]*\)\s*;?\s*\}",
+        r"\s*catch\s*(?:\([\w$.,\s:]*\))?\s*\{\s*return\s+(?:null|false|undefined)",
+        r"\s*;?\s*\}\s*\}\s*;?\s*\z"
+    ))
+    .expect("fixed fallback wrapper pattern")
+});
+
+// JavaScript extraction blanks nested callbacks, so the surrounding
+// property read and guard can dominate two unrelated operations.
+static GUARDED_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\A\s*=>\s*\{\s*(?:const|let|var)\s+([\w$]+)\s*=\s*[\w$]+(?:\s*\.\s*[\w$]+)+\s*;?",
+        r"\s*if\s*\(\s*([\w$]+)\s*\)\s*\{\s*(?:[\w$]+\s*\.\s*)*([\w$]+)",
+        r"\s*\([\w$.,\s]*\)\s*;?\s*\}\s*\}\s*\z"
+    ))
+    .expect("fixed guarded callback pattern")
+});
+
+enum BodyKind {
+    Stub,
+    SingleCall(String),
+    Other,
+}
+
+impl TokenizedFragment<'_> {
+    // Only inspect bodies that passed the distance check. A fragment may
+    // participate in many pairs, including as a later group's anchor.
+    fn body_kind(&self) -> &BodyKind {
+        self.body.get_or_init(|| {
+            if self.fragment.path.ends_with(".py") {
+                return if crate::object_soup_rules::python_stub(&self.fragment.source) {
+                    BodyKind::Stub
+                } else {
+                    BodyKind::Other
+                };
+            }
+            wrapper_call(self.fragment).map_or(BodyKind::Other, BodyKind::SingleCall)
+        })
+    }
+}
+
+fn wrapper_call(fragment: &FunctionSource) -> Option<String> {
+    let source = &fragment.source;
+    let path = &fragment.path;
+    let guarded = fragment.name == "<anonymous>"
+        && source.starts_with("=>")
+        && source.contains("if")
+        && matches!(
+            crate::trivial_wrappers::source_language(path),
+            Some("javascript" | "typescript")
+        );
+    let fallback = source.contains("try") && source.contains("catch");
+    if !guarded && !fallback {
+        return None;
+    }
+    let masked = crate::duplication::duplication_mask(path, source)?;
+    if guarded && let Some(call) = GUARDED_CALL.captures(&masked) {
+        return (call[1] == call[2]).then(|| call[3].to_owned());
+    }
+    Some(FALLBACK_CALL.captures(&masked)?[1].to_owned())
+}
+
 fn qualify_near_duplicate_similarity(
     left: &TokenizedFragment<'_>,
     right: &TokenizedFragment<'_>,
 ) -> Option<f64> {
-    let shortest = left.tokens.len().min(right.tokens.len());
     let longest = left.tokens.len().max(right.tokens.len());
-    if shortest as f64 / (longest as f64) < 0.8 {
-        return None;
+    let max_edits = longest * 14 / 100;
+    if left.tokens == right.tokens {
+        if left.fragment.source == right.fragment.source {
+            return None;
+        }
+        let left = left
+            .renamed
+            .get_or_init(|| renames::normalize(left.fragment))
+            .as_ref()?;
+        let right = right
+            .renamed
+            .get_or_init(|| renames::normalize(right.fragment))
+            .as_ref()?;
+        return left.matches(right).then_some(1.0);
     }
-    let similarity = sequence_similarity(&left.tokens, &right.tokens);
-    (0.86..0.999).contains(&similarity).then_some(similarity)
+    let distance = edit_distance(&left.tokens, &right.tokens, max_edits)?;
+    match (left.body_kind(), right.body_kind()) {
+        (BodyKind::Stub, _) | (_, BodyKind::Stub) => None,
+        (BodyKind::SingleCall(a), BodyKind::SingleCall(b)) if a != b => None,
+        _ => Some(1.0 - distance as f64 / longest as f64),
+    }
 }
 
 fn assemble_near_duplicate_groups(index: &NearDuplicateIndex<'_>) -> NearDuplicateGroups {
     let mut groups = BTreeMap::new();
     for bucket in index.buckets.values() {
-        for left_position in 0..bucket.len() {
-            let left_index = bucket[left_position];
-            for &right_index in &bucket[left_position + 1..] {
-                let Some(similarity) = qualify_near_duplicate_similarity(
-                    &index.candidates[left_index],
-                    &index.candidates[right_index],
+        // Once linked, a function need not be compared as a target again.
+        // It can still anchor a different group if a later function matches
+        // it but did not match the first anchor.
+        let mut remaining = bucket.clone();
+        for &anchor in bucket {
+            if remaining.is_empty() {
+                break;
+            }
+            let mut matches = Vec::new();
+            remaining.retain(|&target| {
+                if target <= anchor {
+                    return false;
+                }
+                let Some(score) = qualify_near_duplicate_similarity(
+                    &index.candidates[anchor],
+                    &index.candidates[target],
                 ) else {
-                    continue;
+                    return true;
                 };
-                if groups
-                    .get(&left_index)
-                    .is_none_or(|(_, current)| similarity > *current)
-                {
-                    groups.insert(left_index, (right_index, similarity));
-                }
-                if groups
-                    .get(&right_index)
-                    .is_none_or(|(_, current)| similarity > *current)
-                {
-                    groups.insert(right_index, (left_index, similarity));
-                }
+                matches.push((target, score));
+                false
+            });
+            if !matches.is_empty() {
+                groups.insert(anchor, matches);
             }
         }
     }
@@ -118,40 +255,54 @@ fn emit_near_duplicate_findings(
 ) -> Vec<Finding> {
     groups
         .into_iter()
-        .take(MAX_NEAR_DUPLICATE_PAIRS * 2)
-        .map(|(index, (other_index, similarity))| {
-            let item = &candidates[index];
-            let other = &candidates[other_index];
-            let percent = (similarity * 100.0).floor() as usize;
-            Finding {
-                code: "near-duplicate-function".to_owned(),
-                severity: Severity::Info,
-                path: item.fragment.path.clone(),
-                line: item.fragment.line,
-                end_line: item.fragment.end_line,
-                message: format!(
-                    "{} is {percent}% structurally similar to {}",
-                    item.fragment.name, other.fragment.name
-                ),
-                confidence: if similarity >= 0.93 { "high" } else { "medium" }.to_owned(),
-                why: "The functions have nearly the same operations and control flow despite identifier or literal differences.".to_owned(),
-                suggestion: "Consider a shared function when these implementations should evolve together."
-                    .to_owned(),
-                related_files: vec![format!(
-                    "{}:{}-{}",
-                    other.fragment.path, other.fragment.line, other.fragment.end_line
-                )],
-                snippet: item
-                    .fragment
-                    .source
-                    .split('\n')
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                code_flow: Vec::new(),
-            }
-        })
+        .take(MAX_NEAR_DUPLICATE_GROUPS)
+        .map(|(index, matches)| group_finding(candidates, index, &matches))
         .collect()
+}
+
+fn group_finding(
+    candidates: &[TokenizedFragment<'_>],
+    index: usize,
+    matches: &[(usize, f64)],
+) -> Finding {
+    let item = candidates[index].fragment;
+    let similarity = matches.iter().map(|(_, score)| *score).fold(1.0, f64::min);
+    let other = candidates[matches[0].0].fragment;
+    let percent = (similarity * 100.0).floor() as usize;
+    let message = if matches.len() > 1 {
+        format!(
+            "{} is at least {percent}% structurally similar to {} other functions",
+            item.name,
+            matches.len()
+        )
+    } else if percent == 100 {
+        format!(
+            "{} matches {}:{} after renaming parameters or locals",
+            item.name, other.path, other.line
+        )
+    } else {
+        format!(
+            "{} is {percent}% structurally similar to {}",
+            item.name, other.name
+        )
+    };
+    Finding {
+        code: "near-duplicate-function".to_owned(),
+        severity: Severity::Info,
+        path: item.path.clone(),
+        line: item.line,
+        end_line: item.end_line,
+        message,
+        confidence: if similarity >= 0.93 { "high" } else { "medium" }.to_owned(),
+        why: "The functions have nearly the same operations and control flow despite identifier or literal differences.".to_owned(),
+        suggestion: "Consider a shared function when these implementations should evolve together.".to_owned(),
+        related_files: matches.iter().map(|(target, _)| {
+            let other = candidates[*target].fragment;
+            format!("{}:{}-{}", other.path, other.line, other.end_line)
+        }).collect(),
+        snippet: item.source.split('\n').take(3).collect::<Vec<_>>().join("\n"),
+        code_flow: Vec::new(),
+    }
 }
 
 pub fn parallel_contract_implementations(fragments: &[FunctionSource]) -> Vec<Finding> {
@@ -161,36 +312,32 @@ pub fn parallel_contract_implementations(fragments: &[FunctionSource]) -> Vec<Fi
             .cmp(&right.path)
             .then_with(|| left.line.cmp(&right.line))
     });
-    let mut groups: BTreeMap<String, Vec<ContractOccurrence<'_>>> = BTreeMap::new();
+    let mut groups = BTreeMap::new();
     for fragment in ordered {
         for signature in contract_signatures(fragment) {
+            let occurrence = ContractOccurrence {
+                fragment,
+                signature,
+            };
+            // Parents precede nested functions. Let the innermost function
+            // own shared evidence at the same physical location.
+            let location = (fragment.path.as_str(), occurrence_line(&occurrence));
             groups
-                .entry(signature.id.clone())
-                .or_default()
-                .push(ContractOccurrence {
-                    fragment,
-                    signature,
-                });
+                .entry(occurrence.signature.id.clone())
+                .or_insert_with(BTreeMap::new)
+                .insert(location, occurrence);
         }
     }
     let mut findings = Vec::new();
-    for occurrences in groups.values() {
-        if findings.len() >= MAX_NEAR_DUPLICATE_PAIRS {
+    for locations in groups.values() {
+        if findings.len() >= MAX_PARALLEL_CONTRACTS {
             break;
         }
-        if occurrences
-            .iter()
-            .map(|item| item.fragment.path.as_str())
-            .collect::<BTreeSet<_>>()
-            .len()
-            < 2
-        {
+        let mut occurrences = locations.values();
+        let Some(primary) = occurrences.next() else {
             continue;
-        }
-        let primary = &occurrences[0];
-        let Some(comparison) = occurrences
-            .iter()
-            .find(|item| item.fragment.path != primary.fragment.path)
+        };
+        let Some(comparison) = occurrences.find(|item| item.fragment.path != primary.fragment.path)
         else {
             continue;
         };
@@ -210,13 +357,13 @@ pub fn parallel_contract_implementations(fragments: &[FunctionSource]) -> Vec<Fi
             end_line: primary.fragment.end_line,
             message: format!(
                 "{} functions independently implement {}; normalized bodies are {percent}% similar",
-                occurrences.len(), primary.signature.label
+                locations.len(), primary.signature.label
             ),
             confidence: primary.signature.confidence.to_owned(),
             why: "Separate implementations of one external contract can drift when generated or maintained independently.".to_owned(),
             suggestion: "Review whether one implementation should own this contract, then delegate or share its typed decoder and policy.".to_owned(),
-            related_files: occurrences
-                .iter()
+            related_files: locations
+                .values()
                 .skip(1)
                 .map(|item| {
                     format!(
@@ -261,59 +408,62 @@ fn shape_key(fragment: &TokenizedFragment<'_>) -> String {
 }
 
 fn sequence_similarity(left: &[String], right: &[String]) -> f64 {
-    if left.is_empty() && right.is_empty() {
+    let longest = left.len().max(right.len());
+    if longest == 0 {
         return 1.0;
     }
-    if left.is_empty() || right.is_empty() {
-        return 0.0;
+    let distance = edit_distance(left, right, longest).unwrap_or(longest);
+    1.0 - distance as f64 / longest as f64
+}
+
+// A path outside the diagonal band already requires more edits than allowed.
+// Contract comparisons pass the full length and retain their exact scores.
+fn edit_distance(left: &[String], right: &[String], limit: usize) -> Option<usize> {
+    if left.len().abs_diff(right.len()) > limit {
+        return None;
     }
+    let prefix = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+    let (left, right) = (&left[prefix..], &right[prefix..]);
+    let suffix = left
+        .iter()
+        .rev()
+        .zip(right.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (left, right) = (&left[..left.len() - suffix], &right[..right.len() - suffix]);
     let mut previous: Vec<usize> = (0..=right.len()).collect();
-    let mut current = vec![0; right.len() + 1];
-    for (left_index, left_token) in left.iter().enumerate() {
-        current[0] = left_index + 1;
-        for (right_index, right_token) in right.iter().enumerate() {
-            current[right_index + 1] = (previous[right_index + 1] + 1)
-                .min(current[right_index] + 1)
-                .min(previous[right_index] + usize::from(left_token != right_token));
+    let mut current = vec![limit + 1; right.len() + 1];
+    for (i, token) in left.iter().enumerate() {
+        let start = i.saturating_sub(limit);
+        let end = (i + limit + 1).min(right.len());
+        current[start] = if start == 0 { i + 1 } else { limit + 1 };
+        if end < right.len() {
+            current[end + 1] = limit + 1;
+        }
+        let mut minimum = current[start];
+        for j in start..end {
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + usize::from(token != &right[j]));
+            minimum = minimum.min(current[j + 1]);
+        }
+        if minimum > limit {
+            return None;
         }
         std::mem::swap(&mut previous, &mut current);
     }
-    1.0 - previous[right.len()] as f64 / left.len().max(right.len()) as f64
+    let distance = previous[right.len()];
+    (distance <= limit).then_some(distance)
 }
 
 fn contract_signatures(fragment: &FunctionSource) -> Vec<ContractSignature> {
     let source = &fragment.source;
     let mut signatures = BTreeMap::new();
-    collect_http_signatures(source, &mut signatures);
+    http::collect(fragment, &mut signatures);
     collect_json_signature(source, &mut signatures);
     collect_sql_signatures(source, &mut signatures);
     collect_config_signature(source, &mut signatures);
     signatures.into_values().collect()
-}
-
-fn collect_http_signatures(source: &str, signatures: &mut BTreeMap<String, ContractSignature>) {
-    for captures in HTTP_CONTRACT.captures_iter(source) {
-        let (Some(complete), Some(method), Some(endpoint)) =
-            (captures.get(0), captures.get(1), captures.get(2))
-        else {
-            continue;
-        };
-        let method = method.as_str().to_ascii_uppercase();
-        let endpoint = normalize_endpoint(endpoint.as_str());
-        if !endpoint.starts_with('/') {
-            continue;
-        }
-        let id = format!("http:{method}:{endpoint}");
-        signatures.insert(
-            id.clone(),
-            ContractSignature {
-                id,
-                label: format!("HTTP {method} {endpoint}"),
-                confidence: "high",
-                offset: complete.start(),
-            },
-        );
-    }
 }
 
 fn collect_json_signature(source: &str, signatures: &mut BTreeMap<String, ContractSignature>) {
@@ -359,7 +509,13 @@ fn collect_sql_signatures(source: &str, signatures: &mut BTreeMap<String, Contra
             .next()
             .unwrap_or_default()
             .to_owned();
-        if operation == "update" && !SQL_UPDATE_SET.is_match(&source[complete.end()..]) {
+        let suffix = &source[complete.end()..];
+        let plausible = match operation.as_str() {
+            "update" => SQL_UPDATE_SET.is_match(suffix),
+            "insert" | "delete" => SQL_WRITE_TAIL.is_match(suffix),
+            _ => true,
+        };
+        if !plausible {
             continue;
         }
         let table = table.as_str().to_ascii_lowercase();
@@ -419,26 +575,6 @@ fn occurrence_line(occurrence: &ContractOccurrence<'_>) -> usize {
             .count()
 }
 
-fn normalize_endpoint(endpoint: &str) -> String {
-    let without_query = endpoint.split('?').next().unwrap_or_default();
-    let interpolated = ENDPOINT_INTERPOLATION.replace_all(without_query, "{value}");
-    interpolated
-        .split('/')
-        .map(|segment| {
-            if !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()) {
-                "{number}"
-            } else {
-                segment
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-static HTTP_CONTRACT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(get|post|put|patch|delete)\s*\(\s*(?:Uri\.parse\(\s*)?["']([^"']+)["']"#)
-        .expect("HTTP contract regex must compile")
-});
 static JSON_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:json|map|data|body|payload)\s*\[\s*["']([^"']+)["']\s*\]"#)
         .expect("JSON key regex must compile")
@@ -453,6 +589,10 @@ static CONFIG_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:Platform\.environment|process\.env)\s*(?:\[\s*["']([^"']+)["']\s*\]|\.\s*([A-Za-z_]\w*))|getenv\s*\(\s*["']([^"']+)["']"#)
         .expect("configuration key regex must compile")
 });
-static ENDPOINT_INTERPOLATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\$\{?[A-Za-z_]\w*\}?").expect("endpoint interpolation regex must compile")
+
+// A bare word after the table often continues a sentence in UI copy.
+// Allow punctuation, a statement boundary, or a SQL clause with an optional alias.
+static SQL_WRITE_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:$|[^\w\s]|(?:(?:as\s+)?\w+\s+)?(?:values?|select|default|set|with|where|using|returning|order|limit|output|partition|on)\b)")
+        .expect("fixed SQL write continuation pattern")
 });

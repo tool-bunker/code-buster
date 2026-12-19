@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "Separate implementations of one external contract can drift independently.",
   "suggestion": "Choose one owner for the contract and share or delegate decoding and policy.",
-  "version": 1,
+  "version": 4,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -27,6 +27,10 @@
   "languageVersions": [],
   "limitations": [
     "Semantic mode currently compares HTTP endpoints, JSON key sets, SQL table operations, and configuration key sets.",
+    "Python member GET calls require a recognizable client or router name or an awaited receiver. Unrecognized aliases can be missed. Python and Go HTTP examples in comments and strings are ignored.",
+    "Go route prefixes are inferred from direct local assignments of literal Group paths. Nested groups, dynamic paths, rebinding and shadowing are not resolved.",
+    "SQL INSERT INTO and DELETE FROM matches require a plausible continuation after the table. Unusual dialect syntax can be missed.",
+    "Each contract is counted once per file and line. The innermost function owns a location also seen in an enclosing function.",
     "A shared external contract can be intentional; findings require review."
   ]
 }

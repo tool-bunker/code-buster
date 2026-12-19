@@ -111,3 +111,29 @@ fn migration_never_clobbers_a_ledger_or_accepts_invalid_input() {
     assert_eq!(fs::read(root.path.join("existing.json")).unwrap(), b"keep");
     assert!(!root.path.join("invalid.json").exists());
 }
+
+#[test]
+fn migration_only_corrects_size_decisions_with_a_real_trailing_newline() {
+    let root = TempDirectory::new("cb-size-migration");
+    root.write(
+        "code-buster.toml",
+        b"[analysis]\nmax_file_lines = 2\nmax_function_lines = 2\n",
+    );
+    root.write("app.py", b"def run():\n    step()\n    finish()\n");
+    root.write("src/lib.rs", b"fn one() {}\nfn two() {}\nfn three() {}");
+    let old = json!({"schemaVersion":2,"kind":"code-buster-triage-ledger","entries":[
+        {"code":"long-function","path":"app.py","line":1,"end_line":4,"message":"run has 4 lines (threshold 2)","rule_version":1,"status":"accepted","history":[],"fingerprint":"6A91F5041D9D"},
+        {"code":"large-file","path":"app.py","line":1,"end_line":1,"message":"4 lines > 2","rule_version":2,"status":"accepted","history":[],"fingerprint":"82093050AC66"},
+        {"code":"large-file","path":"src/lib.rs","line":1,"end_line":1,"message":"4 lines > 2","rule_version":2,"status":"accepted","history":[],"fingerprint":"900DE057C2C5"}
+    ]});
+    root.write("before.json", &serde_json::to_vec(&old).unwrap());
+    assert!(migrate(&root, "before.json", "after.json").status.success());
+    let new = read(&root, "after.json");
+    assert_eq!(
+        new["entries"][0]["message"],
+        "run has 3 lines (threshold 2)"
+    );
+    assert_eq!(new["entries"][0]["end_line"], 3);
+    assert_eq!(new["entries"][1]["message"], "3 lines > 2");
+    assert_eq!(new["entries"][2], old["entries"][2]);
+}

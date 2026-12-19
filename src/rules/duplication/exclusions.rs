@@ -9,12 +9,6 @@ pub(super) fn mechanical_shell_completion(path: &str, source: &str) -> bool {
         && source.contains("compgen")
 }
 
-pub(super) fn ambient_declaration_module(path: &str) -> bool {
-    [".d.ts", ".d.mts", ".d.cts"]
-        .iter()
-        .any(|suffix| path.ends_with(suffix))
-}
-
 pub(super) fn mostly_literal_data(lines: &[&str]) -> bool {
     if lines.len() < 10 {
         return false;

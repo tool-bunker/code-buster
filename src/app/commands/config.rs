@@ -103,6 +103,10 @@ fn show(root: &std::path::Path, options: &ConfigOptions) -> Result<(), String> {
             json!(config.cognitive_threshold),
         );
         report.insert("max_file_lines".to_owned(), json!(config.max_file_lines));
+        report.insert(
+            "max_function_lines".to_owned(),
+            json!(config.max_function_lines),
+        );
         report.insert("ignore_patterns".to_owned(), json!(config.ignore_patterns));
         report.insert("entry_points".to_owned(), json!(config.entry_points));
         report.insert(
@@ -183,6 +187,7 @@ fn show(root: &std::path::Path, options: &ConfigOptions) -> Result<(), String> {
         println!("complexity_threshold={}", config.complexity_threshold);
         println!("cognitive_threshold={}", config.cognitive_threshold);
         println!("max_file_lines={}", config.max_file_lines);
+        println!("max_function_lines={}", config.max_function_lines);
         println!("ignore_patterns={}", config.ignore_patterns.join(","));
         println!("entry_points={}", config.entry_points.join(","));
         for (group, mode) in &config.group_modes {
@@ -312,6 +317,8 @@ fn render_explanation_json(selection: &ExplainSelection<'_>) {
         "quality_gates": effective.quality_gates,
         "complexity_threshold": effective.complexity_threshold,
         "cognitive_threshold": effective.cognitive_threshold,
+        "max_file_lines": effective.max_file_lines,
+        "max_function_lines": effective.max_function_lines,
         "rule_groups": ordered_rule_groups(&effective.rule_groups),
         "group_modes": effective.group_modes,
         "rule_modes": effective.rule_modes,
@@ -383,6 +390,8 @@ fn render_effective_text(effective: &Config) {
     );
     println!("complexity_threshold={}", effective.complexity_threshold);
     println!("cognitive_threshold={}", effective.cognitive_threshold);
+    println!("max_file_lines={}", effective.max_file_lines);
+    println!("max_function_lines={}", effective.max_function_lines);
     println!(
         "rule_groups={}",
         dart_display(&json!(ordered_rule_groups(&effective.rule_groups)))

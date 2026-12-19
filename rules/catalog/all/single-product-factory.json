@@ -9,7 +9,7 @@
   "legacyGroup": "yagni",
   "why": "A one-caller factory with one fixed product and no owned policy, lifecycle, or transformation adds indirection without current variation.",
   "suggestion": "Construct the product at the caller until selection, lifecycle, or shared creation policy is needed.",
-  "version": 1,
+  "version": 3,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -30,13 +30,16 @@
     "java",
     "javascript",
     "typescript",
-    "python"
+    "python",
+    "rust",
+    "go"
   ],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Reports only static C/C++ functions, private C#/Java methods, and underscore-prefixed Dart/JavaScript/TypeScript/Python factories with exactly one visible caller.",
-    "Requires a factory-like name and a body consisting only of direct construction with unchanged positional arguments.",
-    "Factories that select products, own lifecycle, cache, validate, decorate, transform arguments, or expose public composition boundaries are excluded."
+    "Checks static C/C++ functions, private C#/Java methods, underscore-prefixed Dart/JavaScript/TypeScript/Python factories, private Rust free functions and unexported Go functions with exactly one visible caller.",
+    "Requires a factory-like name and direct construction with unchanged positional arguments or matching named fields in Rust and Go. Rust and Go require a same-file caller and a simple explicit product type.",
+    "Factories that select products, own lifecycle, cache, validate, decorate, transform arguments, or expose public composition boundaries are excluded.",
+    "Java, C#, JavaScript and TypeScript require an explicit new expression. Ordinary function calls and calls to static methods do not establish direct construction."
   ]
 }

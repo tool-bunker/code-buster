@@ -1,17 +1,44 @@
 use crate::findings::{Finding, Severity};
-use crate::function_sources::FunctionSource;
+use crate::function_sources::{
+    FunctionSource, mask_javascript_strings_and_comments_with_interpolations,
+};
 use crate::rust_rules::source_lexical_mask;
+use std::collections::BTreeMap;
 
-pub fn analyze(functions: &[FunctionSource]) -> Vec<Finding> {
+pub(crate) fn analyze(
+    functions: &[FunctionSource],
+    sources: &BTreeMap<String, String>,
+) -> Vec<Finding> {
     let mut ordered = functions.iter().collect::<Vec<_>>();
     ordered.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
             .then_with(|| left.line.cmp(&right.line))
     });
+    let mut script_masks = BTreeMap::new();
     let parsed = ordered
         .iter()
-        .map(|function| trivial_forwarder(function))
+        .map(|function| {
+            let target = trivial_forwarder(function)?;
+            if matches!(
+                source_language(&function.path),
+                Some("javascript" | "typescript")
+            ) {
+                let source = sources.get(&function.path)?;
+                let masked = script_masks.entry(&function.path).or_insert_with(|| {
+                    mask_javascript_strings_and_comments_with_interpolations(source)
+                });
+                let references = if may_contain_jsx(&function.path, source) {
+                    source
+                } else {
+                    masked
+                };
+                if !single_script_reference(references, function) {
+                    return None;
+                }
+            }
+            Some(target)
+        })
         .collect::<Vec<_>>();
     let eligible = eligible_wrappers(&ordered, &parsed);
     let starts = wrapper_chain_starts(&ordered, &eligible);
@@ -211,6 +238,18 @@ fn wrapper_finding<'a>(
     }
 }
 
+pub(crate) fn may_contain_jsx(path: &str, source: &str) -> bool {
+    path.ends_with(".tsx")
+        || path.ends_with(".jsx")
+        || (path.ends_with(".js") && (source.contains("</") || source.contains("/>")))
+}
+
+fn single_script_reference(masked: &str, function: &FunctionSource) -> bool {
+    let line = masked.lines().nth(function.line - 1).unwrap_or_default();
+    !starts_with_word(line.trim_start(), "export")
+        && identifier_positions(masked, &function.name).count() == 2
+}
+
 fn trivial_forwarder(function: &FunctionSource) -> Option<String> {
     let source = function.source.trim();
     let language = source_language(&function.path)?;
@@ -224,13 +263,8 @@ fn trivial_forwarder(function: &FunctionSource) -> Option<String> {
         return None;
     }
 
-    let open = declaration_open(source, &function.name)?;
-    if language == "cpp" && contains_word(&source[..open], "operator") {
-        return None;
-    }
-    let close = matching_delimiter(source, open, b'(', b')')?;
-    let parameters = forwarded_parameter_names(&source[open + 1..close], language)?;
-    let (target, arguments) = direct_forwarding_call(&source[close + 1..])?;
+    let (parameters, tail) = forwarding_signature(function, language, source)?;
+    let (target, arguments) = direct_forwarding_call(tail)?;
     if target == function.name {
         return None;
     }
@@ -240,6 +274,43 @@ fn trivial_forwarder(function: &FunctionSource) -> Option<String> {
         .filter(|argument| !argument.is_empty())
         .collect::<Vec<_>>();
     (arguments == parameters).then(|| target.to_owned())
+}
+
+fn forwarding_signature<'a>(
+    function: &FunctionSource,
+    language: &str,
+    source: &'a str,
+) -> Option<(Vec<&'a str>, &'a str)> {
+    let script = matches!(language, "javascript" | "typescript");
+    let arrow = script && source.starts_with("const ");
+    let open = if arrow {
+        arrow_parameters_open(source, &function.name)?
+    } else {
+        declaration_open(source, &function.name)?
+    };
+    if language == "cpp" && contains_word(&source[..open], "operator") {
+        return None;
+    }
+    let close = matching_delimiter(source, open, b'(', b')')?;
+    let params = &source[open + 1..close];
+    if script && (params.contains(['=', '?', '{', '[']) || params.contains("...")) {
+        return None;
+    }
+    let parameters = forwarded_parameter_names(params, language)?;
+    let mut tail = &source[close + 1..];
+    if arrow {
+        tail = tail.trim_start().strip_prefix("=>")?.trim_start();
+        if !tail.strip_prefix('{')?.trim_start().starts_with("return ") {
+            return None;
+        }
+    }
+    Some((parameters, tail))
+}
+
+fn arrow_parameters_open(source: &str, name: &str) -> Option<usize> {
+    let (binding, value) = source.strip_prefix("const ")?.split_once('=')?;
+    let value = value.trim_start();
+    (binding.trim() == name && value.starts_with('(')).then_some(source.len() - value.len())
 }
 
 fn is_python_protocol_adapter(function: &FunctionSource, language: &str) -> bool {
@@ -460,6 +531,12 @@ fn calls_function(function: &FunctionSource, name: &str) -> bool {
     })
 }
 
+pub(crate) fn mask_slash_comments(source: &str) -> String {
+    let mut masker = CommentAndStringMasker::new(source);
+    masker.preserve_literals = true;
+    masker.mask()
+}
+
 pub(crate) fn mask_comments_and_strings(source: &str) -> String {
     CommentAndStringMasker::new(source).mask()
 }
@@ -493,6 +570,7 @@ struct CommentAndStringMasker<'a> {
     output: String,
     index: usize,
     state: MaskState,
+    preserve_literals: bool,
 }
 
 impl<'a> CommentAndStringMasker<'a> {
@@ -503,6 +581,7 @@ impl<'a> CommentAndStringMasker<'a> {
             output: String::with_capacity(source.len()),
             index: 0,
             state: MaskState::Code,
+            preserve_literals: false,
         }
     }
 
@@ -570,6 +649,11 @@ impl<'a> CommentAndStringMasker<'a> {
             self.advance_triple_quoted(literal);
         } else {
             self.advance_single_quoted(literal);
+        }
+        if self.preserve_literals && matches!(self.state, MaskState::Code) {
+            self.output.truncate(literal.output_start);
+            self.output
+                .push_str(&self.source[literal.opening..self.index]);
         }
     }
 
@@ -771,7 +855,7 @@ mod tests {
             ),
         ];
 
-        assert!(analyze(&functions).is_empty());
+        assert!(analyze(&functions, &Default::default()).is_empty());
     }
 
     #[test]
@@ -786,7 +870,7 @@ mod tests {
             ),
         ];
 
-        assert!(analyze(&functions).is_empty());
+        assert!(analyze(&functions, &Default::default()).is_empty());
     }
 
     #[test]
@@ -815,7 +899,7 @@ mod tests {
             ),
         ];
 
-        assert!(analyze(&functions).is_empty());
+        assert!(analyze(&functions, &Default::default()).is_empty());
     }
 
     fn function(name: &str, line: usize, source: &str) -> FunctionSource {

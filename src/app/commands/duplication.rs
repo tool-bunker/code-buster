@@ -36,14 +36,18 @@ fn execute_named(options: &PreviewOptions, command: &'static str) -> CommandResu
             duplication::exact_findings(&context, prepared.config.min_duplication_lines);
         if mode != "exact" {
             let functions = function_sources::extract_in_context(&context);
-            findings.extend(advanced_duplication::near_duplicate_functions(&functions));
+            findings.extend(advanced_duplication::near_duplicate_functions(
+                &functions, &context,
+            ));
             if mode == "semantic" {
                 findings.extend(advanced_duplication::parallel_contract_implementations(
                     &functions,
                 ));
             }
         }
-        findings.extend(duplication::repeated_condition_findings(&context));
+        findings.extend(duplication::conditions::repeated_condition_findings(
+            &context,
+        ));
         if mode == "semantic" {
             findings.extend(dart_model_duplication::overlapping_models(
                 &prepared.sources,

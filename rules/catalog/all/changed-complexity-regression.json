@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "A changed function added several decision points and crossed a high-complexity threshold.",
   "suggestion": "Split independent decisions or simplify the changed control flow before it becomes harder to test.",
-  "version": 2,
+  "version": 8,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,12 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "JavaScript and TypeScript block arrows use balanced parameter lists. Anonymous arrows with defaults can start at the parameter list. Complex return annotations and destructured variable bindings may not be recognized.",
+    "TypeScript function and method headers use balanced parameter lists and skip object and generic return types before the body. Header scanning is limited to 64 KiB. Complex conditional or literal types and computed method names may remain unresolved.",
+    "JavaScript and TypeScript if, for, while, switch and catch require a control header, including for await and optional catch bindings. Case labels require a recognized switch body and a colon. JSX text that resembles a full header or a label inside a switch can still contribute.",
+    "JavaScript and TypeScript template text and regular expression literals are masked. Interpolated expressions remain visible. Generic function declarations with balanced type arguments are supported. Complex type signatures and JSX can remain approximate.",
+    "JavaScript and TypeScript control keywords used as same-line property keys or dotted member names do not count as decisions.",
+    "JavaScript and TypeScript comparisons match named functions and exclude nested block callbacks, optional access, nullish defaults and adjacent ?: type markers. Anonymous callbacks do not have a stable name for change matching.",
     "Runs only with changed-base source snapshots and compares brace-delimited named functions after masking comments and supported language string literals, including Rust raw strings.",
     "Macro expansion, generated functions, overload identity, and parser recovery are not resolved."
   ]

@@ -99,7 +99,7 @@ impl Finding {
     }
 
     pub fn key(&self) -> String {
-        format!("{}|{}|{}", self.code, self.path, self.message)
+        baseline_key(&self.code, &self.path, &self.message)
     }
 
     pub fn fingerprint(&self) -> String {
@@ -176,6 +176,17 @@ pub fn rule_suggestion(code: &str) -> &'static str {
     }
 }
 
+fn baseline_key(code: &str, path: &str, message: &str) -> String {
+    // A layer cycle belongs to the configured layers. Its representative
+    // import can move without invalidating the original ledger decision.
+    let identity_path = if code == "architecture-layer-cycle" {
+        "code-buster.toml"
+    } else {
+        path
+    };
+    format!("{code}|{identity_path}|{message}")
+}
+
 pub(crate) fn fingerprint(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
     hex::encode_upper(&digest[..6])
@@ -184,7 +195,7 @@ pub(crate) fn fingerprint(key: &str) -> String {
 pub(crate) fn active_ledger_identity(value: &Value) -> Option<(&str, &str, &str)> {
     let entry = convert_baseline_entry(value)?;
     let (code, path, message) = entry.identity?;
-    let key = format!("{code}|{path}|{message}");
+    let key = baseline_key(code, path, message);
     (entry.fingerprint? == fingerprint(&key)).then_some((code, path, message))
 }
 
@@ -247,7 +258,7 @@ fn visit_baseline(path: &Path, mut visit: impl FnMut(&str, Option<&str>)) -> Res
     let entries = select_baseline_entries(&document).unwrap_or_default();
     for entry in entries.iter().filter_map(convert_baseline_entry) {
         if let Some((code, path, message)) = entry.identity {
-            visit(&format!("{code}|{path}|{message}"), entry.fingerprint);
+            visit(&baseline_key(code, path, message), entry.fingerprint);
         } else if let Some(fingerprint) = entry.fingerprint {
             visit(fingerprint, None);
         }

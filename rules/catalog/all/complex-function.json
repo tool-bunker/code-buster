@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A function exceeds configured complexity thresholds.",
   "suggestion": "Split or simplify the function, or document a local suppression when one cohesive parser or traversal must retain shared state.",
-  "version": 16,
+  "version": 27,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -27,11 +27,18 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Go extraction includes named generic functions and methods with bodies. Unusual line breaks in result types may prevent recognition.",
+    "Python counts conditions in f-string replacement fields, including nested format fields up to 32 levels. Only case statements at the first indentation level of a recognized match suite count as arms. Multiline match headers and incomplete syntax can remain approximate.",
+    "JavaScript and TypeScript block arrows use balanced parameter lists. Anonymous arrows with defaults can start at the parameter list. Complex return annotations and destructured variable bindings may not be recognized.",
+    "TypeScript function and method headers use balanced parameter lists and skip object and generic return types before the body. Header scanning is limited to 64 KiB. Complex conditional or literal types and computed method names may remain unresolved.",
+    "JavaScript and TypeScript if, for, while, switch and catch require a control header, including for await and optional catch bindings. Case labels require a recognized switch body and a colon. JSX text that resembles a full header or a label inside a switch can still contribute.",
+    "JavaScript and TypeScript template text and regular expression literals are masked. Interpolated expressions remain visible. Generic function declarations with balanced type arguments are supported. Complex type signatures and JSX can remain approximate.",
+    "Nested Python functions own their decisions, including async handlers. Their physical lines remain part of the enclosing span. JavaScript and TypeScript control keywords followed by a colon on the same line are treated as keys. Same-line dotted member names such as .catch and .for are excluded from branch counts.",
     "JavaScript and TypeScript extraction covers named declarations, methods, and block-bodied variable arrow functions.",
-    "JavaScript and TypeScript anonymous callbacks and expression-bodied arrow functions are not measured; executable Rust closure branches remain charged to their enclosing named function.",
+    "JavaScript and TypeScript block-bodied anonymous callbacks are measured separately. Expression-bodied arrows have no independent metrics. Executable Rust closure branches remain charged to their enclosing named function.",
     "Cyclomatic complexity counts each logical operator. Cognitive complexity counts a consecutive chain of the same logical operator once; Rust chains span line breaks and reset at expression boundaries.",
     "Complex localization implementations are grouped into one repository finding with related locations.",
-    "Python comments and single-line or triple-quoted string contents are excluded from complexity signals.",
+    "Python comments and literal string text are excluded from complexity signals.",
     "Rust complexity measurement excludes nested named callable bodies and local impl declarations from their enclosing function without changing extracted sources or locations.",
     "Recognized empty Rust closure delimiters are not boolean OR operators; executable branches inside closures, async blocks and ordinary runtime macros remain measured.",
     "Rust quote!/quote_spanned! and syn parse_quote!/parse_quote_spanned! templates are excluded for direct qualified calls or explicit direct/grouped imports, including simple aliases. Evaluated span expressions remain measured; lexical macro_rules shadowing and block-scoped imports are respected conservatively.",
@@ -40,6 +47,7 @@
     "Rust match contributes one nested cognitive control and arms minus one cyclomatic alternatives; guards and executable arm bodies remain measured, without treating pattern, struct or arm braces as extra control nesting.",
     "Rust functions consisting solely of one unguarded match that maps simple patterns to literals, conventionally uppercase constant paths, borrowed literal arrays or flat tuples of those values can be excluded from refactoring advice. Unchanged simple scrutinee identifiers are also accepted as values. An arm may wrap one such expression in braces. Metrics are unchanged by this exclusion. Guards, calls, nested matches and surrounding statements remain advisory candidates. Unsupported literal and pattern syntax is retained conservatively.",
     "Rust nesting follows recognized control, closure and async bodies rather than arbitrary braces. Callable boundaries and pending control headers are lexical; unsupported inline declarations, complex nested header expressions and unresolved macro syntax can remain approximate.",
-    "Higher-ranked Rust lifetime binders (`for<'a>`) are not counted as runtime loops."
+    "Higher-ranked Rust lifetime binders (`for<'a>`) are not counted as runtime loops.",
+    "Go counts if, for, non-default case clauses and logical operators, including those in function literals. Comments and strings are excluded."
   ]
 }

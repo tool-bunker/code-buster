@@ -1,7 +1,12 @@
+use crate::dependency_graph::{
+    javascript_binding_imports, mask_python_strings_and_comments, python_module_imports,
+};
+use crate::function_sources::mask_javascript_strings_and_comments;
 use crate::trivial_wrappers::mask_comments_and_strings;
+use crate::trivial_wrappers::source_language;
 use regex::Regex;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 pub(super) fn java_excluded_lines(
@@ -13,45 +18,93 @@ pub(super) fn java_excluded_lines(
     }
     let masked = mask_comments_and_strings(source);
     (
-        matched_source_lines(&masked, &JAVA_DIRECTIVE),
-        matched_source_lines(&masked, &JAVA_OVERRIDE_ACCESSOR),
+        matched_source_lines(
+            &masked,
+            JAVA_DIRECTIVE.find_iter(&masked).map(|m| m.range()),
+        ),
+        matched_source_lines(
+            &masked,
+            JAVA_OVERRIDE_ACCESSOR.find_iter(&masked).map(|m| m.range()),
+        ),
     )
 }
 
-fn matched_source_lines(masked: &str, pattern: &Regex) -> BTreeSet<usize> {
+fn matched_source_lines(
+    masked: &str,
+    ranges: impl Iterator<Item = Range<usize>>,
+) -> BTreeSet<usize> {
     let mut lines = BTreeSet::new();
     let mut line = 1;
     let mut offset = 0;
-    for directive in pattern.find_iter(masked) {
-        line += masked[offset..directive.start()]
+    for directive in ranges {
+        line += masked[offset..directive.start]
             .bytes()
             .filter(|byte| *byte == b'\n')
             .count();
         let last = line
-            + directive
-                .as_str()
+            + masked[directive.clone()]
                 .bytes()
                 .filter(|byte| *byte == b'\n')
                 .count();
         lines.extend(line..=last);
         line = last;
-        offset = directive.end();
+        offset = directive.end;
     }
     lines
 }
 
-pub(super) fn python_declaration_lines(source: &str, source_path: &str) -> BTreeSet<usize> {
-    if !matches!(
-        Path::new(source_path)
-            .extension()
-            .and_then(|value| value.to_str()),
-        Some("py" | "pyw")
-    ) {
-        return BTreeSet::new();
+fn whole_line(masked: &str, span: &Range<usize>) -> bool {
+    let before = masked[..span.start].rsplit('\n').next().unwrap_or_default();
+    let after = masked[span.end..].split('\n').next().unwrap_or_default();
+    before.trim().is_empty() && matches!(after.trim(), "" | ";")
+}
+
+pub(super) fn script_declaration_lines(source: &str, source_path: &str) -> BTreeSet<usize> {
+    match source_language(source_path) {
+        Some("javascript" | "typescript") if source.contains("import") => {
+            binding_import_lines(source)
+        }
+        None if source.contains("import")
+            && source_path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svelte")) =>
+        {
+            svelte_import_lines(source)
+        }
+        Some("python") => python_declaration_lines(source),
+        _ if source_path.ends_with(".pyw") => python_declaration_lines(source),
+        _ => BTreeSet::new(),
     }
-    let masked = mask_comments_and_strings(source);
+}
+
+fn binding_import_lines(source: &str) -> BTreeSet<usize> {
+    let code = mask_javascript_strings_and_comments(source);
+    let ranges = javascript_binding_imports(source, &code).filter(|span| whole_line(&code, span));
+    matched_source_lines(&code, ranges)
+}
+
+fn svelte_import_lines(source: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    for script in crate::html_rules::component_scripts(source) {
+        // The script slice excludes both tags. Keep any lines shared with markup.
+        let start = script.as_ptr() as usize - source.as_ptr() as usize;
+        let offset = source[..start].bytes().filter(|&b| b == b'\n').count();
+        let last = script.bytes().filter(|&b| b == b'\n').count() + 1;
+        lines.extend(
+            binding_import_lines(script)
+                .into_iter()
+                .filter(|&line| line > 1 && line < last)
+                .map(|line| offset + line),
+        );
+    }
+    lines
+}
+
+fn python_declaration_lines(source: &str) -> BTreeSet<usize> {
+    let masked = mask_python_strings_and_comments(source);
+    let imports = python_module_imports(&masked).filter(|span| whole_line(&masked, span));
+    let mut signatures = matched_source_lines(&masked, imports);
     let lines = masked.split('\n').collect::<Vec<_>>();
-    let mut signatures = BTreeSet::new();
     let mut index = 0;
     while index < lines.len() {
         if !PYTHON_FUNCTION_DECLARATION.is_match(lines[index]) {

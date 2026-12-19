@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "warn",
   "legacyGroup": "suspicious",
-  "why": "This pattern often indicates unfinished, redundant, or error-prone code.",
-  "suggestion": "Clarify the intent or replace the suspicious construct.",
-  "version": 2,
+  "why": "A FIXME points to a suspected defect or workaround that may still affect callers.",
+  "suggestion": "Reproduce the problem in a test and fix it, or describe the remaining risk in a tracked issue.",
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Recognizes FIXME at the start of a comment. The marker does not establish that the defect is still present."
   ]
 }

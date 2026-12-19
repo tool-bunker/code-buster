@@ -55,7 +55,7 @@ fn attached_line(
     }
 }
 
-fn is_attachable_declaration_prefix(line: &str) -> bool {
+pub(crate) fn is_attachable_declaration_prefix(line: &str) -> bool {
     ["//", "/*", "*", "@"]
         .iter()
         .any(|prefix| line.starts_with(prefix))

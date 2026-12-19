@@ -7,9 +7,9 @@
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "yagni",
-  "why": "A one-method contract with one stateless implementation constructed once is usually scaffolding for variation that does not exist yet.",
-  "suggestion": "Keep the operation at its only caller until a second implementation or a real external, dependency-injection, testing, plugin, or platform boundary requires the contract.",
-  "version": 3,
+  "why": "A small contract with one stateless implementation constructed once can introduce indirection before any variation is needed.",
+  "suggestion": "Check for an external, injection, testing or plugin boundary before simplifying the contract.",
+  "version": 4,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -24,7 +24,7 @@
     "csharp",
     "typescript"
   ],
-  "implementation": "src/languages/dart/oop/smells.rs",
+  "implementation": "src/rules/oop.rs",
   "languages": [
     "csharp",
     "dart",
@@ -35,7 +35,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Requires one contract method, exactly one stateless direct implementation with one matching small method, one construction, and no additional contract references.",
+    "Requires one or two distinct contract methods, one stateless direct implementation with matching names and parameter counts, small method bodies, one construction and no additional contract references.",
     "Public or exported contracts may have consumers outside the analyzed repository; findings are advisory and medium confidence.",
     "Reflection, generated implementations, dependency-injection registrations, partial types, and indirect implementations are not resolved.",
     "Comments, strings, generated, test, example, and vendored sources follow normal analysis classification and suppression controls."
