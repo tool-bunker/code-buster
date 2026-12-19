@@ -33,7 +33,11 @@ pub(super) fn sequential_await_lines(source: &str, syntax: &str) -> BTreeSet<usi
         return BTreeSet::new();
     }
     let mut lines = direct_promise_wait_lines(syntax);
-    lines.extend(expression_arrow_await_lines(source, syntax));
+    lines.extend(expression_arrow_lines(
+        source,
+        syntax,
+        |offset, line_start| line_start && syntax.as_bytes()[offset..].starts_with(b"await "),
+    ));
     if syntax.contains("Promise")
         || syntax.contains("Array")
         || syntax.contains("return")
@@ -83,7 +87,7 @@ impl ArrowScopes {
         }
     }
 
-    fn contains_await(&self, offset: usize) -> bool {
+    fn contains_offset(&self, offset: usize) -> bool {
         self.arrows
             .last()
             .is_some_and(|arrow| offset >= arrow.start && arrow.braces == self.braces)
@@ -168,7 +172,11 @@ impl ArrowScopes {
     }
 }
 
-fn expression_arrow_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
+pub(super) fn expression_arrow_lines(
+    source: &str,
+    syntax: &str,
+    matches: impl Fn(usize, bool) -> bool,
+) -> BTreeSet<usize> {
     let mut lines = BTreeSet::new();
     if !syntax.contains("=>") {
         return lines;
@@ -190,7 +198,7 @@ fn expression_arrow_await_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
         if byte.is_ascii_whitespace() {
             continue;
         }
-        if line_start && bytes[offset..].starts_with(b"await ") && scopes.contains_await(offset) {
+        if scopes.contains_offset(offset) && matches(offset, line_start) {
             lines.insert(line);
         }
         line_start = false;

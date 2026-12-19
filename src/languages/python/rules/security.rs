@@ -639,8 +639,9 @@ static SENSITIVE_FSTRING_LOGGING: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static REQUESTS_CALL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"requests\.(?:get|post|put|patch|delete|request)\(").unwrap());
+static REQUESTS_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^\w.])requests\.(?:get|post|put|patch|delete|request)\(").unwrap()
+});
 
 static TIMEOUT_ARGUMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btimeout\s*=").unwrap());
 

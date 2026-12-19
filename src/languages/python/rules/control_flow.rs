@@ -27,30 +27,24 @@ pub(super) fn analyze_structured_python_rules(
         disabled,
         findings,
     );
-    report_unclosed_resources(path, lines, sanitized, disabled, findings);
+    let scopes = std::cell::LazyCell::new(|| {
+        return_closed_resource::ScopeIndex::new(
+            lines,
+            sanitized,
+            expression_continuations,
+            declarations,
+        )
+    });
+    report_unclosed_resources(path, lines, sanitized, disabled, findings, || &scopes);
     if !declarations.is_empty() {
         let closed_resource = return_closed_resource::is_candidate(sanitized, disabled);
         let loop_capture =
             loop_closure_capture::is_candidate(sanitized, declarations.len(), disabled);
-        if closed_resource || loop_capture {
-            let index = return_closed_resource::ScopeIndex::new(
-                lines,
-                sanitized,
-                expression_continuations,
-                declarations,
-            );
-            if closed_resource {
-                return_closed_resource::report(path, &index, findings);
-            }
-            if loop_capture {
-                loop_closure_capture::report(
-                    path,
-                    lines,
-                    expression_continuations,
-                    &index,
-                    findings,
-                );
-            }
+        if closed_resource {
+            return_closed_resource::report(path, &scopes, findings);
+        }
+        if loop_capture {
+            loop_closure_capture::report(path, lines, expression_continuations, &scopes, findings);
         }
     }
     report_finally_control_flow(path, lines, sanitized, disabled, findings);
@@ -103,12 +97,13 @@ fn report_unawaited_coroutines(
     }
 }
 
-fn report_unclosed_resources(
+fn report_unclosed_resources<'a>(
     path: &str,
     lines: &[&str],
     sanitized: &[String],
     disabled: &BTreeSet<&'static str>,
     findings: &mut Vec<Finding>,
+    scopes: impl Fn() -> &'a return_closed_resource::ScopeIndex<'a> + Copy,
 ) {
     if disabled.contains("py-resource-not-closed") {
         return;
@@ -132,7 +127,9 @@ fn report_unclosed_resources(
         };
         let function_lines = &sanitized[index + 1..end];
         if resource_is_released_or_transferred(function_lines, variable)
+            || invokes_close_alias(function_lines, variable)
             || resource_owner_is_closed(function_lines, constructor)
+            || super::resource_transfer::stored_by_helper(function_lines, scopes, index, variable)
         {
             continue;
         }
@@ -224,6 +221,31 @@ fn resource_is_released_or_transferred(lines: &[String], variable: &str) -> bool
             || prefix_markers.iter().any(|marker| line.starts_with(marker))
             || transfers_to_attribute(line, variable)
     })
+}
+
+fn invokes_close_alias(lines: &[String], variable: &str) -> bool {
+    let close = format!("{variable}.close");
+    let mut aliases = BTreeSet::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if is_python_function_header(trimmed) || trimmed.starts_with("class ") {
+            return false;
+        }
+        if let Some(assignment) = super::PYTHON_SIMPLE_ASSIGNMENT.captures(trimmed) {
+            let (prefix, [name]) = assignment.extract();
+            let value = trimmed[prefix.len()..].trim();
+            if value == close {
+                aliases.insert(name);
+            } else if !value.starts_with('=') {
+                aliases.remove(name);
+            }
+        } else if let Some(call) = DIRECT_CALL_STATEMENT.captures(trimmed)
+            && aliases.contains(&call[1])
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn resource_owner_is_closed(lines: &[String], constructor: &str) -> bool {

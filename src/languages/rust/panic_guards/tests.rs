@@ -1,4 +1,5 @@
 use super::locally_proven_invariant;
+use crate::rust_rules::source_lexical_mask as masked;
 
 #[test]
 fn accepts_plain_output_into_format_initialized_strings() {
@@ -358,34 +359,6 @@ fn production_result_guards_preserve_dominance_and_receiver_boundaries() {
     ] {
         assert_panic_behavior(source, true);
     }
-}
-
-fn masked(source: &str) -> String {
-    let mut result = source.as_bytes().to_vec();
-    let mut index = 0;
-    while index < result.len() {
-        let quote = result[index];
-        if !matches!(quote, b'\'' | b'"') {
-            index += 1;
-            continue;
-        }
-        let mut end = index + 1;
-        while end < result.len() {
-            if result[end] == b'\\' {
-                end += 2;
-            } else if result[end] == quote {
-                end += 1;
-                break;
-            } else {
-                end += 1;
-            }
-        }
-        for byte in &mut result[index..end] {
-            *byte = b' ';
-        }
-        index = end;
-    }
-    String::from_utf8(result).unwrap()
 }
 
 fn proven(source: &str) -> bool {

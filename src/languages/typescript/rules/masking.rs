@@ -1,4 +1,3 @@
-use super::jsx_inner_html;
 use crate::languages::functions::javascript_regex_literal_end;
 
 pub(super) fn source_comments(source: &str, uncommented: &str) -> String {
@@ -128,7 +127,7 @@ pub(crate) fn without_comments(source: &str) -> String {
     let mut index = 0;
     while let Some(character) = source[index..].chars().next() {
         if matches!(state, CommentMaskState::Code)
-            && let Some(end) = javascript_or_jsx_regex_literal_end(source, index)
+            && let Some(end) = javascript_regex_literal_end(source, index)
         {
             result.push_str(&source[index..end]);
             index = end;
@@ -143,18 +142,6 @@ pub(crate) fn without_comments(source: &str) -> String {
         }
     }
     result
-}
-
-fn javascript_or_jsx_regex_literal_end(source: &str, index: usize) -> Option<usize> {
-    if source.as_bytes()[index] == b'/'
-        && index > 0
-        && source.as_bytes()[index - 1] == b'<'
-        && jsx_inner_html::is_closing_tag(&source[index + 1..])
-    {
-        // A JSX closing tag is not a regex extending across following code.
-        return None;
-    }
-    javascript_regex_literal_end(source, index)
 }
 
 #[derive(Clone, Copy)]
@@ -354,7 +341,7 @@ pub(super) fn without_string_literal_text(source: &str) -> String {
     let mut index = 0;
     while let Some(character) = source[index..].chars().next() {
         if state.mode == LiteralMaskMode::Code
-            && let Some(end) = javascript_or_jsx_regex_literal_end(source, index)
+            && let Some(end) = javascript_regex_literal_end(source, index)
         {
             result.extend(std::iter::repeat_n(' ', end - index));
             index = end;

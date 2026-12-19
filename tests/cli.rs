@@ -142,6 +142,9 @@ mod language_rules {
     use super::*;
 
     include!("cli/languages.rs");
+    include!("cli/language_web.rs");
+    include!("cli/language_dart.rs");
+    include!("cli/language_project.rs");
 }
 
 mod report_output {
@@ -185,3 +188,6 @@ mod migration;
 
 #[path = "cli/private_packages.rs"]
 mod private_packages;
+
+#[path = "cli/precision.rs"]
+mod precision;

@@ -113,26 +113,14 @@ fn css_duplicate_declaration_sets(context: &SourceAnalysisContext<'_>) -> Vec<Fi
     findings
 }
 
-struct CssTokenSource<'a> {
-    path: &'a str,
-    source: String,
-}
-
-struct CssTokenCandidate {
-    source: usize,
-    line: usize,
-    property: std::ops::Range<usize>,
-    value: std::ops::Range<usize>,
-}
-
-struct CssTokenCandidates<'a> {
-    sources: Vec<CssTokenSource<'a>>,
-    definitions: Vec<CssTokenCandidate>,
-    usages: Vec<CssTokenCandidate>,
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+enum TokenScope<'a> {
+    Root(&'a str),
+    Block(&'a str, usize),
 }
 
 struct CssToken<'a> {
-    name: &'a str,
+    name: String,
     path: &'a str,
     line: usize,
 }
@@ -141,157 +129,107 @@ struct CssTokenUsage<'a> {
     property: String,
     value: String,
     path: &'a str,
-    scope: &'a str,
+    block: usize,
     line: usize,
 }
 
-struct GroupedCssTokens<'a> {
-    definitions: BTreeMap<&'a str, BTreeMap<String, CssToken<'a>>>,
+#[derive(Default)]
+struct CssTokens<'a> {
+    definitions: BTreeMap<TokenScope<'a>, BTreeMap<String, Vec<CssToken<'a>>>>,
     usages: Vec<CssTokenUsage<'a>>,
 }
 
-fn css_design_token_drift(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
-    let candidates = extract_css_token_candidates(context.sources());
-    let grouped = group_css_token_candidates(&candidates);
-    css_token_drift_findings(grouped)
-}
-
-fn extract_css_token_candidates<'a>(
-    sources: &'a BTreeMap<String, String>,
-) -> CssTokenCandidates<'a> {
-    let mut extracted = CssTokenCandidates {
-        sources: Vec::new(),
-        definitions: Vec::new(),
-        usages: Vec::new(),
-    };
-    for (path, original) in sources {
-        if !path.ends_with(".css") {
-            continue;
-        }
-        let source = without_css_comments(original);
-        let source_index = extracted.sources.len();
-        extract_css_token_definitions(source_index, original, &source, &mut extracted.definitions);
-        extract_css_token_usages(source_index, &source, &mut extracted.usages);
-        extracted.sources.push(CssTokenSource {
-            path: path.as_str(),
-            source,
-        });
-    }
-    extracted
-}
-
-fn extract_css_token_definitions(
-    source_index: usize,
-    original: &str,
-    source: &str,
-    definitions: &mut Vec<CssTokenCandidate>,
-) {
-    for declaration in CSS_DECLARATION.captures_iter(source) {
-        let Some(property) = declaration.get(1) else {
-            continue;
+impl<'a> CssTokens<'a> {
+    fn record_block(
+        &mut self,
+        path: &'a str,
+        block: usize,
+        global: bool,
+        declarations: &[(&str, &str, usize)],
+    ) {
+        let scope = if global {
+            TokenScope::Root(css_token_scope(path))
+        } else {
+            TokenScope::Block(path, block)
         };
-        if !property.as_str().trim().starts_with("--") {
-            continue;
-        }
-        let (Some(value), Some(whole)) = (declaration.get(2), declaration.get(0)) else {
-            continue;
-        };
-        definitions.push(CssTokenCandidate {
-            source: source_index,
-            line: line_at(original, whole.start()),
-            property: property.start()..property.end(),
-            value: value.start()..value.end(),
-        });
-    }
-}
-
-fn extract_css_token_usages(
-    source_index: usize,
-    source: &str,
-    usages: &mut Vec<CssTokenCandidate>,
-) {
-    for block in CSS_BLOCK.captures_iter(source) {
-        let (Some(selector), Some(body), Some(whole)) = (block.get(1), block.get(2), block.get(0))
-        else {
-            continue;
-        };
-        let selector = selector.as_str().trim();
-        if selector.starts_with('@') || selector.is_empty() {
-            continue;
-        }
-        let selector_offset = whole.as_str().find(selector).unwrap_or(0);
-        let line = line_at(source, whole.start() + selector_offset);
-        let first_usage = usages.len();
-        for declaration in CSS_DECLARATION.captures_iter(body.as_str()) {
-            let (Some(property), Some(value)) = (declaration.get(1), declaration.get(2)) else {
-                continue;
-            };
-            let property_range = body.start() + property.start()..body.start() + property.end();
-            let value_range = body.start() + value.start()..body.start() + value.end();
-            if let Some(existing) = usages[first_usage..].iter_mut().find(|candidate| {
-                source[candidate.property.clone()].eq_ignore_ascii_case(property.as_str())
-            }) {
-                existing.value = value_range;
+        let mut seen = BTreeSet::new();
+        let start = self.usages.len();
+        // Within a block the last declaration of a property wins.
+        for &(name, raw, line) in declarations.iter().rev() {
+            let custom = name.starts_with("--");
+            let property = if custom {
+                name.to_owned()
             } else {
-                usages.push(CssTokenCandidate {
-                    source: source_index,
+                name.to_ascii_lowercase()
+            };
+            if !seen.insert(property.clone()) || raw.contains("var(") {
+                continue;
+            }
+            let value = normalize_css_value(raw);
+            if !useful_token_value(&value) {
+                continue;
+            }
+            if custom {
+                self.definitions
+                    .entry(scope)
+                    .or_default()
+                    .entry(value)
+                    .or_default()
+                    .push(CssToken {
+                        name: property,
+                        path,
+                        line,
+                    });
+            } else {
+                self.usages.push(CssTokenUsage {
+                    property,
+                    value,
+                    path,
+                    block,
                     line,
-                    property: property_range,
-                    value: value_range,
                 });
             }
         }
+        self.usages[start..].reverse();
+    }
+
+    fn matching_token(&self, usage: &CssTokenUsage<'a>) -> Option<&CssToken<'a>> {
+        let local = TokenScope::Block(usage.path, usage.block);
+        let root = TokenScope::Root(css_token_scope(usage.path));
+        [local, root]
+            .into_iter()
+            .filter_map(|scope| self.definitions.get(&scope)?.get(&usage.value))
+            .flatten()
+            .find(|token| css_token_matches_property(&token.name, &usage.value, &usage.property))
     }
 }
 
-fn group_css_token_candidates<'a>(candidates: &'a CssTokenCandidates<'a>) -> GroupedCssTokens<'a> {
-    let mut definitions = BTreeMap::<&str, BTreeMap<String, CssToken<'_>>>::new();
-    for candidate in &candidates.definitions {
-        let source = &candidates.sources[candidate.source];
-        let value = normalize_css_value(&source.source[candidate.value.clone()]);
-        if !useful_token_value(&value) {
-            continue;
-        }
-        definitions
-            .entry(css_token_scope(source.path))
-            .or_default()
-            .entry(value)
-            .or_insert_with(|| CssToken {
-                name: source.source[candidate.property.clone()].trim(),
-                path: source.path,
-                line: candidate.line,
-            });
+fn css_design_token_drift(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+    let mut tokens = CssTokens::default();
+    for (path, source) in context
+        .sources()
+        .iter()
+        .filter(|(path, _)| path.ends_with(".css"))
+    {
+        let mut block = 0;
+        crate::css_rules::visit_token_blocks(source, |global, declarations| {
+            tokens.record_block(path, block, global, declarations);
+            block += 1;
+        });
     }
-    let usages = candidates
+    let mut seen = BTreeSet::new();
+    tokens
         .usages
         .iter()
-        .map(|candidate| {
-            let source = &candidates.sources[candidate.source];
-            CssTokenUsage {
-                property: source.source[candidate.property.clone()].to_ascii_lowercase(),
-                value: normalize_css_value(&source.source[candidate.value.clone()]),
-                path: source.path,
-                scope: css_token_scope(source.path),
-                line: candidate.line,
-            }
-        })
-        .collect();
-    GroupedCssTokens {
-        definitions,
-        usages,
-    }
-}
-
-fn css_token_drift_findings(grouped: GroupedCssTokens<'_>) -> Vec<Finding> {
-    grouped
-        .usages
-        .into_iter()
         .filter_map(|usage| {
-            if usage.property.starts_with("--") || usage.value.contains("var(") {
-                return None;
-            }
-            let token = grouped.definitions.get(usage.scope)?.get(&usage.value)?;
-            if !css_token_matches_property(token.name, &usage.value, &usage.property) {
+            let token = tokens.matching_token(usage)?;
+            if !seen.insert((
+                usage.path,
+                usage.line,
+                &usage.property,
+                &usage.value,
+                &token.name,
+            )) {
                 return None;
             }
             Some(finding(
@@ -322,7 +260,10 @@ fn css_token_scope(path: &str) -> &str {
 }
 
 fn css_token_matches_property(token: &str, value: &str, property: &str) -> bool {
-    let name = token.trim_start_matches("--").to_ascii_lowercase();
+    static CAMEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
+    let name = CAMEL
+        .replace_all(token.trim_start_matches("--"), "$1-$2")
+        .to_ascii_lowercase();
     if is_css_color_value(value) {
         return css_color_token_matches_property(&name, property);
     }
@@ -373,13 +314,14 @@ fn is_css_color_value(value: &str) -> bool {
 }
 
 fn css_color_token_matches_property(name: &str, property: &str) -> bool {
-    if name.contains("background") || name.contains("surface") {
+    let has_part = |part| name.split(['-', '_']).any(|word| word == part);
+    if name.contains("background") || name.contains("surface") || has_part("bg") {
         return property.starts_with("background");
     }
     if name.contains("border") {
         return property.starts_with("border");
     }
-    if name.contains("foreground") || name.starts_with("text-") {
+    if name.contains("foreground") || has_part("text") || has_part("txt") || has_part("fg") {
         return matches!(property, "color" | "fill" | "stroke");
     }
     is_css_color_property(property)
@@ -1188,6 +1130,64 @@ mod tests {
                 "`.a-copy` duplicates 4 declarations from `.a-source`",
             ]
         );
+    }
+
+    #[test]
+    fn distinguishes_camel_case_typography_and_abbreviated_colors() {
+        let fixture = Fixture::new([(
+            "theme.css",
+            r#":root {
+  --lgLineHeight: 23px;
+  --smFontSize: 13px;
+  --body-bg: #fff;
+  --tooltipTxtColor: #111;
+}
+.box { width: 23px; height: 13px; color: #fff; background: #111; }
+.text { line-height: 23px; font-size: 13px; color: #111; background: #fff; }"#,
+        )]);
+        let rows = css_design_token_drift(&fixture.context());
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert!(rows.iter().all(|f| f.line == 8));
+    }
+
+    #[test]
+    fn confines_local_css_variables_to_their_own_block() {
+        let fixture = Fixture::new([
+            (
+                "components.css",
+                r#".picker {
+  .item { --thumbSize: 100%; width: 100%; }
+}
+.chart { height: 100%; }
+@media print { :root { --print-width: 13px; } }
+/* :root { --fake-width: 17px; } */
+:root { --space-md: 16px; }
+"#,
+            ),
+            (
+                "other.css",
+                ".chart { width: 100%; height: 13px; min-width: 17px; padding: 16px; }",
+            ),
+        ]);
+        let rows = css_design_token_drift(&fixture.context());
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].path, "components.css");
+        assert_eq!(rows[0].line, 2);
+        assert!(rows[0].message.contains("--thumbSize"));
+        assert_eq!(rows[1].related_files, ["components.css:7"]);
+        assert!(rows[1].message.contains("--space-md"));
+    }
+
+    #[test]
+    fn deduplicates_same_line_css_evidence_and_respects_overrides() {
+        let fixture = Fixture::new([(
+            "site.css",
+            ":root { --size: 14px; }\n.a { width: 14px; } .b { width: 14px; height: 14px; }\n.c { width: 14px; width: auto; }",
+        )]);
+        let rows = css_design_token_drift(&fixture.context());
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|f| f.line == 2));
+        assert_ne!(rows[0].message, rows[1].message);
     }
 
     #[test]

@@ -270,3 +270,22 @@ request.info(password)
         ]
     );
 }
+
+#[test]
+fn distinguishes_requests_from_mapping_names() {
+    let sources = BTreeMap::from([(
+        "client.py".to_owned(),
+        "cache_requests.get(key, verify=False)\nself.requests.get(key)\n# requests.get(url)\ntext = 'requests.get(url)'\nrequests.get(\n    url, verify=False\n)\n".to_owned(),
+    )]);
+    let findings = analyze(&SourceAnalysisContext::unchanged(&sources));
+    for rule in ["py-requests-timeout", "py-insecure-tls"] {
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.code == rule)
+                .map(|f| f.line)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+    }
+}

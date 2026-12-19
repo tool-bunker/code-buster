@@ -1,4 +1,3 @@
-use crate::languages::strip_quoted_literals as strip_literals;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -23,82 +22,97 @@ impl Block {
 }
 
 #[derive(Default)]
-struct LoopLineState {
-    blocks: Vec<Block>,
+struct LoopLineState<'a> {
+    blocks: Vec<(Block, Option<&'a str>)>,
 }
 
-impl LoopLineState {
-    fn is_inside_loop(&self) -> bool {
+impl<'a> LoopLineState<'a> {
+    fn nearest_loop(&self) -> Option<&(Block, Option<&'a str>)> {
         self.blocks
             .iter()
             .rev()
-            .take_while(|block| !block.function)
-            .any(|block| block.loop_block)
-    }
-
-    fn is_inside_sequential_loop(&self) -> bool {
-        self.blocks
-            .iter()
-            .rev()
-            .take_while(|block| !block.function)
-            .find(|block| block.loop_block)
-            .is_some_and(|block| block.sequential_loop)
+            .take_while(|(block, _)| !block.function)
+            .find(|(block, _)| block.loop_block)
     }
 
     fn is_inside_async(&self) -> bool {
         self.blocks
             .iter()
             .rev()
-            .find(|block| block.function)
-            .is_some_and(|block| block.async_function)
+            .find(|(block, _)| block.function)
+            .is_some_and(|(block, _)| block.async_function)
     }
 
-    fn consume_line(&mut self, line: &str, previous_line: Option<&str>) {
-        let code = strip_literals(line);
-        for (offset, character) in code.char_indices() {
+    fn consume_line(&mut self, line: &'a str, previous_line: Option<&'a str>) {
+        for (offset, character) in line.char_indices() {
             match character {
                 '}' => {
                     self.blocks.pop();
                 }
-                '{' => self
-                    .blocks
-                    .push(block_for_opening_brace(&code, offset, previous_line)),
+                '{' => {
+                    let header = block_header(&line[..offset], previous_line);
+                    let block = Block::from_prefix(header);
+                    let item = if block.loop_block {
+                        ITERATION_BINDING
+                            .captures(header)
+                            .and_then(|c| c.get(1))
+                            .map(|m| m.as_str())
+                    } else {
+                        None
+                    };
+                    self.blocks.push((block, item));
+                }
                 _ => {}
             }
         }
     }
 }
 
-pub(super) fn block_for_opening_brace(
-    code: &str,
-    offset: usize,
-    previous_line: Option<&str>,
-) -> Block {
-    let prefix = code[..offset].trim_end();
-    if !prefix.is_empty() {
-        return Block::from_prefix(prefix);
+pub(super) fn block_header<'a>(prefix: &'a str, previous_line: Option<&'a str>) -> &'a str {
+    let prefix = prefix.trim_end();
+    if prefix.is_empty() {
+        previous_line.unwrap_or("").trim_end()
+    } else {
+        prefix
     }
-    let previous = previous_line.map(strip_literals);
-    Block::from_prefix(previous.as_deref().map(str::trim_end).unwrap_or(prefix))
 }
 
-pub(super) fn scopes_by_line(lines: &[&str]) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
-    let mut state = LoopLineState::default();
-    let mut loops = Vec::with_capacity(lines.len());
-    let mut async_scopes = Vec::with_capacity(lines.len());
-    let mut sequential_loops = Vec::with_capacity(lines.len());
-    for (line_index, line) in lines.iter().enumerate() {
-        loops.push(state.is_inside_loop());
-        async_scopes.push(state.is_inside_async());
-        sequential_loops.push(state.is_inside_sequential_loop());
-        let previous_line = line_index
-            .checked_sub(1)
-            .and_then(|index| lines.get(index))
-            .copied();
-        state.consume_line(line, previous_line);
-    }
-    (loops, async_scopes, sequential_loops)
+pub(super) struct LineScopes<'a> {
+    pub inside_loop: Vec<bool>,
+    pub inside_async: Vec<bool>,
+    pub sequential_loop: Vec<bool>,
+    pub iteration_item: Vec<Option<&'a str>>,
 }
+
+// Callers pass the masked syntax lines, preserving offsets and borrowed names.
+pub(super) fn scopes_by_line<'a>(lines: &[&'a str]) -> LineScopes<'a> {
+    let mut state = LoopLineState::default();
+    let mut result = LineScopes {
+        inside_loop: Vec::with_capacity(lines.len()),
+        inside_async: Vec::with_capacity(lines.len()),
+        sequential_loop: Vec::with_capacity(lines.len()),
+        iteration_item: Vec::with_capacity(lines.len()),
+    };
+    let mut previous = None;
+    for &line in lines {
+        let nearest = state.nearest_loop();
+        result.inside_loop.push(nearest.is_some());
+        result.inside_async.push(state.is_inside_async());
+        result
+            .sequential_loop
+            .push(nearest.is_some_and(|(block, _)| block.sequential_loop));
+        result
+            .iteration_item
+            .push(nearest.and_then(|(_, item)| *item));
+        state.consume_line(line, previous);
+        previous = Some(line);
+    }
+    result
+}
+
+static ITERATION_BINDING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bfor\s*(?:await\s*)?\(\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s+(?:of|in)\b[^{};]*\)\s*$").unwrap()
+});
 
 static ASYNC_FUNCTION_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\basync\b(?:\s+function\b[^{}]*|\s+[A-Za-z_$][\w$]*\s*\([^{}]*\)|[^{}]*=>)\s*$")

@@ -717,3 +717,23 @@ fn attaches_invariant_comments_to_multiline_panic_expressions() {
         assert_eq!(selected[0].line, source[..offset].lines().count());
     }
 }
+
+#[test]
+fn regex_concat_requires_only_literal_parts() {
+    let source = r###"fn patterns(input: &str) {
+    Regex::new(concat!(
+        r#"^(a,b)"#,
+        "xyz$",
+    )).unwrap();
+    Regex::new(concat!("one", "two")).expect("pattern");
+    Regex::new(concat!("^", env!("PATTERN"))).unwrap();
+    Regex::new(concat!("a", "b").replace("b", input).as_str()).unwrap();
+    Regex::new(input).expect("pattern");
+}"###;
+    let lines = findings(source)
+        .into_iter()
+        .filter(|finding| matches!(finding.code.as_str(), "rust-unwrap" | "rust-expect"))
+        .map(|finding| finding.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [7, 8, 9]);
+}

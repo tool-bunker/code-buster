@@ -440,7 +440,8 @@ fn shares_existing_loop_performance_duration_and_metadata_contract() {
     let source = "fn save(file: &mut std::fs::File) { for _ in items { file.write_all(&[0])?; } }";
     let sources = BTreeMap::from([("src/output.rs".to_owned(), source.to_owned())]);
     let functions = function_sources::extract(&sources);
-    let result = analyze_profiled(&sources, &functions, true, Some(RULE));
+    let context = crate::source_analysis_context::SourceAnalysisContext::unmasked(&sources);
+    let result = analyze_profiled(&context, &functions, true, Some(RULE));
     assert!(result.findings.iter().any(|finding| finding.code == RULE));
     assert!(
         result

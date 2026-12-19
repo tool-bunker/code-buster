@@ -4,6 +4,7 @@ mod conversions;
 mod file_buffering;
 mod lexical;
 mod lint_policy;
+mod modules;
 mod panic_invariants;
 mod performance;
 mod secrets;
@@ -22,6 +23,7 @@ use crate::languages::rust::regex_contracts::RegexContracts;
 use crate::languages::rust::test_scopes;
 use crate::object_soup_rules;
 use crate::rule_catalog;
+use crate::source_analysis_context::SourceAnalysisContext;
 use async_usage::{
     analyze_async_blocking, analyze_sync_lock_across_await, analyze_unbounded_channels,
 };
@@ -67,7 +69,13 @@ pub fn analyze_with_functions(
     sources: &BTreeMap<String, String>,
     functions: &[FunctionSource],
 ) -> Vec<Finding> {
-    analyze_profiled(sources, functions, false, None).findings
+    analyze_profiled(
+        &SourceAnalysisContext::unmasked(sources),
+        functions,
+        false,
+        None,
+    )
+    .findings
 }
 
 pub(crate) fn needs_functions(selected: Option<&str>) -> bool {
@@ -86,11 +94,12 @@ pub(crate) fn needs_functions(selected: Option<&str>) -> bool {
 }
 
 pub fn analyze_profiled(
-    sources: &BTreeMap<String, String>,
+    context: &SourceAnalysisContext<'_>,
     functions: &[FunctionSource],
     collect_timings: bool,
     selected: Option<&str>,
 ) -> RustAnalysisOutput {
+    let sources = context.sources();
     let mut findings = Vec::new();
     let mut shared_durations = BTreeMap::new();
     let mut rule_durations = BTreeMap::new();
@@ -119,9 +128,16 @@ pub fn analyze_profiled(
         "rust-object-soup" | "rust-repeated-dynamic-map-shape",
         { findings.extend(object_soup_rules::rust(functions)) }
     );
+    let mut test_modules = BTreeMap::new();
     for (path, source) in sources.iter().filter(|(path, _)| path.ends_with(".rs")) {
         let started = collect_timings.then(Instant::now);
         let file = RustFile::new(source);
+        if matches!(
+            selected,
+            None | Some("rust-panic-macro" | "rust-expect" | "rust-unwrap")
+        ) {
+            modules::record_test_modules(context, path, &file, &mut test_modules);
+        }
         if let Some(started) = started {
             record_duration(&mut shared_durations, "rust-file-index", started);
         }
@@ -222,6 +238,12 @@ pub fn analyze_profiled(
             analyze_unbounded_channels(path, &file, &mut findings)
         });
     }
+    findings.retain(|finding| {
+        !matches!(
+            finding.code.as_str(),
+            "rust-panic-macro" | "rust-expect" | "rust-unwrap"
+        ) || test_modules.get(&finding.path) != Some(&true)
+    });
     RustAnalysisOutput {
         findings,
         shared_durations_microseconds: shared_durations,

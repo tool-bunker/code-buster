@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "HTTP calls without timeouts can hang indefinitely and exhaust workers.",
   "suggestion": "Pass an explicit timeout, e.g. `timeout=10` or a connect/read tuple.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -28,6 +28,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Matches direct requests calls. Aliases and object attributes are not resolved.",
     "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
   ]
 }

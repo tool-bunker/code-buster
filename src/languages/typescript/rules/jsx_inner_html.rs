@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::languages::functions::JSX_NAME;
+
 use super::security::{StaticHtmlContext, is_static_inner_html_expression};
 use super::syntax::{matching_block_close, matching_delimiter, skip_ascii_whitespace};
 use super::{Finding, JAVASCRIPT_IDENTIFIERS, finding, line_number};
@@ -188,17 +190,8 @@ fn sanitizer_bindings<'a>(
     imports
 }
 
-pub(super) fn is_closing_tag(tail: &str) -> bool {
-    tail.starts_with('>')
-        || JSX_NAME
-            .find(tail)
-            .is_some_and(|name| tail[name.end()..].trim_start().starts_with('>'))
-}
-
 static JSX_OPENING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<[A-Za-z_$][\w$-]*(?:[.:][A-Za-z_$][\w$-]*)*").unwrap());
-static JSX_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$-]*(?:[.:][A-Za-z_$][\w$-]*)*").unwrap());
 static HTML_FIELD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\s*(?:__html|"__html"|'__html')\s*:\s*"#).unwrap());
 static DOMPURIFY_IMPORT: LazyLock<Regex> = LazyLock::new(|| {

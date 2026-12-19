@@ -175,6 +175,14 @@ fn reports_complete_python_rule_family() {
 fn distinguishes_multiline_stderr_diagnostics_from_stdout_exception_prints() {
     let cases = [
         (
+            "blank.py",
+            "try:\n    run()\nexcept EOFError:\n    print()\n    stop()\n",
+        ),
+        (
+            "blank_lines.py",
+            "try:\r\n    run()\r\nexcept EOFError:\r\n    print(\r\n        # spacer\r\n    )\r\n    stop()\r\n",
+        ),
+        (
             "stderr.py",
             "try:\n    run()\nexcept ValueError as error:\n    print(\n        f'Invalid value: {error}',\n        file=sys.stderr,\n    )\n",
         ),

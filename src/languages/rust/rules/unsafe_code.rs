@@ -2,6 +2,7 @@ use super::lexical::scan_rust;
 use super::lint_policy::{
     attributed_allowed_ranges, attributed_policy_ranges, file_allows_rule, lint_list_contains,
 };
+use super::modules::{module_candidate, visit_modules};
 use super::syntax::brace_delta;
 use super::{RustFile, finding};
 use crate::findings::Finding;
@@ -47,54 +48,19 @@ fn inherit_unsafe_module_policy(
     masked: &str,
     inherited: &mut BTreeSet<String>,
 ) {
-    if CUSTOM_MODULE_PATH.is_match(masked) {
-        return;
-    }
-    let base = rust_module_directory(path);
-    let mut previous = 0;
-    let mut depth = 0;
     let denied_ranges = denied_unsafe_ranges(masked);
-    for capture in OUT_OF_LINE_MODULE.captures_iter(masked) {
-        let declaration = capture.get(0).unwrap();
-        depth += brace_delta(&masked[previous..declaration.start()]);
-        previous = declaration.end();
-        if depth != 0
-            || denied_ranges
-                .iter()
-                .any(|(start, end)| *start <= declaration.start() && declaration.start() < *end)
+    visit_modules(sources, path, masked, |offset, child| {
+        if denied_ranges
+            .iter()
+            .any(|(start, end)| *start <= offset && offset < *end)
         {
-            continue;
+            return;
         }
-        let module = &capture[1];
-        let flat = module_candidate(base, &format!("{module}.rs"));
-        let nested = module_candidate(base, &format!("{module}/mod.rs"));
-        let child = match (sources.contains_key(&flat), sources.contains_key(&nested)) {
-            (true, false) => flat,
-            (false, true) => nested,
-            _ => continue,
-        };
         let child_masked = scan_rust(&sources[&child]).0;
         if !file_denies_unsafe_policy(&child_masked) && inherited.insert(child.clone()) {
             inherit_unsafe_module_policy(sources, &child, &child_masked, inherited);
         }
-    }
-}
-
-fn rust_module_directory(path: &str) -> &str {
-    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
-    if matches!(name, "lib.rs" | "main.rs" | "mod.rs") {
-        directory
-    } else {
-        path.strip_suffix(".rs").unwrap_or(directory)
-    }
-}
-
-fn module_candidate(directory: &str, relative: &str) -> String {
-    if directory.is_empty() {
-        relative.to_owned()
-    } else {
-        format!("{directory}/{relative}")
-    }
+    });
 }
 
 fn file_denies_unsafe_policy(masked: &str) -> bool {
@@ -309,12 +275,6 @@ pub(super) fn analyze_manual_send_sync(
         ));
     }
 }
-
-static OUT_OF_LINE_MODULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bmod\s+(?:r#)?([A-Za-z_]\w*)\s*;").unwrap());
-
-static CUSTOM_MODULE_PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"#\s*\[\s*(?:path\b|cfg_attr\s*\([^]]*\bpath\b)").unwrap());
 
 static UNSAFE_POLICY_DENY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#\s*!?\s*\[\s*(?:deny|forbid)\s*\(([^)]*)\)\s*\]").unwrap());

@@ -87,10 +87,34 @@ pub(super) fn analyze_hardcoded_secret(line: &SourceLine<'_>, findings: &mut Vec
         && !literal.trim().is_empty()
         && !is_explicit_empty_sentinel(&identifier, &literal)
         && !is_placeholder_secret(&identifier, &literal)
+        && !sample_password(line, &identifier, &literal)
         && !is_enum_member(line.code_lines, line.index, assignment_offset)
     {
         line.add(findings, "ts-hardcoded-secret", "possible hardcoded secret");
     }
+}
+
+fn sample_password(line: &SourceLine<'_>, identifier: &str, literal: &str) -> bool {
+    static SAMPLE_BUILDER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("(?i)(dummy|sample|example|mock)(payload|request|data|fields)").unwrap()
+    });
+    if !identifier.to_ascii_lowercase().ends_with("password")
+        || literal.len() < 6
+        || !("0123456789".contains(literal) || "9876543210".contains(literal))
+    {
+        return false;
+    }
+    let offset = line
+        .syntax_source
+        .split_inclusive('\n')
+        .take(line.index)
+        .map(str::len)
+        .sum::<usize>();
+    crate::function_sources::javascript_function_regions(line.syntax_source)
+        .into_iter()
+        .filter(|f| f.body.contains(&offset))
+        .min_by_key(|f| f.body.len())
+        .is_some_and(|f| SAMPLE_BUILDER.is_match(&f.name))
 }
 
 fn secret_assignment(line: &SourceLine<'_>, lower: &str) -> Option<(String, String, usize)> {
@@ -476,7 +500,7 @@ static MASKED_TEMPLATE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static SECRET_IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|_)(?:token|secret|password|passwd|api_?key|nonce|salt)$|(?:Token|Secret|Password|Passwd|ApiKey|Nonce|Salt)$").unwrap()
+    Regex::new(r"(?:^|_)(?:token|secret|password|passwd|api_?key|apiKey|nonce|salt)$|(?:Token|Secret|Password|Passwd|ApiKey|Nonce|Salt)$").unwrap()
 });
 
 static PLACEHOLDER_SECRET: LazyLock<Regex> = LazyLock::new(|| {

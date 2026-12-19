@@ -692,3 +692,36 @@ impl Into<Other> for Different { fn into(self) -> Other { Other } }
         ]
     );
 }
+
+#[test]
+fn panic_policy_follows_test_only_module_declarations() {
+    let calls = "fn run() {\n    input.unwrap();\n    input.expect(\"required\");\n    panic!(\"failed\");\n}\n";
+    for newline in ["\n", "\r\n"] {
+        let sources = BTreeMap::from([
+            ("src/lib.rs".into(), "#[cfg(test)]\nmod helpers;\n#[cfg(test)] mod shared;\n#[cfg(any(test, unix))]\nmod runtime;\n// #[cfg(test)]\nmod live;\n#[cfg(test)] mod extra; mod ordinary;\n".replace('\n', newline)),
+            ("src/main.rs".into(), "mod shared;\n".into()),
+            ("src/helpers/mod.rs".into(), calls.replace('\n',newline)),
+            ("src/shared.rs".into(), calls.into()),
+            ("src/runtime.rs".into(), calls.into()),
+            ("src/live.rs".into(), calls.into()),
+            ("src/ordinary.rs".into(), calls.into()),
+        ]);
+        let findings = analyze(&sources);
+        for code in ["rust-panic-macro", "rust-unwrap", "rust-expect"] {
+            let paths = findings
+                .iter()
+                .filter(|f| f.code == code)
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                paths,
+                [
+                    "src/live.rs",
+                    "src/ordinary.rs",
+                    "src/runtime.rs",
+                    "src/shared.rs"
+                ]
+            );
+        }
+    }
+}

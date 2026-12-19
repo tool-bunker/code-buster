@@ -9,7 +9,7 @@
   "legacyGroup": "performance",
   "why": "Starting independent asynchronous work one iteration at a time can increase latency. Awaiting promises that have already started does not serialize their execution; ordering, backpressure, or isolated measurements may require sequential awaits.",
   "suggestion": "Use bounded concurrency only when iterations start independent work. Keep intentional ordering and backpressure; Promise.all aggregates promises but does not itself impose a concurrency limit.",
-  "version": 20,
+  "version": 21,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -29,6 +29,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Fixed batches also accept a function callback returning a single call with an options object. A direct item field is required. Other fields can contain static strings, booleans, null or a call taking the item and static strings. Duplicate keys, detached work and nested-only item references retain advice.",
     "Only lines beginning with await inside recognized braced loops are reported, with nested callback boundaries respected, including expression-bodied arrows. Direct awaits of callback-taking calls and immediately invoked arrows still belong to their enclosing loop. Expression-arrow continuations use balanced delimiters and lexical line boundaries; an enclosing conditional alternate is not part of its consequent arrow body; unresolved expression syntax remains conservative.",
     "Infinite while (true) and bare empty-header for (;;) service loops, for-await stream consumers, explicit wait/backoff/delay/pause/sleep and direct setTimeout calls, and direct once imports or const destructuring requires from events/node:events are excluded as sequential wait/backpressure contexts. Whitespace and comments are masked normally; initialized or updating for headers do not gain this service-loop classification.",
     "Other dependencies, ordering requirements and rate limits remain advisory review decisions. Event-wait suppression requires a real lexical import and only awaited direct uses outside that binding; any other same-name use, including shadowing, reassignment or an indirect reference, conservatively disables suppression throughout the file. Namespace aliases and arbitrary wrappers are not resolved. A nested finite loop is reviewed independently of an enclosing service loop; repeated evidence is grouped per file.",

@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "expect terminates the process and its invariant can become stale as code evolves.",
   "suggestion": "Propagate or handle the error unless source structure proves the invariant or the API explicitly documents its panic contract.",
-  "version": 19,
+  "version": 22,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -28,6 +28,8 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Direct top-level Rust module declarations gated to tests are recognized for conventional module paths. A resolved runtime declaration keeps a shared module eligible. Custom paths and macro-generated declarations are not resolved.",
+    "Files classified as tests are excluded, including test support functions outside individual test items. Explicit production overrides remain eligible.",
     "The rule uses masked source tokens and does not perform Rust type resolution.",
     "Conventional test modules, lint-allowed items, literal or fully escaped regex construction, regex capture group zero (including chained capture iterators), guarded Option and collection access, infallible formatting into a proven String, literal parsing, NUL-free CString literals and unambiguous same-file root string constants, generated catalog invariants, nearby invariant comments, and functions with an attached documented panic contract are excluded. Direct String::from_utf8 reconstruction of a local or field buffer is also excluded when its message explicitly documents UTF-8 preservation by masking, normalization, structural transformation, or stripping; this is a documented-invariant policy, not a proof of arbitrary byte transformations. Arbitrary expect messages and unrelated fallible APIs do not certify infallibility.",
     "Group zero is also proven for direct iter().flat_map(|pattern| pattern.captures_iter(...)) loops at the first source use of an immutable parameter explicitly typed &[Regex] or &[&Regex], including regex::Regex paths. Prior parameter reuse, custom or unknown collection types, mutable parameter bindings, shadowed bindings, block callbacks, transformed callback results, and nonzero capture groups are not inferred by this proof.",
@@ -44,6 +46,7 @@
     "Fresh split()/rsplit() iterators always yield at least one segment, so direct next(), last(), and next_back() access is excluded. Terminator/whitespace splitters, intervening iterator adapters, and previously consumed iterators are not covered.",
     "An exact standalone is_none() branch assigning Some(...) to the same receiver, including a single dereference assignment, proves presence after fallthrough. Alternative branches, conditional or transformed initialization, later receiver/parent reuse, shadowing, nested uses, and delayed callbacks invalidate the proof. Presence does not establish success of a Result stored inside the Option.",
     "A local mutable String initialized directly by standard format! also proves empty writeln! and simple literal-only output. The proof follows prior standard writes but rejects shadowed or out-of-scope bindings, wrapped initializers, custom formatting macros or imports, include! expansion, and unknown formatters. This does not make arbitrary Display implementations infallible.",
-    "Attached literal doc attributes can declare the same panic policy as triple-slash documentation. Dynamic documentation expressions are not evaluated, and contracts stay within the documented function rather than nested or neighboring functions."
+    "Attached literal doc attributes can declare the same panic policy as triple-slash documentation. Dynamic documentation expressions are not evaluated, and contracts stay within the documented function rather than nested or neighboring functions.",
+    "A direct Regex::new argument built with concat! from string literals follows the fixed pattern policy. Nested macros, transformed values and dynamic arguments remain reviewable. The pattern itself is not validated."
   ]
 }

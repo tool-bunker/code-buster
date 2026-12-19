@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A panic can abort useful work and cross an API boundary that should return an error.",
   "suggestion": "Return a Result or constrain the panic to a documented unreachable invariant.",
-  "version": 11,
+  "version": 13,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -28,6 +28,8 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Direct top-level Rust module declarations gated to tests are recognized for conventional module paths. A resolved runtime declaration keeps a shared module eligible. Custom paths and macro-generated declarations are not resolved.",
+    "Files classified as tests are excluded, including test support functions outside individual test items. Explicit production overrides remain eligible.",
     "The rule uses masked source tokens and does not perform Rust type resolution.",
     "Items marked as tests through test or cfg(test) attributes, explicit impossible-state messages, and functions with attached documented panic contracts are excluded.",
     "Function panic contracts accept outer line or block documentation and literal doc attributes, including raw strings and intervening multiline attributes. Computed doc expressions are not evaluated. Contracts do not extend into nested or sibling functions.",

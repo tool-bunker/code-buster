@@ -153,6 +153,8 @@ fn report_printed_exception(
     let handler_output = mask_strings(&handler_call);
     let handler_output = handler_output.trim();
     if !handler_output.starts_with("print(")
+        || parenthesized_body(handler_call.trim(), "print".len())
+            .is_some_and(|arguments| arguments.trim().is_empty())
         || prints_to_stderr(handler_output)
         || exception_handler_terminates(lines, current.index)
     {

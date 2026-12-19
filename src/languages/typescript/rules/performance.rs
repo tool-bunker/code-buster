@@ -1,4 +1,4 @@
-use super::scopes::{Block, block_for_opening_brace};
+use super::scopes::{Block, block_header};
 use super::syntax::{
     call_arguments, is_code_offset, is_static_string_literal, matching_delimiter,
     skip_ascii_whitespace, split_top_level,
@@ -17,12 +17,13 @@ pub(super) struct PerformanceFacts {
     arrays: BTreeSet<String>,
     outer_arrays: BTreeSet<String>,
     string_concat_lines: BTreeSet<usize>,
+    callback_membership_lines: BTreeSet<usize>,
     direct_sync_fs: BTreeSet<String>,
     fs_namespaces: BTreeSet<String>,
 }
 
 impl PerformanceFacts {
-    pub(super) fn from_source(source: &str, syntax: &str, inside_loop: &[bool]) -> Self {
+    pub(super) fn from_source(raw: &str, source: &str, syntax: &str, inside_loop: &[bool]) -> Self {
         let mut arrays = BTreeSet::new();
         let mut outer_arrays = BTreeSet::new();
         for capture in ARRAY_DECLARATION.captures_iter(source) {
@@ -57,6 +58,7 @@ impl PerformanceFacts {
                 .map(|capture| capture[1].to_owned()),
         );
         Self {
+            callback_membership_lines: callback_membership_lines(raw, syntax, &arrays),
             arrays,
             outer_arrays,
             string_concat_lines,
@@ -97,6 +99,26 @@ impl PerformanceFacts {
             )
         })
     }
+}
+
+// A callback may scan the current item's array once per callback invocation.
+fn callback_membership_lines(
+    raw: &str,
+    syntax: &str,
+    arrays: &BTreeSet<String>,
+) -> BTreeSet<usize> {
+    if arrays.is_empty() || !syntax.contains("for") || !syntax.contains("=>") {
+        return BTreeSet::new();
+    }
+    let offsets = ARRAY_MEMBERSHIP
+        .captures_iter(syntax)
+        .filter(|capture| arrays.contains(&capture[2]))
+        .filter_map(|capture| capture.get(2).map(|name| name.start()))
+        .collect::<BTreeSet<_>>();
+    if offsets.is_empty() {
+        return BTreeSet::new();
+    }
+    super::loop_waits::expression_arrow_lines(raw, syntax, |offset, _| offsets.contains(&offset))
 }
 
 fn collect_sync_fs_names(imports: &str, output: &mut BTreeSet<String>) {
@@ -174,7 +196,7 @@ impl<'a> StringConcatScope<'a> {
         let line_start = syntax[..open].rfind('\n').map_or(0, |index| index + 1);
         let prefix = &syntax[line_start..open];
         let previous = syntax[..line_start].trim_end().rsplit('\n').next();
-        let mut block = block_for_opening_brace(prefix, prefix.len(), previous);
+        let mut block = Block::from_prefix(block_header(prefix, previous));
         let header_start = syntax[..open]
             .rfind([';', '{', '}'])
             .map_or(0, |index| index + 1);
@@ -539,7 +561,14 @@ fn analyze_repeated_performance(
     }
     if ARRAY_MEMBERSHIP
         .captures_iter(line.runtime_line)
-        .any(|capture| facts.arrays.contains(&capture[1]))
+        .any(|capture| {
+            // A field on the current item changes each iteration. In an inner
+            // loop the outer item's array is shared again.
+            let root = capture.get(1).map_or(&capture[2], |m| m.as_str());
+            facts.arrays.contains(&capture[2])
+                && (line.iteration_item != Some(root)
+                    || facts.callback_membership_lines.contains(&line.index))
+        })
     {
         line.add(
             findings,
@@ -658,8 +687,9 @@ static CONSTANT_REGEXP: LazyLock<Regex> =
 static REGEXP_CONSTRUCTOR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bnew\s+RegExp\s*\(").unwrap());
 
-static ARRAY_MEMBERSHIP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\.\s*(?:includes|indexOf)\s*\(").unwrap());
+static ARRAY_MEMBERSHIP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:([A-Za-z_$][\w$]*)\s*\??\.\s*(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*)?([A-Za-z_$][\w$]*)\s*\.\s*(?:includes|indexOf)\s*\(").unwrap()
+});
 
 static ARRAY_SHIFT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\.\s*shift\s*\(\s*\)").unwrap());

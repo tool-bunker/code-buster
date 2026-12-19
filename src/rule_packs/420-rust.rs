@@ -6,12 +6,17 @@ pub(super) const PACK: RulePack = RulePack {
 };
 
 fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, String> {
-    let output = crate::rust_rules::analyze_profiled(
-        context.source_context.sources(),
+    let mut output = crate::rust_rules::analyze_profiled(
+        context.source_context,
         context.functions,
         context.collect_timings,
         context.selected_rule,
     );
+    // A standalone test helper has the same panic policy as an inline test.
+    output.findings.retain(|finding| {
+        !matches!(finding.code.as_str(), "rust-unwrap" | "rust-expect" | "rust-panic-macro")
+            || !context.prepared.selected_test_files.contains(&finding.path)
+    });
     Ok(RulePackOutput {
         findings: output.findings,
         shared_durations_microseconds: output.shared_durations_microseconds,

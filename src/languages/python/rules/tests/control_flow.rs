@@ -367,3 +367,83 @@ def optional_attribute(value):
 
     assert!(selected.is_empty(), "unexpected findings: {selected:?}");
 }
+
+#[test]
+fn recognizes_only_invoked_close_aliases() {
+    let sources = BTreeMap::from([(
+        "reader.py".into(),
+        r#"def read(path):
+    if path:
+        stream = open(path)
+        finish = stream.close
+    if finish is not None:
+        finish()
+
+def unused(path):
+    stream = open(path)
+    finish = stream.close
+    # finish()
+    log("finish()")
+
+def rebound(path):
+    stream = open(path)
+    finish = stream.close
+    finish = other
+    finish()
+"#
+        .into(),
+    )]);
+    let findings = analyze(&SourceAnalysisContext::unchanged(&sources));
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f.code == "py-resource-not-closed")
+            .map(|f| f.line)
+            .collect::<Vec<_>>(),
+        [9, 15]
+    );
+}
+
+#[test]
+fn accepts_same_class_identity_transfer_only() {
+    let source = r#"class Owner:
+    def connect(self):
+        channel = socket.socket()
+        self.channel = self.configure(channel, active=True)
+
+    def configure(self, connection, active=False):
+        if active:
+            connection.prepare()
+        return connection
+"#;
+    let check = |text: String| {
+        let sources = BTreeMap::from([("owner.py".into(), text)]);
+        analyze(&SourceAnalysisContext::unchanged(&sources))
+            .into_iter()
+            .filter(|f| f.code == "py-resource-not-closed")
+            .map(|f| f.line)
+            .collect::<Vec<_>>()
+    };
+    for newline in ["\n", "\r\n"] {
+        assert!(check(source.replace('\n', newline)).is_empty());
+    }
+    for change in [
+        source.replace("return connection", "return other"),
+        source.replace(
+            "return connection",
+            "connection = other\n        return connection",
+        ),
+        source.replace("connection.prepare()", "return other"),
+        source.replace("def configure", "@wrap\n    def configure"),
+        source.replace("self.configure(channel", "other.configure(channel"),
+        source.replace("def configure", "class Other:\n        def configure"),
+        source.replace("self.channel = ", ""),
+        source.replace("self.channel =", "channel = other\n        self.channel ="),
+        source.replace(
+            "return connection",
+            "log('return connection') # return connection",
+        ),
+    ] {
+        assert_eq!(check(change.clone()), [3], "{change}");
+    }
+}

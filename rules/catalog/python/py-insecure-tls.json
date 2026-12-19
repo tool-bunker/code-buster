@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "Disabling certificate verification permits network attackers to impersonate the remote service.",
   "suggestion": "Keep verification enabled or pass a trusted CA bundle through `verify`.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -28,6 +28,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Matches direct requests calls. Aliases and object attributes are not resolved.",
     "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
   ]
 }

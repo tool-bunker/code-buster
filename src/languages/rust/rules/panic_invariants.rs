@@ -1,5 +1,5 @@
 use super::lexical::{rust_literal_end, rust_string_body};
-use super::syntax::{escaped_format_arguments, matching_delimiter};
+use super::syntax::{escaped_format_arguments, matching_delimiter, top_level_ranges};
 use super::{CommentRange, RUST_FUNCTION_DECLARATION, RustFile, is_safety_expression_prefix};
 use crate::languages::rust::panic_guards;
 use crate::languages::rust::regex_contracts::RegexContracts;
@@ -413,7 +413,33 @@ fn regex_constructor_is_invariant(
     }) {
         return true;
     }
-    escaped_format_arguments(source, masked, argument, argument_end)
+    literal_concat(
+        &source[argument..argument_end],
+        &masked[argument..argument_end],
+    ) || escaped_format_arguments(source, masked, argument, argument_end)
+}
+
+fn literal_concat(source: &str, masked: &str) -> bool {
+    let Some(tail) = source.strip_prefix("concat!") else {
+        return false;
+    };
+    let open = source.len() - tail.trim_start().len();
+    let Some(close) = matching_delimiter(masked, open, b'(', b')') else {
+        return false;
+    };
+    if !matches!(source[close + 1..].trim(), "" | ",") {
+        return false;
+    }
+    top_level_ranges(masked, open + 1, close)
+        .into_iter()
+        .all(|(start, end)| {
+            let part = source[start..end].trim();
+            if part.is_empty() {
+                return end == close;
+            }
+            rust_literal_end(part.as_bytes(), 0) == Some(part.len())
+                && rust_string_body(part).is_some()
+        })
 }
 
 static ASSOCIATED_VALUE_ARGUMENT: LazyLock<Regex> =

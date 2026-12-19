@@ -356,6 +356,7 @@ struct CssDeclaration {
 }
 
 struct CssRuleBlock {
+    top_level: bool,
     header_start: usize,
     header_end: usize,
     body_end: usize,
@@ -370,6 +371,7 @@ enum CssStructureState {
 }
 
 struct CssStructureScanner<'a> {
+    include_variables: bool,
     source: &'a str,
     bytes: &'a [u8],
     index: usize,
@@ -385,6 +387,7 @@ struct CssStructureScanner<'a> {
 impl<'a> CssStructureScanner<'a> {
     fn new(source: &'a str) -> Self {
         Self {
+            include_variables: false,
             source,
             bytes: source.as_bytes(),
             index: 0,
@@ -441,6 +444,7 @@ impl<'a> CssStructureScanner<'a> {
         let in_keyframes = self.stack.last().is_some_and(|block| block.in_keyframes)
             || is_keyframes_header(header);
         self.stack.push(CssRuleBlock {
+            top_level: self.stack.is_empty(),
             header_start,
             header_end,
             body_end: self.index,
@@ -468,9 +472,12 @@ impl<'a> CssStructureScanner<'a> {
         let Some(block) = self.stack.last_mut() else {
             return;
         };
-        let Some((property_start, property_end, value_start, value_end)) =
-            parse_css_declaration(self.bytes, self.statement_start, end)
-        else {
+        let Some((property_start, property_end, value_start, value_end)) = parse_css_declaration(
+            self.bytes,
+            self.statement_start,
+            end,
+            self.include_variables,
+        ) else {
             return;
         };
         let line = self.statement_line
@@ -507,6 +514,7 @@ fn parse_css_declaration(
     bytes: &[u8],
     start: usize,
     end: usize,
+    include_variables: bool,
 ) -> Option<(usize, usize, usize, usize)> {
     let (start, end) = trim_css_range(bytes, start, end);
     let colon = bytes[start..end]
@@ -516,6 +524,14 @@ fn parse_css_declaration(
     let (property_start, property_end) = trim_css_range(bytes, start, colon);
     let (value_start, value_end) = trim_css_range(bytes, colon + 1, end);
     let property = std::str::from_utf8(&bytes[property_start..property_end]).ok()?;
+    if include_variables
+        && property.starts_with("--")
+        && property
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Some((property_start, property_end, value_start, value_end));
+    }
     if property.is_empty()
         || property.starts_with("--")
         || !property
@@ -525,6 +541,37 @@ fn parse_css_declaration(
         return None;
     }
     Some((property_start, property_end, value_start, value_end))
+}
+
+// Keep declarations attached to their selector, including nested rules.
+// The regular CSS checks deliberately ignore custom property definitions.
+pub(crate) fn visit_token_blocks(
+    source: &str,
+    mut visit: impl FnMut(bool, &[(&str, &str, usize)]),
+) {
+    let source = mask_css_comments(source);
+    let mut scanner = CssStructureScanner::new(&source);
+    scanner.include_variables = true;
+    let mut declarations = Vec::new();
+    for block in scanner.scan() {
+        let selector = &source[block.header_start..block.header_end];
+        if block.in_keyframes || selector.starts_with('@') || selector.is_empty() {
+            continue;
+        }
+        let global = block.top_level
+            && selector
+                .split(',')
+                .any(|s| matches!(s.trim(), ":root" | "html"));
+        declarations.clear();
+        for d in block.declarations {
+            declarations.push((
+                &source[d.property_start..d.property_end],
+                &source[d.value_start..d.value_end],
+                d.line,
+            ));
+        }
+        visit(global, &declarations);
+    }
 }
 
 fn is_keyframes_header(header: &str) -> bool {

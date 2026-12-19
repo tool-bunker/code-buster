@@ -448,3 +448,37 @@ for (const value of values) {
             .all(|finding| finding.code != "js-string-concat-in-loop")
     );
 }
+
+#[test]
+fn membership_distinguishes_iteration_fields_from_shared_arrays() {
+    let source = r#"const tags = [];
+const allowed = [];
+async function scan(rows) {
+  for await (const row of rows)
+  {
+    if (row.tags.includes(key)) continue;
+    if (row.meta.tags.indexOf(key) >= 0) continue;
+    if (row.tags.includes(key) || allowed.includes(key)) log();
+    for (const key of keys) {
+      if (row.tags.includes(key)) log();
+    }
+    // allowed.includes(key)
+    log("allowed.includes(key)");
+    if (tags.includes(key)) log();
+    keys.filter(key => row.tags.includes(key));
+    keys.some(key =>
+      row.tags.indexOf(key) >= 0);
+    keys.map(key => key.id); row.tags.includes(key);
+  }
+}"#;
+    for path in ["src/list.js", "src/list.ts"] {
+        let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let lines = analyze(&context)
+            .into_iter()
+            .filter(|f| f.code == "js-linear-membership-in-loop")
+            .map(|f| f.line)
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [8, 10, 14, 15, 17]);
+    }
+}

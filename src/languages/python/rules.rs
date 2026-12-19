@@ -4,6 +4,7 @@ mod loop_closure_capture;
 mod mock_targets;
 mod performance;
 mod policy;
+mod resource_transfer;
 mod return_closed_resource;
 mod runtime;
 mod scan;

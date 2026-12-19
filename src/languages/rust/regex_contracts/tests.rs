@@ -1,4 +1,5 @@
 use super::RegexContracts;
+use crate::rust_rules::source_lexical_mask as mask;
 
 #[test]
 fn preserves_spaced_receivers_without_borrowing_argument_captures() {
@@ -584,88 +585,4 @@ fn panic_call_offset(source: &str, needle: &str) -> usize {
         .or_else(|| needle.rfind(".expect"))
         .expect("test access must include unwrap or expect");
     start + relative
-}
-
-fn mask(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut masked = bytes.to_vec();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes.get(index..index + 2) == Some(b"//") {
-            let start = index;
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-            blank(&mut masked, start, index);
-        } else if bytes.get(index..index + 2) == Some(b"/*") {
-            let start = index;
-            index += 2;
-            let mut depth = 1usize;
-            while index < bytes.len() && depth > 0 {
-                if bytes.get(index..index + 2) == Some(b"/*") {
-                    depth += 1;
-                    index += 2;
-                } else if bytes.get(index..index + 2) == Some(b"*/") {
-                    depth -= 1;
-                    index += 2;
-                } else {
-                    index += 1;
-                }
-            }
-            blank(&mut masked, start, index);
-        } else if let Some(end) = string_end(bytes, index) {
-            blank(&mut masked, index, end);
-            index = end;
-        } else {
-            index += 1;
-        }
-    }
-    String::from_utf8(masked).expect("mask preserves UTF-8")
-}
-
-fn string_end(source: &[u8], start: usize) -> Option<usize> {
-    if source.get(start) == Some(&b'r') {
-        let mut quote = start + 1;
-        while source.get(quote) == Some(&b'#') {
-            quote += 1;
-        }
-        if source.get(quote) == Some(&b'"') {
-            let hashes = quote - start - 1;
-            let mut index = quote + 1;
-            while index < source.len() {
-                if source[index] == b'"'
-                    && (0..hashes).all(|hash| source.get(index + 1 + hash) == Some(&b'#'))
-                {
-                    return Some(index + 1 + hashes);
-                }
-                index += 1;
-            }
-            return Some(source.len());
-        }
-    }
-    if source.get(start) != Some(&b'"') {
-        return None;
-    }
-    let mut index = start + 1;
-    while index < source.len() {
-        if source[index] == b'\\' {
-            index = (index + 2).min(source.len());
-        } else {
-            let closes = source[index] == b'"';
-            index += 1;
-            if closes {
-                break;
-            }
-        }
-    }
-    Some(index)
-}
-
-fn blank(bytes: &mut [u8], start: usize, end: usize) {
-    for byte in &mut bytes[start..end] {
-        if *byte != b'\n' {
-            *byte = b' ';
-        }
-    }
 }

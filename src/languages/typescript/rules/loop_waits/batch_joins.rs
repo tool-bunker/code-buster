@@ -85,14 +85,23 @@ fn batch_await_offset(
     // Avoid certifying another await on this line or a nested/continued expression.
     let join = BATCH_JOIN.captures(body)?;
     let (_, [_, sliced, start, end, width]) = join.extract();
+    let callback = join.get(0)?.end();
+    let raw = &source[header.end() + callback..close];
     (cursor == start
         && cursor == end
         && list == sliced
         && stride == width
-        && item_callback(&body[join.get(0)?.end()..], [cursor, list, stride])
         && fixed_stride(syntax, header.start(), close, stride)
-        && !super::has_unmasked_literal(&source[header.start()..close]))
+        && !super::has_unmasked_literal(&source[header.start()..header.end() + callback])
+        && returns_item_work(raw, &body[callback..], [cursor, list, stride]))
     .then_some(header.end() + join.name("await")?.start())
+}
+
+fn returns_item_work(raw: &str, masked: &str, loop_names: [&str; 3]) -> bool {
+    if raw.starts_with("function") {
+        return returns_item_options(raw, loop_names);
+    }
+    item_callback(masked, loop_names) && !super::has_unmasked_literal(raw)
 }
 
 fn item_callback(source: &str, loop_names: [&str; 3]) -> bool {
@@ -110,6 +119,62 @@ fn item_callback(source: &str, loop_names: [&str; 3]) -> bool {
                     .find_iter(bindings)
                     .any(|binding| binding.as_str() == root)
             })
+        })
+}
+
+// Match the original callback so an item name in a string cannot establish
+// a data dependency. A line break after return would discard the call.
+static OPTIONS_CALLBACK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\Afunction\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*",
+        r"return[ \t]+[A-Za-z_$][\w$]*\s*\(\s*\{([^{}]*)\}\s*\)\s*;",
+        r"\s*\}\s*\)\s*\)\s*;\s*\z"
+    ))
+    .unwrap()
+});
+
+fn returns_item_options(callback: &str, loop_names: [&str; 3]) -> bool {
+    let Some(captures) = OPTIONS_CALLBACK.captures(callback) else {
+        return false;
+    };
+    let (_, [item, object]) = captures.extract();
+    let Some(fields) = super::super::split_top_level(object) else {
+        return false;
+    };
+    let mut direct = false;
+    let mut keys = std::collections::BTreeSet::new();
+    for field in fields {
+        let Some((key, value)) = field.split_once(':') else {
+            return false;
+        };
+        let key = key.trim();
+        if super::item_argument_root(key) != Some(key) || !keys.insert(key) {
+            return false;
+        }
+        let value = value.trim();
+        if super::item_argument_root(value) == Some(item) {
+            direct = true;
+        } else if !option_value(value, item) {
+            return false;
+        }
+    }
+    direct && !loop_names.contains(&item)
+}
+
+fn option_value(value: &str, item: &str) -> bool {
+    use super::super::syntax::is_static_string_literal;
+    if matches!(value, "true" | "false" | "null") || is_static_string_literal(value) {
+        return true;
+    }
+    let Some((callee, args)) = value.strip_suffix(')').and_then(|v| v.split_once('(')) else {
+        return false;
+    };
+    super::item_argument_root(callee).is_some()
+        && super::super::split_top_level(args).is_some_and(|args| {
+            args.contains(&item)
+                && args
+                    .iter()
+                    .all(|arg| *arg == item || is_static_string_literal(arg))
         })
 }
 
@@ -183,6 +248,40 @@ mod tests {
             BATCH.replace('\n', "\r\n"),
         ] {
             assert!(loop_findings(&source).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn bounded_batches_returning_item_options() {
+        let source = r#"async function run(records) {
+    const width = 8;
+    for (let n = 0; n < records.length; n += width) {
+        await Promise.all(
+            records.slice(n, n + width).map(function (row) {
+                return save({
+                    label: 'ready',
+                    enabled: true,
+                    entry: row,
+                    target: paths.join('out', row),
+                });
+            })
+        );
+    }
+}"#;
+        for newline in ["\n", "\r\n"] {
+            assert!(loop_findings(&source.replace('\n', newline)).is_empty());
+        }
+        for change in [
+            source.replace("return save", "save"),
+            source.replace("return save", "return\nsave"),
+            source.replace("entry: row", "entry: 'row'"),
+            source.replace("entry: row", "entry: other /* row */"),
+            source.replace("entry: row", "entry: row, key: n"),
+            source.replace("return save", "track(); return save"),
+            source.replace("n + width", "n + 1"),
+            source.replace("'ready'", "`ready ${notify()}`"),
+        ] {
+            assert_eq!(loop_findings(&change).len(), 1, "{change}");
         }
     }
 

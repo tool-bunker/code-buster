@@ -126,6 +126,7 @@ struct SourceLine<'a> {
     raw: &'a str,
     line: &'a str,
     syntax_line: &'a str,
+    syntax_source: &'a str,
     runtime_line: &'a str,
     sink_line: &'a str,
     uncommented_line: &'a str,
@@ -135,6 +136,7 @@ struct SourceLine<'a> {
     sink_lines: &'a [&'a str],
     index: usize,
     inside_loop: bool,
+    iteration_item: Option<&'a str>,
     sequential_loop: bool,
     event_wait: bool,
     sequential_await: bool,
@@ -184,9 +186,13 @@ fn source_findings(
     let comment_lines = comment_source.split('\n').collect::<Vec<_>>();
     let console_suppressions = eslint_no_console_suppressions(&comment_source, &comment_lines);
     let deno_suppressions = deno_lint_suppressions(&comment_lines, &syntax_lines);
-    let (inside_loop, inside_async, sequential_loop) = scopes_by_line(&syntax_lines);
-    let performance =
-        PerformanceFacts::from_source(&uncommented_source, &syntax_source, &inside_loop);
+    let scopes = scopes_by_line(&syntax_lines);
+    let performance = PerformanceFacts::from_source(
+        source,
+        &uncommented_source,
+        &syntax_source,
+        &scopes.inside_loop,
+    );
     let event_waits = imported_event_waits(&uncommented_source, &syntax_source);
     let sequential_awaits = loop_waits::sequential_await_lines(source, &syntax_source);
     let json_recovery_required =
@@ -201,7 +207,7 @@ fn source_findings(
         path,
         &sink_source,
         &uncommented_source,
-        &inside_loop,
+        &scopes.inside_loop,
         &mut findings,
     );
 
@@ -213,6 +219,7 @@ fn source_findings(
             raw: raw_lines[index],
             line: stripped_code.trim(),
             syntax_line: syntax_lines[index].trim(),
+            syntax_source: &syntax_source,
             runtime_line: runtime_lines[index].trim(),
             sink_line: stripped_sink.trim(),
             uncommented_line: uncommented_lines[index],
@@ -221,8 +228,9 @@ fn source_findings(
             code_lines: &code_lines,
             sink_lines: &sink_lines,
             index,
-            inside_loop: inside_loop[index],
-            sequential_loop: sequential_loop[index],
+            inside_loop: scopes.inside_loop[index],
+            iteration_item: scopes.iteration_item[index],
+            sequential_loop: scopes.sequential_loop[index],
             event_wait: syntax_lines[index]
                 .trim()
                 .strip_prefix("await ")
@@ -233,7 +241,7 @@ fn source_findings(
                         && event_waits.contains_key(&call[1])
                 }),
             sequential_await: sequential_awaits.contains(&index),
-            inside_async: inside_async[index],
+            inside_async: scopes.inside_async[index],
             tooling,
             json_recovery_required,
             caller_handled_json: caller_handled_json.contains(&index),
