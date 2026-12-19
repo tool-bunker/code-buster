@@ -1,0 +1,40 @@
+{
+  "id": "test-newly-disabled",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review this newly skipped test",
+  "title": "Review this newly skipped test",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "A previously active test now skips its checks.",
+  "suggestion": "Restore the check or document the reason and follow-up for the skip.",
+  "version": 3,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality/cases.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "java",
+    "rust",
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Use --include-tests or --all. Rust checks inspect recognized test functions, including inline tests.",
+    "Requires unique names in the same file at both Git revisions. Checks JS .skip, xit and xtest, direct Python skip decorators, Rust ignore, JUnit Disabled or Ignore and an initial unconditional Go Skip call. Conditional and suite-wide skips are unresolved.",
+    "Python case matching excludes nested helpers and classes without a recognizable test name or test base."
+  ]
+}

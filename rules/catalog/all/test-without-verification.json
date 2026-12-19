@@ -1,0 +1,42 @@
+{
+  "id": "test-without-verification",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Add behavior to this empty test",
+  "title": "Add behavior to this empty test",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "An empty test body can appear as a passing case without exercising any behavior.",
+  "suggestion": "Exercise the intended behavior and verify its outcome, or mark the case as pending.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality/cases.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "java",
+    "rust",
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Use --include-tests or --all. Rust checks inspect recognized test functions, including inline tests.",
+    "Checks empty recognized JS callbacks, Rust tests, JUnit methods, Go Test functions and Python tests including pass or ellipsis. Hooks and fixtures may still exercise behavior.",
+    "Runner fixture directories under test suites and TypeScript type-test files are excluded.",
+    "Recognized Spring Boot context startup checks and pytest-bdd scenario bindings are excluded.",
+    "Python case matching excludes nested helpers and classes without a recognizable test name or test base."
+  ]
+}

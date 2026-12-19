@@ -139,6 +139,9 @@ mod workflow_commands {
     use super::*;
 
     include!("cli/workflows.rs");
+    mod test_quality {
+        include!("cli/test_quality.rs");
+    }
 }
 
 mod language_rules {

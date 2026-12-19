@@ -1,0 +1,37 @@
+{
+  "id": "test-swallowed-failure",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Let assertion failures reach the test runner",
+  "title": "Let assertion failures reach the test runner",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "An empty catch around a synchronous expectation can hide its failure.",
+  "suggestion": "Remove the empty catch or use a framework matcher for the expected exception.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "dart",
+    "python"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Only selected test files are inspected. Use --include-tests or --all.",
+    "Checks a leading expect with an empty catch or a single Python assertion followed by except AssertionError and pass. Asynchronous failures and indirect handlers are unresolved."
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "id": "test-self-comparison",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Check the expected operand of this test",
+  "title": "Check the expected operand of this test",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "Both operands refer to the same name, so the comparison provides no independent expectation.",
+  "suggestion": "Use a separate expected value or check the intended property.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "dart",
+    "python",
+    "java",
+    "rust",
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Use --include-tests or --all. Rust checks inspect recognized test functions, including inline tests.",
+    "Checks simple names in Python self.assertEqual, Dart expect, Jest-style or Node assert equality, Rust assert_eq!, JUnit equality and Go Testify Equal calls. Custom equality and intentional reflexivity checks may match.",
+    "Runner fixture directories under test suites and TypeScript type-test files are excluded.",
+    "Explicitly named equality and reflexivity cases can intentionally compare a value with itself."
+  ]
+}

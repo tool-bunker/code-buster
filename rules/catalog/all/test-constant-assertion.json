@@ -1,0 +1,42 @@
+{
+  "id": "test-constant-assertion",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Replace an always-passing literal assertion",
+  "title": "Replace an always-passing literal assertion",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "A fixed successful comparison cannot detect a change in the implementation.",
+  "suggestion": "Compare the observed result with the expected value.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "dart",
+    "python",
+    "java",
+    "rust",
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Use --include-tests or --all. Rust checks inspect recognized test functions, including inline tests.",
+    "Checks simple passing literal assertions in Python, Dart, Jest-style and Node assert calls, Rust test macros, JUnit and Go Testify. Intentional pass markers may match.",
+    "Runner fixture directories under test suites and TypeScript type-test files are excluded.",
+    "JavaScript cases explicitly testing assertion counts are excluded."
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "test-mocks-subject",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Check the implementation instead of the configured mock return",
+  "title": "Check the implementation instead of the configured mock return",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "Calling a freshly configured mock directly verifies its setup without exercising the implementation.",
+  "suggestion": "Call the implementation with the mock as a dependency and check the observable result.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Only selected test files are inspected. Use --include-tests or --all.",
+    "Checks adjacent Jest or Vitest mockReturnValue or Python Mock and MagicMock setup followed by a direct zero-argument comparison with the same boolean or integer."
+  ]
+}

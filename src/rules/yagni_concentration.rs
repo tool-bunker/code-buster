@@ -142,6 +142,31 @@ mod tests {
     }
 
     #[test]
+    fn test_quality_cannot_trigger_or_inflate_concentration() {
+        let config = Config::defaults(".".into());
+        let mut findings: Vec<_> = rule_catalog::RULE_METADATA
+            .iter()
+            .filter(|rule| rule.packs.contains(&"test-quality"))
+            .map(|rule| finding(rule.id, 1))
+            .collect();
+        assert!(!findings.is_empty());
+        assert!(analyze(&findings, &config).is_empty());
+
+        findings.push(finding("single-use-trivial-wrapper", 4));
+        findings.push(finding("single-use-trivial-wrapper", 6));
+        assert!(analyze(&findings, &config).is_empty());
+
+        findings.push(finding("constant-argument-parameter", 8));
+        let result = analyze(&findings, &config);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].line, 4);
+        assert_eq!(
+            result[0].message,
+            "3 YAGNI findings from 2 rule families are concentrated in this file: constant-argument-parameter, single-use-trivial-wrapper"
+        );
+    }
+
+    #[test]
     fn requires_density_diversity_and_active_source_rules() {
         let wrappers = vec![
             finding("single-use-trivial-wrapper", 2),

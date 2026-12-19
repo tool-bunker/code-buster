@@ -1,0 +1,38 @@
+{
+  "id": "test-assertion-weakened",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review the replacement of exact equality with a presence check",
+  "title": "Review the replacement of exact equality with a presence check",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "maintainability",
+  "why": "A defined value can be incorrect even when the previous equality check would fail.",
+  "suggestion": "Keep the expected value check unless the required behavior has changed.",
+  "version": 3,
+  "semanticMaturity": "project",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "test-quality"
+  ],
+  "implementation": "src/rules/test_quality/cases.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "java"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Only selected test files are inspected. Use --include-tests or --all.",
+    "Compares uniquely named tests in the same file against a Git base. Only single exact boolean or integer checks replaced with toBeDefined(), is not None or assertNotNull() on the same name are recognized.",
+    "Python case matching excludes nested helpers and classes without a recognizable test name or test base."
+  ]
+}

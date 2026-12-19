@@ -15,6 +15,7 @@ struct FileLexicalFacts {
 
 pub struct SourceAnalysisContext<'a> {
     raw_sources: &'a BTreeMap<String, String>,
+    pub(crate) raw_base_sources: &'a BTreeMap<String, String>,
     sources: Cow<'a, BTreeMap<String, String>>,
     lexical_facts: BTreeMap<String, FileLexicalFacts>,
     base_sources: BTreeMap<String, String>,
@@ -54,6 +55,7 @@ impl<'a> SourceAnalysisContext<'a> {
         static EMPTY_PATHS: LazyLock<BTreeSet<String>> = LazyLock::new(BTreeSet::new);
         Self {
             raw_sources: sources,
+            raw_base_sources: &EMPTY_SOURCES,
             sources: Cow::Borrowed(sources),
             lexical_facts: sources
                 .keys()
@@ -115,12 +117,14 @@ impl<'a> SourceAnalysisContext<'a> {
             sources.insert(path.clone(), filtered);
             lexical_facts.insert(path.clone(), facts);
         }
+        let raw_base_sources = base_sources;
         let base_sources = base_sources
             .iter()
             .map(|(path, source)| (path.clone(), mask_test_regions(path, source).into_owned()))
             .collect::<BTreeMap<_, _>>();
         Self {
             raw_sources,
+            raw_base_sources,
             sources: Cow::Owned(sources),
             lexical_facts,
             base_sources,

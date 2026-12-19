@@ -23,6 +23,7 @@ pub(crate) mod repository_policy;
 pub(crate) mod runtime_bootstrap;
 pub(crate) mod sql_inline;
 pub(crate) mod structure;
+pub(crate) mod test_quality;
 pub(crate) mod trivial_wrappers;
 pub(crate) mod ui_consistency;
 pub(crate) mod yagni;
