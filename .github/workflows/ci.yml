@@ -65,6 +65,12 @@ jobs:
           executable: ${{ matrix.binary }}
           advisory: 'true'
           fail-on-issues: 'true'
+      - name: Check self-review advisories and additional scans
+        env:
+          REVIEW_REPORT: ${{ steps.self-review.outputs.json-path }}
+        shell: bash
+        run: |
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tool/check_self.py '${{ matrix.binary }}' --review-report "$REVIEW_REPORT"
       - name: Upload self-review reports
         if: ${{ always() && steps.self-review.outputs.report-directory != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -121,6 +127,6 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: dtolnay/rust-toolchain@360a4e93673de6630fac2478bc9e35244b01a759 # 1.88.0
-      - run: python3 -B -m unittest tool/test_release_notes.py tool/test_prepare_release.py
+      - run: python3 -B -m unittest tool/test_release_notes.py tool/test_prepare_release.py tool/test_check_self.py
       - run: cargo package --locked
       - run: ./tool/rehearse-release.sh "$RUNNER_TEMP/cb-rehearsal"

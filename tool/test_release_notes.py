@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from release_notes import extract_release_notes
+if __package__:
+    from .release_notes import extract_release_notes
+else:
+    from release_notes import extract_release_notes
 
 
 class ReleaseNotesTests(unittest.TestCase):

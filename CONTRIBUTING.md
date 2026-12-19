@@ -47,9 +47,9 @@ edges, start in `src/graph/dependency.rs` and follow the language resolver in
 windows and selects spans. The modules under `duplication/` handle source
 normalization, exclusions and repeated conditions.
 
-CB's own advisory reviews flag files above the 2,000-line limit set in
-`code-buster.toml`. Other projects can opt in by setting `max_file_lines`
-under `[analysis]`. The default of zero disables the check.
+The default advisory limits are 2,000 physical lines per file and 200 per
+function. See [size and dependency advisories](README.md#size-and-dependency-advisories)
+for overrides and the evidence required by `dependency-hotspot`.
 
 The repository's own `code-buster.toml` checks dependencies between the app,
 reporting, engine, graph and model layers. Keep shared scan data in
@@ -150,7 +150,17 @@ cargo package --allow-dirty --locked
 cargo build --release --locked
 ./target/release/cb version
 ./target/release/cb summary --advisory --no-cache --format json
+python3 -B tool/check_self.py target/release/cb
 ```
+
+The self-check runs uncached review, summary, dead code, duplication and
+structure scans. Each must finish with files analyzed and zero findings,
+including advisories. It also runs review and dead code with tests included.
+Only the test-inclusive review expects findings. Three compatibility fixture
+findings must match by rule, path, line and mode. Inspect any change to those
+fixtures before updating the expectations in `tool/check_self.py`.
+Native CI reuses the Action's review JSON and uploads the additional reports
+in the same artifact.
 
 Executable-path fixtures should hard-link the Cargo-built binary rather than copy
 it immediately before execution. Create their temporary directory beside the

@@ -58,6 +58,7 @@ class PrepareReleaseTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            timeout=30,
         )
 
     def test_updates_real_integration_action_ref_and_release_files(self) -> None:
