@@ -2,6 +2,290 @@
 
 ## Unreleased
 
+## 1.1.0
+
+### Highlights
+
+- Review tests for missing verification, weakened assertions and newly
+  disabled checks. Use `--include-tests` to include test files.
+- Check dependency declarations in private packages with `cb dead`.
+  Use `cb review --advisory` to find unused private helpers.
+- Review file and function size, dependency hotspots and long import
+  chains with `cb review --advisory`.
+
+### Detection improvements
+
+- Ignore blank Python `print()` calls in exception handlers. Recognize
+  resources stored on an instance through a method that returns its input.
+- Recognize bounded JavaScript and TypeScript batches when a map callback
+  returns a call with the current item in an options object.
+
+- Apply Rust panic checks consistently to inline and separately declared
+  test modules. Keep checking modules shared with production code.
+- Skip Python documentation, embedded scripts and incomplete multiline
+  conditions when identifying repeated single-line predicates.
+
+- Recognize generated Javadoc pages, stock stylesheets and navigation
+  scripts, plus Dokka HTML. Keep authored pages with examples of generator
+  comments in scope.
+- Ignore imports from Jest and Vitest configuration files and Rust modules
+  gated internally by `#![cfg(test)]` when checking production dependencies.
+- Distinguish Python `requests` calls from similarly named mappings and
+  recognize cleanup through a saved, invoked `close` method.
+
+- Measure Go generic functions and methods with multiline signatures. Skip
+  bodyless declarations so they cannot take credit for the next function's
+  branches or length. Ignore identifiers such as `while` and `catch` in Go.
+
+- Count Python decisions in f-string fields and after floor division.
+  Distinguish pattern matching from names such as `match` and `case`. Keep continued
+  expressions and comments between statements inside function boundaries
+  and exclude trailing blank lines from function length.
+
+- Keep JSX conditions with their enclosing function and count block arrow
+  default expressions with the callback. Ignore `case` in prose when it
+  lacks a switch label.
+
+- Measure TypeScript functions and methods through their actual bodies when
+  signatures contain nested object types, generic returns or callback
+  parameters. Nested functions now own their decisions in these cases.
+
+- Ignore control words in JSX prose when they lack a JavaScript control
+  header. Skip array membership checks on the current loop item while
+  retaining repeated scans of shared arrays in nested loops.
+
+- Keep nested templates, JSX closing tags and apostrophes in JSX text
+  from merging JavaScript and TypeScript functions across lines. Ignore
+  template text and regex literals in complexity scores,
+  and measure generic callbacks separately. Changed-code reviews no longer
+  charge nested block callbacks, optional chains or nullish defaults to
+  the enclosing function.
+
+- Ignore JavaScript, TypeScript and Java comments in near-duplicate
+  comparisons. Exclude standalone Java `@Override` markers and empty
+  anonymous callbacks. Count adjacent Java string literals joined by `+`
+  as one value. Java method detection now skips examples in
+  comments and text blocks and ignores braces in literals.
+
+- Exclude standalone Python function docstrings from the minimum length
+  and similarity score for normalized and semantic near-duplicate checks.
+  Keep unindented text inside multiline Python strings from cutting
+  function spans short.
+
+- Ignore trailing blank lines when checking the near-duplicate function
+  length threshold. In semantic mode, distinguish Python mapping lookups
+  from HTTP calls, include literal Go route group prefixes and reduce
+  SQL matches in prose. Count shared contract locations once when
+  functions are nested.
+
+- Exclude JavaScript and TypeScript member names such as `promise.catch()`
+  and `Symbol.for()` from branch counts in reviews and changed-code checks.
+- Keep shared binding imports in Svelte scripts from inflating
+  exact duplicate blocks.
+
+- Reduce development dependency warnings for Vite diagnostics replaced by
+  empty modules in default builds and Alchemy deployment settings. Keep
+  production dependency checks active for literal npm package entry points.
+
+- Reduce development dependency warnings for browser code bundled by Vite
+  and static SvelteKit builds while retaining visible server imports.
+
+- Keep npm build, test, lint and typecheck scripts and their direct tooling
+  helpers out of production dependency warnings when CB sees no runtime use.
+
+- Check the nearest locked npm workspace installation for undeclared
+  imports. Local links now take precedence over hoisted packages.
+
+- Recognize YAML parsers loaded indirectly by npm `config` in unused and
+  test-only dependency checks for private JavaScript and TypeScript packages.
+
+- Account for dependencies used by generated Wayland interfaces, clients
+  and servers in Rust unused and test-only dependency checks.
+
+- Recognize configured npm plugins and locked peers of runtime imports
+  when checking for unused and test-only dependencies in private packages.
+- Exclude npm benchmarks and test helpers imported by tests from production
+  dependency warnings unless a non-test import or configured entry point
+  establishes production use.
+
+- Keep TypeScript declaration files out of dead-export candidates and
+  recognize literal bracket lookups on resolved JavaScript and TypeScript
+  module bindings, including registered callbacks and provider factories.
+- Count leading TypeScript triple-slash type references in unused and
+  test-only npm dependency checks without adding runtime imports.
+
+- Count nested Python handlers separately for complexity and keep calls
+  inside one-line Python helpers out of the enclosing function's
+  responsibility checks. Function length still includes nested code.
+- Ignore JavaScript and TypeScript configuration keys such as `catch:`
+  when measuring complexity and changes in complexity.
+
+- Keep JavaScript and TypeScript callbacks that check a property and call
+  different operations out of the same near-duplicate group.
+
+- Exclude Python declaration stubs from near-duplicate groups and distinguish
+  simple try/catch wrappers that call different operations in normalized
+  and semantic duplication modes.
+
+- Keep whole-line Python module imports and JavaScript or TypeScript binding
+  imports out of exact duplicate blocks. Preserve repeated executable code
+  and side-effect-only JavaScript imports.
+- Require explicit construction with `new` for `single-product-factory` in
+  Java, C#, JavaScript and TypeScript so static calls do not inflate YAGNI
+  findings.
+
+- Add seven advisory checks for selected test files across Rust, Go, Java,
+  Python, JavaScript, TypeScript and Dart. Framework coverage varies.
+  Check for constant and self-comparing assertions, swallowed failures,
+  empty tests and direct mock return checks. Git comparisons also identify
+  newly disabled tests and exact expectations reduced to presence checks.
+  Use `cb review --changed --include-tests --advisory` for local edits.
+  Inline Rust tests participate only when tests are included, even on cache hits.
+  Recognize intentional equality checks, runner fixtures, Spring Boot startup
+  tests, pytest-bdd bindings and nested Python helpers. Test-quality findings
+  no longer contribute to `yagni-concentration`.
+
+- Treat literal-only `concat!` patterns like other fixed Rust regexes in
+  the `unwrap` and `expect` checks. Dynamic patterns remain reportable.
+
+- Keep CSS token suggestions local to their declaration block unless the
+  token is shared on `:root` or `html`. Group identical evidence on one line.
+
+- Count Svelte and Vue script imports when checking unused exports in
+  private packages. Recognize SvelteKit route exports and keep application
+  playground routes and components in the scan.
+- Group re-exports by file in `cb dead`, preserving additional locations.
+  Discarded test assets no longer mark a dead-code scan partial when they
+  contain invalid UTF-8.
+- Follow reusable Dart test suites under `lib` to their helpers. Continue
+  treating standalone test entry points as test code.
+- Reduce false alarms for Go template selectors, sample passwords in
+  JavaScript payload builders, replaced Thymeleaf fragments and forms
+  that cancel submission in Svelte or an inline listener.
+  Recognize direct Go credential names and JavaScript `apiKey` assignments.
+- Fix `cb dead` reporting re-exports inside comments and multiline strings.
+  Detect multiline and type-only TypeScript re-exports.
+- Respect file classification when checking for private production helpers
+  used only by tests and Rust panic paths in test support code.
+- Continue scanning when temporary directories disappear while counting
+  excluded files during a concurrent build.
+
+- Add `undeclared-dependency` to `cb dead`. It highlights production
+  imports of undeclared npm or Dart packages when a lockfile shows how
+  they could resolve, including hoisted npm workspace dependencies.
+
+- Add the `dev-dependency-in-production` advisory to `cb dead` for private
+  npm, Cargo and Dart packages. It groups production imports by development
+  dependency and lists the importing files.
+
+- Distinguish runtime dependencies imported only by test files from unused
+  dependencies in private npm, Cargo and Dart packages. The new
+  `test-only-dependency` advisory links each declaration to its test files.
+
+- Improve `cb dead` for private Rust and JavaScript-family packages. Ignore
+  declarations in comments and strings, recognize JSDoc type references
+  and refresh cached findings when package manifests change.
+- Check private JavaScript and TypeScript apps for unreachable modules
+  under configured entry points. Add the `unused-dependency` advisory
+  for private npm packages, Rust crates and Dart packages. Count Cargo
+  aliases and conditional Dart imports.
+
+- Group near-duplicate functions into one finding per reference function
+  with direct matches linked. Normalized and semantic scans can report
+  fewer actionable findings. Changed-line reviews point to an edited
+  member. Skip redundant comparisons and stop when the similarity threshold
+  is out of reach.
+
+- Detect consistent parameter and local renames in normalized and semantic
+  function comparisons. Group repeated validation conditions that check
+  the same members on differently named objects in one file.
+
+- Extend advisory checks to two-operation interfaces with one stateless
+  implementation, classes that forward all three or four public methods to
+  one field, and single-use Rust and Go factories that only fill matching
+  struct fields.
+
+- Extend conditional simplification and dead-code checks to C#, Dart and
+  C++. Keep Dart's existing actionable unreachable-statement rule.
+- Add the `test-only-private-function` advisory for Rust inline tests and
+  selected Go test files. Report the first test reference and distinguish
+  those helpers from unused functions.
+
+- Extend five control-flow advisories to Rust, Go and Java. Check literal
+  unreachable branches in Java, private Java methods, private Rust free
+  functions and unexported Go functions across selected package files.
+
+- Add `redundant-boolean-expression`, `else-after-return` and `collapsible-if`
+  advisories for JavaScript, TypeScript and Python. Each rule groups repeated
+  evidence within a file.
+
+- Add three advisory rules. `unused-private-method` checks explicit private
+  methods in JavaScript and TypeScript. `unreachable-statement` and
+  `identical-branches` check those languages and Python for code after a
+  return and matching conditional bodies.
+
+- Add advisory checks for unused file-local functions and unreachable branches
+  guarded by literal booleans. Extend `single-use-trivial-wrapper` to named
+  JavaScript and TypeScript block arrows and check for additional references
+  such as exports and callbacks.
+
+- Extend responsibility advisories to Python functions, named JavaScript and
+  TypeScript block arrows, and multiline declarations. Keep nested named
+  helpers separate in Python and JavaScript/TypeScript. Ignore routine logging
+  and browser property reads when counting external systems.
+- Add three advisory rules. `long-dependency-chain` traces linear import paths,
+  `unstable-dependency` checks dependency direction and
+  `mixed-file-responsibilities` identifies separate groups of functions
+  working with different external systems. The file check looks for three
+  systems with two functions each or two systems with four functions each.
+- Exclude Rust-style qualified file and directory variants from filesystem
+  evidence. Ignore C# enum member declarations when resolving type references
+  and recognize short names of local classes deriving directly from Attribute.
+  This can change dependency, cycle, architecture and dead-file findings.
+- Treat licensed, versioned CSS bundles consisting entirely of icon mappings
+  as vendored in discovery and `cb inspect`. Use `--include-vendored` or a
+  production override to include them.
+- Flag files over 2,000 lines and functions over 200 lines as advisories by
+  default. Zero disables either limit. Explicit function limits retain their
+  existing actionable default. `cb config` shows both effective limits.
+- Count physical lines consistently with or without a final newline. Use
+  `cb baseline migrate` to review affected size fingerprints.
+- Add the `dependency-hotspot` advisory for files with complex logic, at
+  least five importers and eight local dependencies. Go counts packages.
+- Ignore braces and control flow in Go comments and strings when measuring
+  functions. This can change complexity and function length findings.
+- Include exported JavaScript and TypeScript arrow declarations in function
+  spans, and measure Dart functions before whitespace normalization.
+- Explain the specific risks and next steps for oversized files, TODO and
+  FIXME comments, self-comparisons, redundant boolean branches, large inline
+  collections and C# goto statements.
+
+### Dependency graphs and cache
+
+- Prevent stack overflows when checking deep file, architecture, Java package
+  and Dart package graphs for cycles. Java imports now resolve against the
+  longest matching package prefix.
+- Point file cycles at the first import in the reported chain. JSON traces
+  include each dependency and its line. For JavaScript, TypeScript and Lua,
+  cycle traces use the first load-time import even if a deferred import of
+  the same file appears earlier.
+- Point layer cycles at the reference that closes the cycle. JSON traces show
+  one representative dependency per hop. Existing layer-cycle baseline
+  fingerprints remain valid.
+- Point `architecture-forbidden-dependency` and Dart MVVM violations at the
+  first resolved reference to each forbidden file.
+- Ignore Dart directive examples in block comments and multiline strings
+  when resolving dependencies and displaying graph labels.
+- Ignore Java and C# type names in comments and string literals when building
+  dependency graphs. C# interpolation expressions still count. These changes
+  can affect cycle and dead-file findings.
+- Reduce memory and disk usage by sharing file paths in dependency graphs
+  and storing each path once in the graph cache. Older graphs rebuild on
+  first use.
+- Remove cached graphs and findings unused for 30 days, including in custom
+  cache directories. Large cleanups run in batches across cached scans.
+  `--no-cache` skips cleanup.
+
 ## 1.0.2
 
 - Report `production-imports-test-code` at the first resolved import of each
