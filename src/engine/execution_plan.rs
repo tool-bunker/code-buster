@@ -64,11 +64,12 @@ impl<'a> ExecutionPlan<'a> {
         };
 
         // Custom and imported rules retain the full schedule. A selected pack can emit
-        // more than the requested rule, so honor every rule owned by that pack.
+        // more than the requested rule. An aggregate rule only runs when all
+        // its prerequisite packs are scheduled, including its after-main pack.
         let needs_graph = only_families.is_none()
             || rule_catalog::RULE_METADATA.iter().any(|metadata| {
                 metadata.requirements.contains(&"graph")
-                    && metadata.packs.iter().any(|family| allows(family))
+                    && metadata.packs.iter().all(|family| allows(family))
             });
         let mut plan = Self {
             selected_rule,

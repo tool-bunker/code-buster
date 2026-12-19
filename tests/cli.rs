@@ -189,6 +189,9 @@ mod cache_pruning;
 #[path = "cli/migration.rs"]
 mod migration;
 
+#[path = "cli/maintainability.rs"]
+mod maintainability;
+
 #[path = "cli/private_packages.rs"]
 mod private_packages;
 

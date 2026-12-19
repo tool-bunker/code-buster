@@ -1,0 +1,43 @@
+{
+  "id": "collapsible-if",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Combine nested guards",
+  "title": "Combine nested guards",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "An outer guard that contains only another guard can add unnecessary nesting.",
+  "suggestion": "Consider combining the conditions with short-circuit AND in their original order. Keep separate guards when they clarify intent.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/simplify.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "rust",
+    "go",
+    "java",
+    "dart",
+    "csharp",
+    "cpp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires an outer body containing only a nested guard. Skips alternative branches and additional outer statements.",
+    "Checks simple identifier conditions and requires braces outside Python. Groups evidence by file.",
+    "Check operator overloads before combining conditions in languages such as C++ and C#."
+  ]
+}

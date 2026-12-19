@@ -1,0 +1,42 @@
+{
+  "id": "else-after-return",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review else after return",
+  "title": "Review else after return",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "An unconditional return already exits the function. The else block adds indentation to the remaining work.",
+  "suggestion": "Consider moving the remaining work after the guard. Preserve block scope and any intentional symmetry.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/simplify.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "rust",
+    "go",
+    "java",
+    "dart",
+    "csharp",
+    "cpp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Requires a single return followed by a plain else starting with a call or assignment. Skips paired returns. Preserve local scope and lifetimes when reviewing.",
+    "Checks simple identifier conditions and requires braces outside Python. Groups evidence by file."
+  ]
+}

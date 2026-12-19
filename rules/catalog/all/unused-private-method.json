@@ -1,0 +1,41 @@
+{
+  "id": "unused-private-method",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review unused private method",
+  "title": "Review unused private method",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "An explicitly private method without visible references may be obsolete.",
+  "suggestion": "Check indirect callers and framework conventions before removing the method.",
+  "version": 4,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText",
+    "functions"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/methods.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "java",
+    "dart",
+    "csharp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "TypeScript function and method headers use balanced parameter lists and skip object and generic return types before the body. Header scanning is limited to 64 KiB. Complex conditional or literal types and computed method names may remain unresolved.",
+    "Checks JavaScript and TypeScript # methods and explicit private methods in TypeScript and Java. Skips constructors, annotated hooks and Java serialization callbacks.",
+    "Counts visible references across the file. Reflection, dynamic access and identically named members can affect results.",
+    "Checks explicit private C# methods outside partial types and underscore-prefixed Dart methods in single-file libraries. Attributes, reflection and generated consumers can affect detection."
+  ]
+}

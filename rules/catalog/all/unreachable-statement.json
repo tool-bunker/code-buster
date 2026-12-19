@@ -1,0 +1,41 @@
+{
+  "id": "unreachable-statement",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review statement after return",
+  "title": "Review statement after return",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "An unconditional return prevents the next statement in the same block from executing.",
+  "suggestion": "Remove the dead statement or correct the early return after checking the intended control flow.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/flow.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "rust",
+    "go",
+    "java",
+    "csharp",
+    "cpp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks the next executable line after a standalone single-line return. Requires matching indentation and a semicolon outside Python and Go.",
+    "Groups evidence by file. Does not trace conditional exits or infer control flow through calls."
+  ]
+}

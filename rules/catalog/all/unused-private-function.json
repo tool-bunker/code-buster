@@ -1,0 +1,43 @@
+{
+  "id": "unused-private-function",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review unused private function",
+  "title": "Review unused private function",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A private function without visible references may be leftover implementation code.",
+  "suggestion": "Check indirect entry points and generated bindings before removing the helper.",
+  "version": 5,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText",
+    "functions"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/private.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "cpp",
+    "rust",
+    "go",
+    "dart"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "JavaScript and TypeScript block arrows use balanced parameter lists. Anonymous arrows with defaults can start at the parameter list. Complex return annotations and destructured variable bindings may not be recognized.",
+    "TypeScript function ranges skip balanced object and generic return types. Complex type signatures and headers beyond 64 KiB may remain unresolved.",
+    "Checks file-local JavaScript and TypeScript module functions and block arrows, static C functions, private Rust free functions in files without external submodules and unexported Go package functions.",
+    "Go references are counted across selected files in the same directory. Methods and entry points are skipped. Generated bindings, macros, excluded files and incomplete scan scope can affect results.",
+    "Also checks static free functions in C++ implementation files with resolved local includes and top-level underscore-prefixed functions in Dart libraries without parts."
+  ]
+}

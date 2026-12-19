@@ -1,0 +1,42 @@
+{
+  "id": "unreachable-branch",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review unreachable branch",
+  "title": "Review unreachable branch",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A literal condition keeps this branch from running, so its behavior can silently drift.",
+  "suggestion": "Remove the unreachable path or restore the intended condition. Check intentional development guards first.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/branches.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "rust",
+    "go",
+    "java",
+    "dart",
+    "csharp",
+    "cpp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks literal false conditions and plain else blocks following literal true conditions. Requires a braced body outside Python. Does not evaluate expressions, variables or feature flags.",
+    "Intentional disabled code may be reported. Empty blocks and Python import-only type guards are skipped."
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "id": "redundant-boolean-expression",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Simplify boolean return",
+  "title": "Simplify boolean return",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "Choosing between opposite boolean literals can obscure the condition that determines the result.",
+  "suggestion": "Return the condition or its negation. Preserve a boolean result with explicit conversion if the value may be non-boolean.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/simplify.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "rust",
+    "go",
+    "java",
+    "dart",
+    "csharp",
+    "cpp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Checks opposite literal returns in simple if/else pairs, Rust boolean tail expressions and single-line conditional returns in JavaScript, TypeScript, Java, Python, C#, Dart and C++.",
+    "Requires an identifier condition and braced branches outside Python. Does not infer operand types. Groups evidence by file."
+  ]
+}

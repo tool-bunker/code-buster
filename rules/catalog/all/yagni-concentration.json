@@ -9,7 +9,7 @@
   "legacyGroup": "yagni",
   "why": "Several independent YAGNI findings in one file can indicate a broader pattern of speculative flexibility and one-use indirection.",
   "suggestion": "Review the file from its callers inward, remove unused variation, and collapse layers that do not own behavior.",
-  "version": 1,
+  "version": 5,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -38,6 +38,7 @@
   "languageVersions": [],
   "limitations": [
     "Requires at least three active YAGNI findings from two distinct rule IDs in one file.",
+    "Test-quality findings do not contribute to the count or rule diversity.",
     "Concentration is advisory evidence for holistic review, not proof that every abstraction should be removed."
   ]
 }

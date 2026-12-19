@@ -1,0 +1,42 @@
+{
+  "id": "identical-branches",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review identical conditional branches",
+  "title": "Review identical conditional branches",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "Both branches perform the same work, which may hide a missing alternative.",
+  "suggestion": "Check whether one branch should differ. Preserve any necessary evaluation when removing a redundant condition.",
+  "version": 3,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/flow.rs",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "rust",
+    "go",
+    "java",
+    "dart",
+    "csharp",
+    "cpp"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Compares braced blocks and single-line Python suites on separate lines under simple identifier conditions.",
+    "Groups evidence by file. Differences in comments, literals or internal formatting can prevent a match."
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "test-only-private-function",
+  "language": "all",
+  "group": "maintainability",
+  "listingTitle": "Review private function used only by tests",
+  "title": "Review private function used only by tests",
+  "mvvm": false,
+  "defaultSeverity": "info",
+  "legacyGroup": "core",
+  "why": "A helper used only by tests can add unnecessary code to the production build.",
+  "suggestion": "Check excluded callers and generated bindings. If only tests need the helper, move it into test support or gate it for tests.",
+  "version": 2,
+  "semanticMaturity": "token",
+  "securityKind": "none",
+  "taxonomy": [
+    "maintainability"
+  ],
+  "requirements": [
+    "sourceText",
+    "functions"
+  ],
+  "packs": [
+    "local-dead-code"
+  ],
+  "implementation": "src/rules/local_dead_code/native.rs",
+  "languages": [
+    "rust",
+    "go"
+  ],
+  "frameworks": [],
+  "languageVersions": [],
+  "limitations": [
+    "Functions declared in files classified as tests are already test support and are excluded.",
+    "Checks selected Go package files including _test.go files when scanned, and inline Rust test regions in selected production files.",
+    "Uses lexical references to private free functions. Callers outside the selected sources, dynamic dispatch and generated bindings are not resolved."
+  ]
+}
