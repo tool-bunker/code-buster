@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Trace compiled workspace exports and relative re-exports back to TypeScript
+  when the package's `rootDir` and `outDir` identify one selected source.
+  Include the relevant `tsconfig.json` in `dead-export` evidence.
+- Follow explicit workspace dependencies in `cb dead` through exact exports,
+  wildcard subpaths and conditional exports with one runtime target. Respect
+  blocked subpaths. Report the import path and owning manifest for unused exports
+  on those entry points so reviewers can check package consumers.
+- Skip generated Supabase types in `dead-export` when the owning package
+  script writes directly to a literal TypeScript path. Runtime exports in
+  the same file remain eligible.
+- Count named imports from Astro components and excluded JS/TS tests as
+  evidence for `cb dead`. Support exact local path aliases and TanStack Start's
+  router entry point. Keep Next.js API handlers under slugs such as
+  `run-tests` in production scans while respecting classification overrides.
+- In private JavaScript and TypeScript packages, `cb dead` follows literal
+  namespace reads through simple const aliases and relative `export *` chains.
+  It recognizes Next.js App Router exports and leading named MDX imports
+  (relative paths and simple tsconfig or jsconfig prefix aliases) in auto mode.
+  Two modules declaring the same unused export no longer hide it.
+- Recognize framework entry points for Next.js, React Router and TanStack
+  Router in the owning package. Follow Drizzle schema registration through
+  namespace imports and re-exports while still checking unrelated helpers.
+
 ## 1.1.0
 
 ### Highlights

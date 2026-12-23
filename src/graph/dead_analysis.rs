@@ -674,6 +674,10 @@ pub(crate) fn classify_mvvm(path: &str, config: &Config) -> Option<MvvmLayer> {
 }
 
 fn glob_matches(path: &str, pattern: &str) -> bool {
+    compile_path_glob(pattern).is_some_and(|regex| regex.is_match(&path.replace('\\', "/")))
+}
+
+pub(crate) fn compile_path_glob(pattern: &str) -> Option<Regex> {
     let normalized = pattern.replace('\\', "/");
     let mut expression = String::from("^");
     let bytes = normalized.as_bytes();
@@ -699,10 +703,7 @@ fn glob_matches(path: &str, pattern: &str) -> bool {
         }
     }
     expression.push('$');
-    let Ok(regex) = Regex::new(&expression) else {
-        return false;
-    };
-    regex.is_match(&path.replace('\\', "/"))
+    Regex::new(&expression).ok()
 }
 
 fn mvvm_label(layer: MvvmLayer) -> &'static str {

@@ -1,52 +1,15 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[path = "private_packages/exports.rs"]
+mod exports;
+
 fn dead(root: &TempDirectory, extra: &[&str]) -> Value {
     let mut args = vec!["--advisory", "--verbose", "--format", "json"];
     args.extend_from_slice(extra);
     let output = run_dead(&root.path, &args);
     assert!(output.status.success(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
-}
-
-#[test]
-fn private_exports_use_code_references_and_ignore_prose() {
-    let root = TempDirectory::new("private-exports");
-    root.write("package.json", br#"{"private":true}"#);
-    root.write("Cargo.toml", b"[package]\npublish = false\n");
-    root.write(
-        "src/api.ts",
-        br#"// retired
-export function retired() {}
-export const label = "retired";
-export default function ExternalName() {}
-export function typeSource() {}
-/** @param {ReturnType<typeof typeSource>} options */
-/*
-export function fake() {}
-*/
-console.log(`result: ${label}`);
-"#,
-    );
-    root.write(
-        "src/lib.rs",
-        br##"pub const fn abandoned() -> u8 { 1 }
-// abandoned
-pub fn called() {}
-fn use_it() { called(); }
-const TEXT: &str = r#"
-pub fn pretend() {}
-"#;
-"##,
-    );
-    let report = dead(&root, &["--only", "dead-export", "--no-cache"]);
-    let rows = report["findings"].as_array().unwrap();
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0]["path"], "src/api.ts");
-    assert_eq!(rows[0]["line"], 2);
-    assert_eq!(rows[0]["confidence"], "low");
-    assert!(rows[0]["message"].as_str().unwrap().contains("retired"));
-    assert!(rows[1]["message"].as_str().unwrap().contains("abandoned"));
 }
 
 #[test]
@@ -792,122 +755,6 @@ export 'stub.dart'
 }
 
 #[test]
-fn re_exports_only_report_code_and_preserve_original_lines() {
-    let root = TempDirectory::new("re-export-syntax");
-    root.write(
-        "src/lib.rs",
-        br##"const EXAMPLE: &str = r#"
-pub use pretend::Foo;
-"#;
-/* nested /* comment */
-pub use hidden::Foo;
-*/
-pub /* facade */ use actual::Foo;
-"##,
-    );
-    root.write(
-        "src/index.ts",
-        br#"const doc = `
-export * from 'pretend';
-`;
-/*
-export { X } from 'fake';
-*/
-export {
-  Real
-} from './actual';
-export type { RealType } from './types';
-export { local };
-"#,
-    );
-    root.write(
-        "lib/client.dart",
-        br#"const doc = """
-export 'pretend.dart';
-""";
-/*
-export 'fake.dart';
-*/
-export 'actual.dart';
-"#,
-    );
-    let result = dead(&root, &["--only", "re-export", "--no-cache"]);
-    assert_eq!(
-        result["findings"][1]["related_files"],
-        json!(["src/index.ts:10"])
-    );
-    let locations = result["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            assert_eq!(f["code"], "re-export");
-            assert_eq!(f["confidence"], "medium");
-            (f["path"].as_str().unwrap(), f["line"].as_u64().unwrap())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        locations,
-        vec![
-            ("lib/client.dart", 7),
-            ("src/index.ts", 7),
-            ("src/lib.rs", 7)
-        ]
-    );
-}
-
-#[test]
-fn component_imports_count_as_references_without_scanning_markup_as_code() {
-    let root = TempDirectory::new("component-imports");
-    root.write("package.json", br#"{"private":true}"#);
-    root.write("api.ts", b"export function loadItems() {}\nexport const Item = 1;\nexport function unused() {}\nexport function renderPage() {}\n");
-    root.write(
-        "Page.svelte",
-        br#"<!-- <script>import { unused } from './api'</script> -->
-<script module lang="ts">
-import type { Item } from './api'
-</script>
-<script>
-import {
-  loadItems as load
-} from './api'
-const doc = "import { unused } from './api'"
-// import { unused } from './api'
-load()
-</script>
-<div>unused</div>"#,
-    );
-    let args = ["--only", "dead-export"];
-    let before = dead(&root, &args);
-    assert_eq!(before["findings"].as_array().unwrap().len(), 2);
-    root.write(
-        "Page.vue",
-        br#"<template><p>unused</p></template>
-<script setup lang="ts">
-import { renderPage } from './api'
-renderPage()
-</script>"#,
-    );
-    root.write(
-        "tests/Unused.vue",
-        b"<script>import { unused } from './api'</script>",
-    );
-    let report = dead(&root, &args);
-    assert_eq!(report["files"], 2);
-    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
-    let row = &report["findings"][0];
-    assert_eq!(row["code"], "dead-export");
-    assert_eq!(row["path"], "api.ts");
-    assert_eq!(row["line"], 3);
-    assert_eq!(row["confidence"], "low");
-    assert_eq!(dead(&root, &args)["manifest"]["cache"]["findingsHit"], true);
-    assert_eq!(
-        dead(&root, &["--only", "dead-export", "--include-tests"])["findings"],
-        json!([])
-    );
-}
-
-#[test]
 fn application_playground_routes_are_not_example_projects() {
     let root = TempDirectory::new("component-routes");
     root.write("package.json", br#"{"private":true}"#);
@@ -948,115 +795,6 @@ fn discarded_test_assets_do_not_mark_dead_scans_partial() {
 }
 
 #[test]
-fn route_options_require_a_kit_package_and_dynamic_imports_need_code() {
-    let root = TempDirectory::new("route-options");
-    root.write(
-        "package.json",
-        br#"{"private":true,"devDependencies":{"@sveltejs/kit":"^2"}}"#,
-    );
-    root.write("src/routes/+layout.js", b"export const ssr = false;\nexport const trailingSlash = 'ignore';\nexport const extra = false;\n");
-    root.write(
-        "src/routes/+page.server.ts",
-        b"export const actions = {};\n",
-    );
-    root.write(
-        "src/api.ts",
-        b"export function mountView() {}\nexport const other = 1;\n",
-    );
-    root.write(
-        "src/Picker.vue",
-        br#"<script setup>
-const { mountView: show } = await import('./api');
-// const { other } = await import('./api');
-</script>"#,
-    );
-    let args = ["--only", "dead-export", "--no-cache"];
-    let result = dead(&root, &args);
-    let rows = result["findings"].as_array().unwrap();
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0]["path"], "src/api.ts");
-    assert_eq!(rows[0]["line"], 2);
-    assert_eq!(rows[1]["line"], 3);
-    root.write("package.json", br#"{"private":true}"#);
-    assert_eq!(dead(&root, &args)["findings"].as_array().unwrap().len(), 5);
-}
-
-#[test]
-fn ambient_types_and_literal_provider_lookups_are_not_dead_exports() {
-    let root = TempDirectory::new("provider-references");
-    root.write("package.json", br#"{"private":true}"#);
-    for extension in ["ts", "mts", "cts"] {
-        root.write(
-            &format!("src/types.d.{extension}"),
-            format!(
-                "declare module 'ui-{extension}' {{\n  export interface Theme{extension} {{}}\n}}"
-            )
-            .as_bytes(),
-        );
-    }
-    root.write(
-        "src/hooks.ts",
-        br#"export function makeService() {}
-export const onStart = () => {};
-export class LiveProvider {}
-export function obsolete() {}
-export class ForgottenProvider {}
-export function unrelated() {}
-"#,
-    );
-    root.write("src/other.ts", b"export function onlyInOther() {}\n");
-    root.write(
-        "src/register.ts",
-        br#"import * as hooks from './hooks';
-import { LiveProvider } from './hooks';
-const providers = [{ provide: LiveProvider, useFactory: hooks["makeService"] }];
-async function boot() {
-  const handlers = await import(
-    "./hooks"
-  );
-  register(handlers['onStart']);
-}
-// register(hooks['obsolete']);
-const example = "hooks['ForgottenProvider']";
-register(hooks['onlyInOther']);
-register(plugin.hooks['unrelated']);
-"#,
-    );
-    let args = ["--only", "dead-export"];
-    let result = dead(&root, &args);
-    let rows = result["findings"].as_array().unwrap();
-    let locations = rows
-        .iter()
-        .map(|f| (f["path"].as_str().unwrap(), f["line"].as_u64().unwrap()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        locations,
-        [
-            ("src/hooks.ts", 4),
-            ("src/hooks.ts", 5),
-            ("src/hooks.ts", 6),
-            ("src/other.ts", 1)
-        ],
-        "{rows:?}"
-    );
-    assert_eq!(dead(&root, &args)["manifest"]["cache"]["findingsHit"], true);
-    root.write(
-        "src/register.ts",
-        b"import * as hooks from './hooks';\nregister(hooks['obsolete']);",
-    );
-    let changed = dead(&root, &args);
-    assert_eq!(changed["manifest"]["cache"]["findingsHit"], false);
-    assert_eq!(changed["findings"][0]["line"], 1);
-    assert!(
-        !changed["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["line"] == 4)
-    );
-}
-
-#[test]
 fn type_reference_directives_are_compile_time_package_uses() {
     let root = TempDirectory::new("type-directives");
     root.write(
@@ -1092,42 +830,6 @@ import 'live';
     for id in ["dev-dependency-in-production", "undeclared-dependency"] {
         assert_eq!(dead(&root, &["--only", id])["findings"], json!([]));
     }
-}
-
-#[test]
-fn literal_module_reads_require_a_resolved_binding_and_a_complete_key() {
-    let root = TempDirectory::new("literal-registrations");
-    root.write("package.json", br#"{"private":true}"#);
-    root.write(
-        "src/plugins/index.js",
-        b"export function boot() {}\nexport function retired() {}\nexport function other() {}\n",
-    );
-    root.write(
-        "src/main.js",
-        br#"const plugins = require('./plugins');
-register(plugins?.['boot']);
-register(plugins['retired' + suffix]);
-const nested = require('./plugins').nested;
-register(nested['other']);
-const pending = import('./plugins');
-register(pending['other']);
-const external = require('external');
-register(external['other']);
-function first() {
-  const local = require('./different');
-  register(local['other']);
-}
-function second() {
-  const local = require('./plugins');
-  return local;
-}
-"#,
-    );
-    let result = dead(&root, &["--only", "dead-export", "--no-cache"]);
-    let rows = result["findings"].as_array().unwrap();
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0]["line"], 2);
-    assert_eq!(rows[1]["line"], 3);
 }
 
 #[test]

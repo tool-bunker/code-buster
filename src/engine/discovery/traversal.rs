@@ -249,7 +249,7 @@ impl Discovery {
         Ok(())
     }
 
-    // Vue is reference evidence only. Keep it out of selected file and line counts.
+    // Vue, Astro and MDX are reference evidence only. Keep them out of selected file and line counts.
     fn collect_component(
         &mut self,
         path: &Path,
@@ -257,7 +257,11 @@ impl Discovery {
         git_rules: &[GitIgnoreRule],
         configured: Option<SourceRole>,
     ) -> Result<(), String> {
-        if self.component_sources.is_none() || !extension(path).eq_ignore_ascii_case("vue") {
+        if self.component_sources.is_none()
+            || !["vue", "mdx", "astro"]
+                .iter()
+                .any(|ext| extension(path).eq_ignore_ascii_case(ext))
+        {
             return Ok(());
         }
         let role = configured.unwrap_or_else(|| source_file_role(path, relative, &self.policy));

@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Unused public declarations expand API surface and maintenance burden.",
   "suggestion": "Remove it, make it private, or document external/framework use.",
-  "version": 5,
+  "version": 12,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -30,10 +30,14 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "TypeScript declaration files (.d.ts, .d.mts, .d.cts) provide references but are excluded as candidates. Literal bracket reads count for resolved relative namespace imports and simple const bindings to await import() or require(). Computed keys, shadowing and indirect aliases are not resolved.",
+    "TypeScript declaration files (.d.ts, .d.mts, .d.cts) provide references but are excluded as candidates. Literal bracket reads count for resolved relative namespace imports and simple const bindings to await import() or require(). Follows simple const aliases and relative export-star chains. Computed keys, shadowing and mutable aliases are not resolved.",
+    "Recognizes table and relation factories in module namespaces passed directly to the Drizzle schema option. Aliased factory imports, nested options and custom schema builders are not resolved.",
+    "Skips exported types and interfaces in literal TypeScript outputs of direct Supabase type generation scripts in the owning package. Dynamic shell commands are not resolved.",
+    "Resolves literal namespace reads and auxiliary named imports through unique workspace packages with explicit workspace:*, workspace:^ or workspace:~ dependencies and exact or single-wildcard exports. Conditional branches must agree on one runtime target, excluding separate types declarations. Blocked subpaths and fallback arrays are not resolved. A listed entry point alone does not establish symbol use.",
+    "Compiled workspace exports require explicit rootDir and outDir in a standalone package tsconfig.json and a unique selected TypeScript source. Inherited configs, files lists, allowJs, noEmit, emitDeclarationOnly and outFile are not resolved. Custom bundler layouts are not inferred.",
     "Runs only for the explicit dead-code command.",
     "The rule analyzes explicit Rust and JavaScript-family exports only in repositories marked private, and repository-local references cannot prove external API use.",
     "Checks named declarations in private Rust and JavaScript-family packages. Comments and string contents are excluded. Default exports, reflection and dynamic lookups cannot be resolved by identifier counts.",
-    "Named imports in Svelte scripts and literal destructured imports count as references. Automatic language selection also reads eligible Vue scripts as reference evidence. Recognizes standard SvelteKit route exports under src/routes in packages declaring @sveltejs/kit. Identifier matching does not resolve every alias, namespace or dynamic import."
+    "Named imports in Svelte scripts and literal destructured imports count as references. Automatic language selection also reads eligible Vue scripts, leading named imports in MDX and named imports in Astro frontmatter and scripts. Named imports in excluded JS/TS tests also count. MDX, Astro and test imports support relative paths or simple single-target exact or prefix mappings in tsconfig or jsconfig. Recognizes standard Next.js application and page routes, metadata routes, middleware, proxy, instrumentation and @next/mdx entry points. Recognizes React Router root and server entry hooks, factory-defined TanStack Route exports under src/routes and TanStack Start getRouter in src/router with createRouter. These conventions require matching dependencies in the nearest package. Same-named private JS/TS declarations in different modules do not count as uses. Other identifier matching remains conservative across modules. Recognizes standard SvelteKit route exports under src/routes in packages declaring @sveltejs/kit. Identifier matching does not resolve every alias, namespace or dynamic import."
   ]
 }

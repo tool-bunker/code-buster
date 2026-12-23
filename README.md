@@ -225,15 +225,48 @@ to distinguish helpers used only by tests from exports with no visible uses.
   `"private": true`. It counts identifiers in selected code and recognizes
   JavaScript template interpolation and JSDoc `typeof` references.
   Named imports in Svelte scripts count as uses. With automatic language
-  selection, CB also reads eligible Vue scripts for import evidence. Vue
-  files stay outside the selected file and line counts. Standard route
-  exports in SvelteKit packages are recognized under `src/routes`.
+  selection, CB also reads eligible Vue scripts, leading named imports
+  in MDX and named imports in Astro frontmatter and scripts. Named imports
+  from excluded JS/TS tests can also establish use. These extra references
+  do not increase selected file or line counts. MDX, Astro and test imports
+  support relative paths and single-target exact or prefix mappings such as
+  `"@/*": ["./src/*"]` in the nearest tsconfig or jsconfig.
+  CB checks the nearest package for framework dependencies. It recognizes
+  standard SvelteKit and TanStack file routes under `src/routes`, React Router
+  root and server entry hooks, and Next.js App Router, Pages Router, metadata,
+  middleware, proxy, instrumentation and MDX entry points.
+  TanStack Start's `getRouter` in `src/router` counts when the module calls
+  `createRouter`. Next.js API handlers under URL segments ending in `-tests`
+  stay in production scans unless explicitly classified otherwise.
+  CB skips type and interface declarations when a script in the owning
+  package redirects `supabase gen types typescript` to that literal file.
+  For literal namespace reads and named imports from tests, MDX and Astro,
+  CB follows `package.json` exports when a dependency uses `workspace:*`, `workspace:^` or `workspace:~` and the package
+  name is unique. Local path aliases take precedence. Exact subpaths override
+  single-wildcard patterns, including explicit `null` exclusions. CB follows
+  conditional exports when runtime branches agree on one file, ignoring
+  separate `types` declarations. Conflicting branches and fallback arrays
+  remain unresolved. Findings on resolved entry points identify the package
+  import and link the manifest so you can check consumers before removal.
+  For compiled exports, CB uses explicit `rootDir` and `outDir` in the
+  package's own `tsconfig.json` to map emitted files back to selected
+  TypeScript sources. For example, `dist/ui.js` can resolve to `src/ui.ts`.
+  CB skips ambiguous mappings, inherited configurations, explicit `files`
+  lists, mixed JS builds and builds without per-file JavaScript output.
+  Findings based on this mapping also link the TypeScript configuration.
   Default exports can be imported under another name and are skipped.
   TypeScript declaration files can supply references. CB skips their
   declarations as dead-export candidates. A lookup like `hooks["start"]`
   counts when `hooks` is a namespace import from a resolved relative module
   or a simple `const` bound to `await import(...)` or `require(...)`.
-  Check computed keys, aliases and external consumers before deleting an export.
+  CB follows simple `const` aliases and relative `export *` chains for
+  these lookups. Passing a schema namespace directly to `drizzle()` also
+  counts as a use of tables and relations created with Drizzle's named
+  factory imports. Other helpers and types remain eligible for review.
+  Another private JS or TS module declaring the same name
+  does not establish a use. Other identifier matching remains conservative
+  across files. Check computed keys, shadowing and external consumers before
+  deleting an export.
 - `dead-file` also checks private JavaScript and TypeScript apps when you set
   `entry_points = ["src/main.ts"]` under `[files]` in `code-buster.toml`.
   List every runtime entry. CB follows resolved imports, re-exports and

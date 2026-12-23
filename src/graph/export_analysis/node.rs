@@ -18,6 +18,7 @@ type Sources<'a> = BTreeMap<String, &'a str>;
 
 #[derive(Default)]
 pub(super) struct ScriptEntries {
+    generated_types: BTreeMap<String, String>,
     tooling: BTreeSet<String>,
     runtime: BTreeSet<String>,
 }
@@ -36,6 +37,10 @@ impl ScriptEntries {
             return;
         };
         for (name, command) in scripts {
+            if let Some(output) = generated_type_output(command) {
+                self.generated_types
+                    .insert(package_path(root, output), root.to_owned());
+            }
             let Some(file) = script_path(command) else {
                 continue;
             };
@@ -49,6 +54,10 @@ impl ScriptEntries {
                 self.runtime.insert(path);
             }
         }
+    }
+
+    pub(super) fn generated_type_owner(&self, path: &str) -> Option<&str> {
+        self.generated_types.get(path).map(String::as_str)
     }
 
     fn runtime_entry(&mut self, root: &str, entry: &Value) {
@@ -81,13 +90,28 @@ impl ScriptEntries {
     }
 }
 
-fn package_path(root: &str, file: &str) -> String {
+pub(super) fn package_path(root: &str, file: &str) -> String {
     let file = file.strip_prefix("./").unwrap_or(file);
     if root.is_empty() {
         file.to_owned()
     } else {
         format!("{root}/{file}")
     }
+}
+
+// Only accept a direct generator with one literal overwrite target. Shell
+// pipelines, variables and append redirects do not establish file ownership.
+fn generated_type_output(command: &Value) -> Option<&str> {
+    static OUTPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\A[ \t]*(?:(?:npx|pnpm(?: exec)?|bunx)[ \t]+)?",
+            r"supabase[ \t]+gen[ \t]+types[ \t]+typescript",
+            r"(?:[ \t]+[a-zA-Z0-9_.,=:/-]+)*[ \t]*>[ \t]*([a-zA-Z0-9_./-]+\.ts)[ \t]*\z",
+        ))
+        .unwrap()
+    });
+    let text = command.as_str()?;
+    OUTPUT.captures(text)?.get(1).map(|m| m.as_str())
 }
 
 fn script_path(command: &Value) -> Option<&str> {
@@ -435,7 +459,7 @@ fn type_references<'a>(path: &str, source: &'a str) -> Vec<&'a str> {
     names
 }
 
-fn package_name(specifier: &str) -> &str {
+pub(super) fn package_name(specifier: &str) -> &str {
     let mut parts = specifier.match_indices('/');
     if specifier.starts_with('@') {
         parts.next();

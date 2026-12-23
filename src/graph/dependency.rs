@@ -23,8 +23,8 @@ use go::go_graph;
 use javascript::javascript_graph;
 pub(crate) use javascript::{
     javascript_binding_imports, javascript_namespace_imports, javascript_package_imports,
-    javascript_re_export_offsets, javascript_specifiers, named_script_imports,
-    resolve_javascript_import,
+    javascript_re_export_offsets, javascript_specifiers, javascript_star_exports, mdx_imports,
+    named_module_imports, named_script_imports, resolve_javascript_import,
 };
 use lua::lua_graph;
 use mojo::mojo_graph;
@@ -517,7 +517,7 @@ fn owner_graph(
         .collect()
 }
 
-fn normalize_join(base: &str, child: &str) -> String {
+pub(crate) fn normalize_join(base: &str, child: &str) -> String {
     normalize(if base.is_empty() || base == "." {
         child.to_owned()
     } else {

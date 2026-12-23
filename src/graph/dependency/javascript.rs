@@ -167,6 +167,83 @@ pub(crate) fn named_script_imports(source: &str, names: &mut BTreeSet<String>) {
     }
 }
 
+// MDX permits ESM imports before the first Markdown block. Stop at prose,
+// comments or fences so documentation examples never act as consumers.
+pub(crate) fn mdx_imports(mut source: &str) -> Vec<(&str, &str)> {
+    let mut imports = Vec::new();
+    if let Some((first, rest)) = source.split_once('\n')
+        && first.trim_end() == "---"
+    {
+        source = rest;
+        while let Some((line, rest)) = source.split_once('\n') {
+            source = rest;
+            if line.trim_end() == "---" {
+                break;
+            }
+        }
+    }
+    while !source.is_empty() {
+        let line = source.split_once('\n').map_or(source, |(line, _)| line);
+        if line.trim().is_empty() {
+            source = &source[line.len()..];
+            source = source.strip_prefix('\n').unwrap_or_default();
+            continue;
+        }
+        if !source.starts_with("import ") {
+            break;
+        }
+        let Some((target, _, true, offset)) = parse_specifier(source) else {
+            break;
+        };
+        collect_named_import(&source[..offset], target, &mut imports);
+        source = source[offset + target.len() + 1..].trim_start_matches([';', ' ', '\t']);
+    }
+    imports
+}
+
+// Keep the specifier with each name so an import cannot mark a same-named
+// declaration in another module as used. Mask prose before inspecting imports.
+pub(crate) fn named_module_imports(source: &str) -> Vec<(&str, &str)> {
+    let mut imports = Vec::new();
+    if !source.contains("import") || !source.contains('{') {
+        return imports;
+    }
+    let masked = mask_javascript_strings_and_comments_with_interpolations(source);
+    for keyword in JS_MODULE_KEYWORD.find_iter(&masked) {
+        if keyword.as_str() != "import" {
+            continue;
+        }
+        let tail = &source[keyword.start()..];
+        if let Some((target, _, true, offset)) = parse_specifier(tail) {
+            collect_named_import(&tail[..offset], target, &mut imports);
+        }
+    }
+    imports
+}
+
+fn collect_named_import<'a>(
+    clause: &'a str,
+    target: &'a str,
+    imports: &mut Vec<(&'a str, &'a str)>,
+) {
+    if let Some((_, tail)) = clause.split_once('{')
+        && let Some((bindings, _)) = tail.split_once('}')
+    {
+        // Commas inside comments must not introduce phantom bindings.
+        let masked;
+        let code = if bindings.contains('/') {
+            masked = mask_javascript_strings_and_comments_with_interpolations(bindings);
+            &masked[..]
+        } else {
+            bindings
+        };
+        imports.extend(code.split(',').filter_map(imported_name).map(|name| {
+            let start = name.as_ptr() as usize - code.as_ptr() as usize;
+            (target, &bindings[start..start + name.len()])
+        }));
+    }
+}
+
 fn imported_name(binding: &str) -> Option<&str> {
     let mut words = binding.split(':').next()?.split_whitespace();
     let name = words.next()?;
@@ -183,6 +260,24 @@ pub(crate) fn javascript_re_export_offsets(source: &str, masked: &str) -> Vec<us
         .filter(|keyword| parse_specifier(&source[keyword.start()..]).is_some())
         .map(|keyword| keyword.start())
         .collect()
+}
+
+// A namespace re-export (export * as tools) does not forward individual names.
+pub(crate) fn javascript_star_exports<'a>(
+    source: &'a str,
+    masked: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    JS_MODULE_KEYWORD.find_iter(masked).filter_map(|keyword| {
+        if keyword.as_str() != "export" {
+            return None;
+        }
+        let tail = &source[keyword.start()..];
+        let (specifier, _, _, offset) = parse_specifier(tail)?;
+        tail[..offset - 1]
+            .split_whitespace()
+            .eq(["export", "*", "from"])
+            .then_some(specifier)
+    })
 }
 
 fn parse_specifier(source: &str) -> Option<(&str, bool, bool, usize)> {

@@ -1,8 +1,12 @@
 mod dependencies;
+mod drizzle;
+mod imports;
 mod members;
 mod node;
 mod production;
+mod routes;
 mod undeclared;
+mod workspace;
 
 use crate::dependency_graph::DependencyGraph;
 use crate::function_sources::{
@@ -31,7 +35,7 @@ pub fn analyze(
     if prepared.changed_base_revision.is_some() {
         return findings;
     }
-    let privacy = PackagePrivacy::from_auxiliary(manifests);
+    let mut privacy = PackagePrivacy::from_auxiliary(manifests);
     if privacy.dart.has_private() {
         findings.extend(dependencies::analyze(
             &privacy.dart,
@@ -44,6 +48,7 @@ pub fn analyze(
         ));
     }
     if privacy.rust.has_private() || privacy.javascript.iter().any(|(_, private)| *private) {
+        privacy.index_outputs(manifests, sources);
         mask_remaining_sources(sources, &mut masked);
         findings.extend(dependencies::analyze(
             &privacy.rust,
@@ -65,7 +70,7 @@ pub fn analyze(
                 &masked,
                 &privacy,
                 &script_references(sources, manifests),
-                &members::references(sources, &masked),
+                &members::references(sources, &masked, manifests, tests, &privacy),
             )
             .into_iter()
             .filter(|f| !unreachable.contains(f.path.as_str())),
@@ -119,8 +124,10 @@ struct PackagePrivacy {
     rust: dependencies::Packages,
     dart: dependencies::Packages,
     javascript: Vec<(String, bool)>,
-    kit: BTreeSet<String>,
+    routes: BTreeMap<String, routes::Conventions>,
     scripts: node::ScriptEntries,
+    workspace: workspace::Workspace,
+    configs: BTreeMap<String, serde_json::Value>,
 }
 
 impl PackagePrivacy {
@@ -140,9 +147,10 @@ impl PackagePrivacy {
             } else if let Some(root) = manifest_root(path, "package.json") {
                 let package =
                     serde_json::from_str::<NodePackagePrivacy>(source).unwrap_or_default();
-                if package.has_kit() {
-                    privacy.kit.insert(root.clone());
-                }
+                privacy
+                    .routes
+                    .insert(root.clone(), routes::Conventions::new(&package));
+                privacy.workspace.record(&root, &package);
                 privacy.scripts.record(&root, &package);
                 privacy.javascript.push((root, package.private));
             }
@@ -153,14 +161,26 @@ impl PackagePrivacy {
         privacy
     }
 
-    fn source_is_private(&self, path: &str) -> bool {
-        if path.ends_with(".rs") {
-            return self.rust.owner(path).is_some();
-        }
+    fn node_owner(&self, path: &str) -> Option<&(String, bool)> {
         self.javascript
             .iter()
             .find(|(root, _)| path_is_below(root, path))
-            .is_some_and(|(_, private)| *private)
+    }
+
+    fn generated_type(&self, path: &str, line: &str) -> bool {
+        let Some(owner) = self.scripts.generated_type_owner(path) else {
+            return false;
+        };
+        self.node_owner(path).is_some_and(|(root, _)| root == owner)
+            && (line.starts_with("export type ") || line.starts_with("export interface "))
+    }
+
+    fn checks_exports(&self, path: &str) -> bool {
+        if path.ends_with(".rs") {
+            return self.rust.owner(path).is_some();
+        }
+        self.node_owner(path).is_some_and(|(_, private)| *private)
+            && !crate::function_sources::ambient_declaration_module(path)
     }
 }
 
@@ -179,6 +199,7 @@ fn path_is_below(root: &str, path: &str) -> bool {
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct NodePackagePrivacy {
+    name: serde_json::Value,
     private: bool,
     dependencies: serde_json::Value,
     dev_dependencies: serde_json::Value,
@@ -190,60 +211,14 @@ struct NodePackagePrivacy {
 }
 
 impl NodePackagePrivacy {
-    fn has_kit(&self) -> bool {
+    fn depends_on(&self, dependency: &str) -> bool {
         [&self.dependencies, &self.dev_dependencies]
             .iter()
             .any(|deps| {
-                deps.get("@sveltejs/kit")
+                deps.get(dependency)
                     .and_then(|v| v.as_str())
                     .is_some_and(|v| !v.trim().is_empty())
             })
-    }
-}
-
-fn kit_route_export(path: &str, name: &str, privacy: &PackagePrivacy) -> bool {
-    let Some((dir, file)) = path.rsplit_once('/') else {
-        return false;
-    };
-    if !file.starts_with('+') {
-        return false;
-    }
-    let Some((root, _)) = privacy
-        .javascript
-        .iter()
-        .find(|(root, _)| path_is_below(root, path))
-    else {
-        return false;
-    };
-    let route = dir[root.len()..].trim_start_matches('/');
-    if !privacy.kit.contains(root) || !path_is_below("src/routes", &format!("{route}/{file}")) {
-        return false;
-    }
-    let module = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    match module {
-        "+page" | "+layout" | "+page.server" | "+layout.server" => {
-            matches!(
-                name,
-                "load" | "ssr" | "csr" | "prerender" | "trailingSlash" | "config"
-            ) || module == "+page.server" && name == "actions"
-                || module.starts_with("+page") && name == "entries"
-        }
-        "+server" => matches!(
-            name,
-            "GET"
-                | "HEAD"
-                | "POST"
-                | "PUT"
-                | "PATCH"
-                | "DELETE"
-                | "OPTIONS"
-                | "fallback"
-                | "prerender"
-                | "trailingSlash"
-                | "config"
-                | "entries"
-        ),
-        _ => false,
     }
 }
 
@@ -374,35 +349,76 @@ fn script_references(
     references
 }
 
+fn count_references<'a>(
+    line: &'a str,
+    rust: bool,
+    mut declaration: Option<&str>,
+    counts: &mut BTreeMap<(bool, &'a str), u8>,
+) {
+    static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w$]+").unwrap());
+    for word in IDENTIFIER.find_iter(line) {
+        if Some(word.as_str()) == declaration {
+            declaration = None;
+            continue;
+        }
+        let count = counts.entry((rust, word.as_str())).or_default();
+        *count = count.saturating_add(1);
+    }
+}
+
+type ExportLocation<'a> = (&'a str, usize, (bool, &'a str));
+
+fn collect_file_exports<'a>(
+    path: &'a str,
+    masked: &'a str,
+    privacy: &PackagePrivacy,
+    declarations: &mut Vec<ExportLocation<'a>>,
+    counts: &mut BTreeMap<(bool, &'a str), u8>,
+) {
+    let rust = path.ends_with(".rs");
+    let eligible = privacy.checks_exports(path);
+    let mut local_exports = BTreeSet::new();
+    for (index, line) in masked.lines().enumerate() {
+        let mut declaration = None;
+        if eligible && let Some(name) = exported_declaration_name(path, line.trim()) {
+            if !privacy.generated_type(path, line.trim()) {
+                declarations.push((path, index + 1, (rust, name)));
+            }
+            // Distinct modules can declare the same unused export. Keep
+            // same-module overloads and merged declarations conservative.
+            if !rust && local_exports.insert(name) {
+                declaration = Some(name);
+            }
+        }
+        count_references(line, rust, declaration, counts);
+    }
+}
+
+fn unused_declarations<'a>(
+    sources: &'a BTreeMap<&str, String>,
+    privacy: &PackagePrivacy,
+) -> impl Iterator<Item = ExportLocation<'a>> {
+    let mut declarations = Vec::new();
+    let mut counts = BTreeMap::<(bool, &str), u8>::new();
+    for (&path, masked) in sources {
+        collect_file_exports(path, masked, privacy, &mut declarations, &mut counts);
+    }
+    declarations.into_iter().filter(move |(_, _, key)| {
+        if key.0 {
+            counts.get(key) == Some(&1)
+        } else {
+            !counts.contains_key(key)
+        }
+    })
+}
+
 fn dead_export_findings(
     sources: &BTreeMap<&str, String>,
     privacy: &PackagePrivacy,
     references: &BTreeSet<String>,
     members: &BTreeMap<String, BTreeSet<&str>>,
 ) -> Vec<Finding> {
-    static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w$]+").unwrap());
-    let mut declarations = Vec::new();
-    let mut counts = BTreeMap::<(bool, &str), u8>::new();
-    for (&path, masked) in sources {
-        let rust = path.ends_with(".rs");
-        let private = privacy.source_is_private(path)
-            && !crate::function_sources::ambient_declaration_module(path);
-        for (index, line) in masked.lines().enumerate() {
-            if private
-                && let Some(name) = exported_declaration_name(path, line.trim())
-                && !kit_route_export(path, name, privacy)
-            {
-                declarations.push((path, index + 1, (rust, name)));
-            }
-            for word in IDENTIFIER.find_iter(line) {
-                let count = counts.entry((rust, word.as_str())).or_default();
-                *count = count.saturating_add(1);
-            }
-        }
-    }
-    declarations
-        .into_iter()
-        .filter(|(_, _, key)| counts.get(key) == Some(&1))
+    unused_declarations(sources, privacy)
         .filter(|(path, _, (rust, name))| {
             *rust
                 || !(references.contains(*name)
@@ -411,15 +427,20 @@ fn dead_export_findings(
                         .is_some_and(|names| names.contains(*name)))
         })
         .map(|(path, line, (_, name))| (path, line, name))
-        .filter(|(_, _, name)| !matches!(*name, "main" | "run"))
+        .filter(|(path, _, name)| {
+            !matches!(*name, "main" | "run")
+                && !routes::consumed(path, name, privacy, &sources[path])
+        })
         .filter_map(|(path, line, name)| {
-            finding(
+            let mut result = finding(
                 "dead-export",
                 path,
                 line,
                 &format!("`{name}` is exported but has no references in selected sources"),
                 "low",
-            )
+            )?;
+            privacy.explain_entry(&mut result);
+            Some(result)
         })
         .collect()
 }
