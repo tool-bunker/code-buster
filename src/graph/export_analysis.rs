@@ -16,9 +16,9 @@ use crate::model::analysis::PreparedPreview;
 use crate::trivial_wrappers::source_language;
 use regex::Regex;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::findings::{Finding, Severity};
@@ -84,7 +84,8 @@ pub(crate) fn package_manifests<'a>(
     root: &Path,
     sources: impl Iterator<Item = &'a String>,
 ) -> BTreeMap<String, String> {
-    let mut candidates = BTreeSet::<PathBuf>::new();
+    let mut visited = HashSet::new();
+    let mut candidates = Vec::new();
     for source_path in sources {
         let names: &[&str] = match source_language(source_path) {
             Some("dart") => &["pubspec.yaml", "pubspec.lock"],
@@ -98,6 +99,11 @@ pub(crate) fn package_manifests<'a>(
             _ => continue,
         };
         for directory in Path::new(source_path).ancestors().skip(1) {
+            // A prior walk for this manifest family already visited every
+            // ancestor. JS and TS share a family, but Rust and Dart do not.
+            if !visited.insert((names[0], directory)) {
+                break;
+            }
             candidates.extend(names.iter().map(|name| directory.join(name)));
         }
     }
@@ -353,7 +359,7 @@ fn count_references<'a>(
     line: &'a str,
     rust: bool,
     mut declaration: Option<&str>,
-    counts: &mut BTreeMap<(bool, &'a str), u8>,
+    counts: &mut HashMap<(bool, &'a str), u8>,
 ) {
     static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w$]+").unwrap());
     for word in IDENTIFIER.find_iter(line) {
@@ -373,7 +379,7 @@ fn collect_file_exports<'a>(
     masked: &'a str,
     privacy: &PackagePrivacy,
     declarations: &mut Vec<ExportLocation<'a>>,
-    counts: &mut BTreeMap<(bool, &'a str), u8>,
+    counts: &mut HashMap<(bool, &'a str), u8>,
 ) {
     let rust = path.ends_with(".rs");
     let eligible = privacy.checks_exports(path);
@@ -399,7 +405,7 @@ fn unused_declarations<'a>(
     privacy: &PackagePrivacy,
 ) -> impl Iterator<Item = ExportLocation<'a>> {
     let mut declarations = Vec::new();
-    let mut counts = BTreeMap::<(bool, &str), u8>::new();
+    let mut counts = HashMap::<(bool, &str), u8>::new();
     for (&path, masked) in sources {
         collect_file_exports(path, masked, privacy, &mut declarations, &mut counts);
     }
