@@ -184,10 +184,68 @@ pub(super) fn source_file_role(
     policy: &RepositoryPolicy,
 ) -> SourceRole {
     match classify_file_role(relative, policy) {
+        SourceRole::Test if next_api_handler(path, relative, policy) => SourceRole::Production,
         SourceRole::Test if is_dart_test_library(path, relative, policy) => SourceRole::Production,
         SourceRole::Production if is_rust_ui_fixture(path, relative) => SourceRole::Test,
         role => role,
     }
+}
+
+// A URL segment such as complete-tests can look like a test directory.
+// Traverse it, but only reclassify the framework handler itself.
+pub(super) fn possible_api_slug(directory: &str) -> bool {
+    directory.ends_with("-tests")
+        && directory.contains("api/")
+        && directory.split('/').any(|part| part == "app")
+}
+
+fn next_api_handler(path: &Path, relative: &str, policy: &RepositoryPolicy) -> bool {
+    let Some((directory, "route.ts" | "route.js" | "route.jsx" | "route.tsx")) =
+        relative.rsplit_once('/')
+    else {
+        return false;
+    };
+    if !possible_api_slug(directory)
+        || classify_file_role(directory.trim_end_matches("-tests"), policy)
+            != SourceRole::Production
+    {
+        return false;
+    }
+    let Some(owner) = path
+        .ancestors()
+        .skip(1)
+        .take(relative.split('/').count())
+        .find(|dir| dir.join("package.json").is_file())
+    else {
+        return false;
+    };
+    let Ok(local) = path.strip_prefix(owner) else {
+        return false;
+    };
+    let raw = local.to_string_lossy();
+    let local = normalize_path(&raw);
+    let local = local.strip_prefix("src/").unwrap_or(&local);
+    let Some(route) = local.strip_prefix("app/") else {
+        return false;
+    };
+    let endpoint = route
+        .split('/')
+        .find(|part| !(part.starts_with('(') && part.ends_with(')')));
+    endpoint == Some("api") && declares_next(owner)
+}
+
+fn declares_next(owner: &Path) -> bool {
+    let Some(package) = std::fs::read(owner.join("package.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return false;
+    };
+    ["dependencies", "devDependencies"].iter().any(|key| {
+        package[*key]["next"]
+            .as_str()
+            .is_some_and(|version| !version.trim().is_empty())
+    })
 }
 
 // A reusable Dart test suite can be a package API under lib/. Keep the

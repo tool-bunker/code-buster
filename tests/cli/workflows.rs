@@ -1543,3 +1543,38 @@ fn review_changed_lines_selects_the_edited_duplicate_group_member() {
     assert_eq!(finding["related_files"][0], "src/a.rs:1-7");
     assert!(finding["snippet"].as_str().unwrap().contains("edited"));
 }
+
+#[test]
+fn api_route_slugs_do_not_hide_production_handlers_or_expose_neighboring_tests() {
+    let root = TempDirectory::new("api-route-slug");
+    root.write("apps/web/package.json", br#"{"dependencies":{"next":"15"}}"#);
+    let route = "apps/web/app/(site)/api/jobs/run-tests/route.ts";
+    let paths = [
+        route,
+        "apps/web/app/(site)/api/jobs/run-tests/helper.ts",
+        "apps/web/app/(site)/api/jobs/run-tests/route.spec.ts",
+        "apps/web/app/api/tests/route.ts",
+        "apps/web/tests/app/api/submit-tests/route.ts",
+        "apps/web/app/api/check-tests/route.ts",
+        "packages/other/app/api/run-tests/route.ts",
+    ];
+    root.write("code-buster.toml", b"[classification]\ntest = ['**/check-tests/**']\n");
+    for path in paths {
+        root.write(path, b"export function POST() { return run(); }");
+    }
+    for command in ["summary","dead"] {
+        let options = ["--format", "json", "--verbose", "--no-cache"];
+        let result = if command == "summary" {
+            run_summary(&root.path, &options)
+        } else {
+            run_dead(&root.path, &options)
+        };
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let files = report["sourceMetrics"]["fileCodeLines"].as_object().unwrap();
+        assert_eq!(files.keys().collect::<Vec<_>>(), [route], "{command}");
+    }
+    let inspect = run_repository_view("inspect", &root.path, &[route,"--format","json","--no-cache"]);
+    let report: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(report["classification"],"production");
+    assert_eq!(report["included"],true);
+}

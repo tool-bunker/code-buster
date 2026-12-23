@@ -161,13 +161,13 @@ impl Discovery {
             return DirectoryAction::Count("generated");
         }
         let role = classify_file_role(relative, &self.policy);
-        if !self.overrides.has_production() && role.excluded(&self.config) {
-            return DirectoryAction::Count(coverage_reason(role));
-        }
-        if !self.overrides.has_production()
-            && matches_prefixes(&relative_with_slash(relative), &self.ignores)
-        {
-            return DirectoryAction::Count(coverage_reason(role));
+        if !self.overrides.has_production() {
+            let handler = role == SourceRole::Test && classification::possible_api_slug(relative);
+            if (role.excluded(&self.config) && !handler)
+                || matches_prefixes(&relative_with_slash(relative), &self.ignores)
+            {
+                return DirectoryAction::Count(coverage_reason(role));
+            }
         }
         if is_git_ignored(&relative_with_slash(relative), true, git_rules) {
             return DirectoryAction::Count("policy_ignored");
