@@ -1002,3 +1002,79 @@ fn compiled_workspace_exports_skip_conflicting_and_excluded_inputs() {
     assert_eq!(rows.len(), 3, "{rows:?}");
     assert!(rows.iter().all(|row| row["related_files"] == json!([])));
 }
+
+#[test]
+fn inherited_emit_settings_track_parent_changes_and_stop_at_cycles() {
+    let root = TempDirectory::new("workspace-extends");
+    root.write(
+        "app/package.json",
+        br#"{"dependencies":{"tools":"workspace:*"}}"#,
+    );
+    root.write(
+        "app/main.ts",
+        b"import * as tools from 'tools'; use(tools['work']);",
+    );
+    root.write(
+        "tools/package.json",
+        br#"{"private":true,"name":"tools","exports":"./build/main.js"}"#,
+    );
+    root.write(
+        "tools/code/main.ts",
+        b"export const work = 1;\nexport const spare = 2;",
+    );
+    root.write("tools/tsconfig.json",br#"{"extends":["../shared/strict.json","../shared/build"],"compilerOptions":{"noEmit":false,}}"#);
+    root.write(
+        "shared/strict.json",
+        br#"{"compilerOptions":{"noEmit":true,"outDir":"old"}}"#,
+    );
+    root.write(
+        "shared/build.json",
+        br#"{"extends":"./paths.json","compilerOptions":{"outDir":"${configDir}/build"}}"#,
+    );
+    let base = br#"{"compilerOptions":{"rootDir":"../tools/code",},}"#;
+    root.write("shared/paths.json", base);
+    let args = ["--only", "dead-export"];
+    let result = dead(&root, &args);
+    let rows = result["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["line"], 2);
+    assert_eq!(
+        rows[0]["related_files"],
+        json!(["tools/package.json", "tools/tsconfig.json"])
+    );
+    assert_eq!(dead(&root, &args)["manifest"]["cache"]["findingsHit"], true);
+    root.write("shared/paths.json", br#"{"extends":"./build.json"}"#);
+    let cyclic = dead(&root, &args);
+    assert_eq!(cyclic["manifest"]["cache"]["findingsHit"], false);
+    assert_eq!(cyclic["findings"].as_array().unwrap().len(), 2);
+    root.write("shared/paths.json", base);
+    assert_eq!(dead(&root, &args)["findings"], result["findings"]);
+}
+
+#[test]
+fn inherited_paths_are_relative_to_the_defining_file_and_replaced_as_a_map() {
+    let root = TempDirectory::new("workspace-alias-parent");
+    root.write("package.json", br#"{"private":true}"#);
+    root.write("shared/main.ts", b"export const task = 1;");
+    root.write("app/local.ts", b"export const task = 2;");
+    root.write(
+        "app/main.ts",
+        b"import * as tools from '@tools/main'; use(tools['task']);",
+    );
+    root.write(
+        "base.json",
+        br#"{"compilerOptions":{"paths":{"@tools/*":["./shared/*"]}}}"#,
+    );
+    root.write("app/tsconfig.json", br#"{"extends":"../base.json"}"#);
+    let args = ["--only", "dead-export"];
+    let result = dead(&root, &args);
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["findings"][0]["path"], "app/local.ts");
+    root.write(
+        "app/tsconfig.json",
+        br#"{"extends":"../base.json","compilerOptions":{"paths":{"@tools/main":["./local.ts"]}}}"#,
+    );
+    let result = dead(&root, &args);
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["findings"][0]["path"], "shared/main.ts");
+}

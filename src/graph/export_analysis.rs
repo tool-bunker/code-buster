@@ -5,6 +5,7 @@ mod members;
 mod node;
 mod production;
 mod routes;
+mod tsconfig;
 mod undeclared;
 mod workspace;
 
@@ -18,7 +19,7 @@ use regex::Regex;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use crate::findings::{Finding, Severity};
@@ -84,6 +85,26 @@ pub(crate) fn package_manifests<'a>(
     root: &Path,
     sources: impl Iterator<Item = &'a String>,
 ) -> BTreeMap<String, String> {
+    let mut manifests = BTreeMap::new();
+    for relative in manifest_candidates(sources) {
+        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
+            continue;
+        };
+        let path = relative.to_string_lossy().replace('\\', "/");
+        // Only presence matters for the loader. Never read or cache YAML contents.
+        if let Some(dir) = path.strip_suffix("package.json")
+            && root.join(dir).join("config").is_dir()
+            && let Some(config) = node::yaml_configs(dir).find(|file| root.join(file).is_file())
+        {
+            manifests.insert(config, String::new());
+        }
+        manifests.insert(path, source);
+    }
+    tsconfig::inherit(root, &mut manifests);
+    manifests
+}
+
+fn manifest_candidates<'a>(sources: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
     let mut visited = HashSet::new();
     let mut candidates = Vec::new();
     for source_path in sources {
@@ -107,22 +128,7 @@ pub(crate) fn package_manifests<'a>(
             candidates.extend(names.iter().map(|name| directory.join(name)));
         }
     }
-    let mut manifests = BTreeMap::new();
-    for relative in candidates {
-        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
-            continue;
-        };
-        let path = relative.to_string_lossy().replace('\\', "/");
-        // Only presence matters for the loader. Never read or cache YAML contents.
-        if let Some(dir) = path.strip_suffix("package.json")
-            && root.join(dir).join("config").is_dir()
-            && let Some(config) = node::yaml_configs(dir).find(|file| root.join(file).is_file())
-        {
-            manifests.insert(config, String::new());
-        }
-        manifests.insert(path, source);
-    }
-    manifests
+    candidates
 }
 
 #[derive(Default)]

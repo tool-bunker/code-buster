@@ -167,6 +167,9 @@ fn patterns(value: &Value) -> Option<Vec<Regex>> {
                 .strip_prefix("./")
                 .unwrap_or(pattern)
                 .trim_end_matches('/');
+            if pattern.starts_with("../") {
+                return None;
+            }
             let leaf = pattern.rsplit('/').next()?;
             if leaf.contains(['*', '?', '.']) {
                 compile_path_glob(pattern)

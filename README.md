@@ -251,8 +251,13 @@ to distinguish helpers used only by tests from exports with no visible uses.
   For compiled exports, CB uses explicit `rootDir` and `outDir` in the
   package's own `tsconfig.json` to map emitted files back to selected
   TypeScript sources. For example, `dist/ui.js` can resolve to `src/ui.ts`.
-  CB skips ambiguous mappings, inherited configurations, explicit `files`
-  lists, mixed JS builds and builds without per-file JavaScript output.
+  Relative `extends` paths and arrays can inherit settings from JSON files
+  inside the scan root. Later bases override earlier ones, and the child
+  overrides its bases. Relative paths start at the defining config, while
+  `${configDir}` refers to the child directory. CB skips compiled mappings
+  for unresolved bases, cycles, chains over 32 config visits, explicit
+  `files` lists, mixed JS builds and builds without per-file JS output.
+  Package-name bases and ambiguous source mappings remain unresolved.
   Findings based on this mapping also link the TypeScript configuration.
   Default exports can be imported under another name and are skipped.
   TypeScript declaration files can supply references. CB skips their

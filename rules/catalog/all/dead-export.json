@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Unused public declarations expand API surface and maintenance burden.",
   "suggestion": "Remove it, make it private, or document external/framework use.",
-  "version": 12,
+  "version": 13,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -34,7 +34,7 @@
     "Recognizes table and relation factories in module namespaces passed directly to the Drizzle schema option. Aliased factory imports, nested options and custom schema builders are not resolved.",
     "Skips exported types and interfaces in literal TypeScript outputs of direct Supabase type generation scripts in the owning package. Dynamic shell commands are not resolved.",
     "Resolves literal namespace reads and auxiliary named imports through unique workspace packages with explicit workspace:*, workspace:^ or workspace:~ dependencies and exact or single-wildcard exports. Conditional branches must agree on one runtime target, excluding separate types declarations. Blocked subpaths and fallback arrays are not resolved. A listed entry point alone does not establish symbol use.",
-    "Compiled workspace exports require explicit rootDir and outDir in a standalone package tsconfig.json and a unique selected TypeScript source. Inherited configs, files lists, allowJs, noEmit, emitDeclarationOnly and outFile are not resolved. Custom bundler layouts are not inferred.",
+    "Compiled workspace exports require explicit rootDir and outDir in the effective package tsconfig.json and a unique selected TypeScript source. Relative extends chains inside the scan root are followed for up to 32 configs. Package-based extends, files lists, allowJs, noEmit, emitDeclarationOnly and outFile are not resolved. Custom bundler layouts are not inferred.",
     "Runs only for the explicit dead-code command.",
     "The rule analyzes explicit Rust and JavaScript-family exports only in repositories marked private, and repository-local references cannot prove external API use.",
     "Checks named declarations in private Rust and JavaScript-family packages. Comments and string contents are excluded. Default exports, reflection and dynamic lookups cannot be resolved by identifier counts.",

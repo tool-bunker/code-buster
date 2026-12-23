@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Follow repository-local TypeScript `extends` chains and arrays for
+  workspace outputs and import aliases. Changing an inherited setting
+  invalidates cached dead-code results.
 - Restore `js-sync-io-in-async` advisories in CLI scans of JavaScript and
   TypeScript. Recognize default Node filesystem imports and ignore import
   examples embedded in strings.
