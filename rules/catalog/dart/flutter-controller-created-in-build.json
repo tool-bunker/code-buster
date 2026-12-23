@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "Creating controllers or focus nodes during build loses state and repeatedly allocates resources.",
   "suggestion": "Own the object in State and dispose it, or use an appropriate hook.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -30,6 +30,7 @@
   ],
   "languageVersions": [],
   "limitations": [
+    "Recognized inline event callbacks are deferred. Builder callbacks and direct calls remain eligible.",
     "Generated, test, example, and vendored sources follow normal source classification controls.",
     "Framework wrappers and behavior outside the analyzed repository cannot be resolved."
   ]

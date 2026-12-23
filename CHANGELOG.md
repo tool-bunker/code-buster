@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Flutter state updates and controller creation in inline event
+  callbacks out of build-time warnings. Direct calls and builder callbacks
+  remain eligible.
 - Explain the private package boundary and reference checks behind each
   `dead-export` finding in verbose text and JSON. Keep finding identities
   unchanged.

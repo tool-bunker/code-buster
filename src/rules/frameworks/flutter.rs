@@ -272,7 +272,7 @@ fn build_matches(
             .into_iter()
             .filter(|function| function.name == "build")
         {
-            if pattern.is_match(build.body) {
+            if matches_during_build(build.body, pattern) {
                 findings.push(quality_finding(
                     code,
                     source.path,
@@ -283,6 +283,21 @@ fn build_matches(
         }
     }
     findings
+}
+
+// Event closures are passed to widgets and run later. Keep looking after
+// each deferred match because the same build can also contain a direct call.
+fn matches_during_build(body: &str, pattern: &Regex) -> bool {
+    let events = std::cell::LazyCell::new(|| {
+        function_expressions(body)
+            .into_iter()
+            .filter(|expression| event_callback(body, expression.start))
+            .map(|expression| expression.body_start..expression.end)
+            .collect::<Vec<_>>()
+    });
+    pattern
+        .find_iter(body)
+        .any(|call| !events.iter().any(|range| range.contains(&call.start())))
 }
 
 fn context_after_await(sources: &[DartSource<'_>]) -> Vec<Finding> {
@@ -486,11 +501,7 @@ fn provider_watch_in_callbacks(sources: &[DartSource<'_>]) -> Vec<Finding> {
             let Some(expression) = nearest else {
                 continue;
             };
-            let mut prefix_start = expression.start.saturating_sub(80);
-            while !source.masked.is_char_boundary(prefix_start) {
-                prefix_start -= 1;
-            }
-            if !EVENT_CALLBACK.is_match(&source.masked[prefix_start..expression.start]) {
+            if !event_callback(&source.masked, expression.start) {
                 continue;
             }
             findings.push(range_finding(
@@ -507,6 +518,14 @@ fn provider_watch_in_callbacks(sources: &[DartSource<'_>]) -> Vec<Finding> {
         }
     }
     findings
+}
+
+fn event_callback(source: &str, start: usize) -> bool {
+    let mut prefix = start.saturating_sub(80);
+    while !source.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    EVENT_CALLBACK.is_match(&source[prefix..start])
 }
 
 fn function_expressions(source: &str) -> Vec<FunctionExpression> {
@@ -1069,6 +1088,53 @@ Future<void> reportFailure() async {
             .map(|finding| finding.line)
             .collect::<Vec<_>>();
         assert_eq!(findings, [1, 14]);
+    }
+
+    #[test]
+    fn distinguishes_deferred_event_handlers_from_eager_build_calls() {
+        let fixture = Fixture {
+            sources: BTreeMap::from([(
+                "lib/page.dart".to_owned(),
+                r#"class Hover {
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(builder: (_, child) {
+      return MouseRegion(
+        onEnter: (_) => setState(() => hovered = true),
+        onExit: (_) { setState(() => hovered = false); },
+        onHover: (_) async { final controller = TextEditingController(); },
+      );
+    });
+  }
+}
+class Mixed {
+  Widget build(BuildContext context) {
+    final button = Button(onPressed: () => setState(() {}));
+    setState(() {});
+    final controller = TextEditingController();
+    return button;
+  }
+}
+class Eager {
+  Widget build(BuildContext context) {
+    return Builder(builder: (_) { setState(() {}); return child; });
+  }
+}"#
+                .to_owned(),
+            )]),
+            auxiliary: BTreeMap::new(),
+        };
+        let rows = fixture.analyze();
+        for (code, expected) in [
+            ("flutter-setstate-in-build", vec![12, 20]),
+            ("flutter-controller-created-in-build", vec![12]),
+        ] {
+            let lines = rows
+                .iter()
+                .filter(|row| row.code == code)
+                .map(|row| row.line)
+                .collect::<Vec<_>>();
+            assert_eq!(lines, expected, "{code}");
+        }
     }
 
     #[test]

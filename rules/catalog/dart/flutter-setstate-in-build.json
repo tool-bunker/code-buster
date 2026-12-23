@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "Mutating widget state while the framework is building can trigger build-phase exceptions or loops.",
   "suggestion": "Move the transition to an event, lifecycle callback, listener, or post-frame action with an explicit reason.",
-  "version": 1,
+  "version": 2,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -30,6 +30,7 @@
   ],
   "languageVersions": [],
   "limitations": [
+    "Recognized inline event callbacks are deferred. Builder callbacks and direct calls remain eligible.",
     "Generated, test, example, and vendored sources follow normal source classification controls.",
     "Framework wrappers and behavior outside the analyzed repository cannot be resolved."
   ]
