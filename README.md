@@ -259,6 +259,9 @@ to distinguish helpers used only by tests from exports with no visible uses.
   `files` lists, mixed JS builds and builds without per-file JS output.
   Package-name bases and ambiguous source mappings remain unresolved.
   Findings based on this mapping also link the TypeScript configuration.
+  Use `cb dead --only dead-export --verbose` to see why each symbol was
+  flagged and which uses CB may have missed. JSON includes this explanation
+  in each finding's `why` field.
   Default exports can be imported under another name and are skipped.
   TypeScript declaration files can supply references. CB skips their
   declarations as dead-export candidates. A lookup like `hooks["start"]`

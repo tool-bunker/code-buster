@@ -38,6 +38,17 @@ pub fn pretend() {}
     assert_eq!(rows[0]["confidence"], "low");
     assert!(rows[0]["message"].as_str().unwrap().contains("retired"));
     assert!(rows[1]["message"].as_str().unwrap().contains("abandoned"));
+    assert!(
+        rows[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("framework use of `retired`")
+    );
+    assert!(rows[1]["why"].as_str().unwrap().contains("publish = false"));
+    let verbose = run_dead(&root.path, &["--only", "dead-export", "--verbose"]);
+    let text = String::from_utf8(verbose.stdout).unwrap();
+    assert!(text.contains("framework use of `retired`"));
+    assert!(text.contains("publish = false"));
 }
 
 #[test]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explain the private package boundary and reference checks behind each
+  `dead-export` finding in verbose text and JSON. Keep finding identities
+  unchanged.
 - Follow repository-local TypeScript `extends` chains and arrays for
   workspace outputs and import aliases. Changing an inherited setting
   invalidates cached dead-code results.

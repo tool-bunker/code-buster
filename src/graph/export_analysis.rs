@@ -451,10 +451,23 @@ fn dead_export_findings(
                 &format!("`{name}` is exported but has no references in selected sources"),
                 "low",
             )?;
+            result.why = export_evidence(path, name);
             privacy.explain_entry(&mut result);
             Some(result)
         })
         .collect()
+}
+
+fn export_evidence(path: &str, name: &str) -> String {
+    if path.ends_with(".rs") {
+        format!(
+            "This crate sets publish = false. The only occurrence of `{name}` in selected Rust code is its declaration. Check generated code and callers outside this scan."
+        )
+    } else {
+        format!(
+            "The owning package is private. CB found no code reference, resolved import or recognized framework use of `{name}`. Computed property names and external callers can escape this check."
+        )
+    }
 }
 
 fn exported_declaration_name<'a>(path: &str, line: &'a str) -> Option<&'a str> {

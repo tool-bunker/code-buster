@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Unused public declarations expand API surface and maintenance burden.",
   "suggestion": "Remove it, make it private, or document external/framework use.",
-  "version": 13,
+  "version": 14,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
