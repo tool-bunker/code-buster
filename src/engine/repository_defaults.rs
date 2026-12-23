@@ -644,6 +644,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_framework_gates_are_reachable_from_repository_profiles() {
+        for rule in crate::rule_catalog::RULE_METADATA {
+            for framework in rule.frameworks {
+                let profiles = BTreeSet::from([framework.to_string()]);
+                assert!(
+                    infer_frameworks(&profiles).contains(*framework),
+                    "{} requires {framework}",
+                    rule.id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn inspects_nested_metadata_without_generated_dependency_directories() {
         let root = tempfile::tempdir().expect("temporary repository must be created");
         let member = root.path().join("member");

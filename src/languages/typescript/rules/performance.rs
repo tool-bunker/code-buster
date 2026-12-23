@@ -42,21 +42,15 @@ impl PerformanceFacts {
         }
         let string_concat_lines = growing_string_concat_lines(source, syntax);
         let mut direct_sync_fs = BTreeSet::new();
-        for capture in NODE_FS_IMPORT.captures_iter(source) {
-            collect_sync_fs_names(&capture[1], &mut direct_sync_fs);
+        for pattern in [&*NODE_FS_IMPORT, &*NODE_FS_REQUIRE_DESTRUCTURE] {
+            for binding in fs_bindings(pattern, source, syntax) {
+                collect_sync_fs_names(binding, &mut direct_sync_fs);
+            }
         }
-        for capture in NODE_FS_REQUIRE_DESTRUCTURE.captures_iter(source) {
-            collect_sync_fs_names(&capture[1], &mut direct_sync_fs);
-        }
-        let mut fs_namespaces = NODE_FS_NAMESPACE_IMPORT
-            .captures_iter(source)
-            .map(|capture| capture[1].to_owned())
-            .collect::<BTreeSet<_>>();
-        fs_namespaces.extend(
-            NODE_FS_REQUIRE_NAMESPACE
-                .captures_iter(source)
-                .map(|capture| capture[1].to_owned()),
-        );
+        let fs_namespaces = fs_bindings(&NODE_FS_NAMESPACE_IMPORT, source, syntax)
+            .chain(fs_bindings(&NODE_FS_REQUIRE_NAMESPACE, source, syntax))
+            .map(str::to_owned)
+            .collect();
         Self {
             callback_membership_lines: callback_membership_lines(raw, syntax, &arrays),
             arrays,
@@ -119,6 +113,21 @@ fn callback_membership_lines(
         return BTreeSet::new();
     }
     super::loop_waits::expression_arrow_lines(raw, syntax, |offset, _| offsets.contains(&offset))
+}
+
+// The unmasked specifier identifies Node's fs module. Check the binding
+// against the syntax mask so import examples inside strings cannot enable it.
+fn fs_bindings<'a>(
+    pattern: &'a Regex,
+    source: &'a str,
+    syntax: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    pattern.captures_iter(source).filter_map(|capture| {
+        let binding = capture.get(1)?;
+        syntax
+            .get(binding.range())
+            .filter(|code| !code.trim().is_empty())
+    })
 }
 
 fn collect_sync_fs_names(imports: &str, output: &mut BTreeSet<String>) {
@@ -535,7 +544,7 @@ pub(super) fn analyze_performance(
     }
     if line.inside_async
         && !SYNC_FUNCTION_DECLARATION.is_match(line.sink_line)
-        && facts.calls_sync_fs(line.sink_line)
+        && facts.calls_sync_fs(line.syntax_line)
     {
         line.add(
             findings,
@@ -733,8 +742,10 @@ static GROWING_ARRAY_CONCAT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static NODE_FS_NAMESPACE_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)\bimport\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*[\"'](?:node:)?fs[\"']"#)
-        .unwrap()
+    Regex::new(
+        r#"(?m)\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*[\"'](?:node:)?fs[\"']"#,
+    )
+    .unwrap()
 });
 
 static NODE_FS_REQUIRE_DESTRUCTURE: LazyLock<Regex> = LazyLock::new(|| {

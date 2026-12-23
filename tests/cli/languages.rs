@@ -1070,3 +1070,36 @@ var example = "fn ignored()"
         ])
     );
 }
+
+#[test]
+fn async_rules_reach_the_cli_and_leave_sync_or_awaited_calls_alone() {
+    let root = TempDirectory::new("async-coverage");
+    let cases = [
+        ("rust-blocking-call-in-async", "lib.rs",
+         "async fn blocked() {\n std::thread::sleep(delay);\n}\nfn sync() {\n std::thread::sleep(delay);\n}"),
+        ("py-async-blocking-call", "service.py",
+         "async def blocked():\n    time.sleep(2)\ndef sync():\n    time.sleep(2)"),
+        ("dart-blocking-in-async", "io.dart",
+         "Future<String> load(File f) async {\n return f.readAsStringSync();\n}\nString sync(File f) {\n return f.readAsStringSync();\n}"),
+        ("js-sync-io-in-async", "io.js",
+         "import * as fs from 'node:fs';\nasync function blocked() {\n fs.statSync(path);\n}\nfunction sync() {\n fs.statSync(path);\n}"),
+        ("js-sync-io-in-async", "reader.ts",
+         "import fs from 'fs';\nasync function blocked() {\n fs.readFileSync(path);\n await fs.promises.readFile(path);\n}"),
+        ("ts-floating-promise", "client.ts",
+         "async function send() {\n fetch('/api');\n await fetch('/api');\n}"),
+    ];
+    for (_, path, source) in cases {
+        root.write(path, source.as_bytes());
+    }
+    root.write("example.js", b"const doc = \"import * as fs from 'node:fs'\";\nasync function local(fs) {\n fs.statSync(path);\n}");
+    let result = run_summary(&root.path, &["--format","json","--all-findings","--advisory","--no-cache"]);
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let rows = report["findings"].as_array().unwrap();
+    for (code, path, _) in cases {
+        let lines = rows.iter().filter(|row| row["code"] == code && row["path"] == path)
+            .map(|row|row["line"].as_u64().unwrap()).collect::<Vec<_>>();
+        let expected = if code == "js-sync-io-in-async" {3} else {2};
+        assert_eq!(lines, [expected], "{code} in {path}");
+    }
+    assert!(!rows.iter().any(|row| row["path"]=="example.js" && row["code"]=="js-sync-io-in-async"));
+}

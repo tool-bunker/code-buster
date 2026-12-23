@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restore `js-sync-io-in-async` advisories in CLI scans of JavaScript and
+  TypeScript. Recognize default Node filesystem imports and ignore import
+  examples embedded in strings.
 - Trace compiled workspace exports and relative re-exports back to TypeScript
   when the package's `rootDir` and `outDir` identify one selected source.
   Include the relevant `tsconfig.json` in `dead-export` evidence.
