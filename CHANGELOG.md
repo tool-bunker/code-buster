@@ -2,40 +2,56 @@
 
 ## Unreleased
 
-- Keep Flutter state updates and controller creation in inline event
-  callbacks out of build-time warnings. Direct calls and builder callbacks
-  remain eligible.
-- Explain the private package boundary and reference checks behind each
-  `dead-export` finding in verbose text and JSON. Keep finding identities
-  unchanged.
-- Follow repository-local TypeScript `extends` chains and arrays for
-  workspace outputs and import aliases. Changing an inherited setting
-  invalidates cached dead-code results.
-- Restore `js-sync-io-in-async` advisories in CLI scans of JavaScript and
-  TypeScript. Recognize default Node filesystem imports and ignore import
-  examples embedded in strings.
-- Trace compiled workspace exports and relative re-exports back to TypeScript
-  when the package's `rootDir` and `outDir` identify one selected source.
-  Include the relevant `tsconfig.json` in `dead-export` evidence.
-- Follow explicit workspace dependencies in `cb dead` through exact exports,
-  wildcard subpaths and conditional exports with one runtime target. Respect
-  blocked subpaths. Report the import path and owning manifest for unused exports
-  on those entry points so reviewers can check package consumers.
-- Skip generated Supabase types in `dead-export` when the owning package
-  script writes directly to a literal TypeScript path. Runtime exports in
-  the same file remain eligible.
-- Count named imports from Astro components and excluded JS/TS tests as
-  evidence for `cb dead`. Support exact local path aliases and TanStack Start's
-  router entry point. Keep Next.js API handlers under slugs such as
-  `run-tests` in production scans while respecting classification overrides.
-- In private JavaScript and TypeScript packages, `cb dead` follows literal
-  namespace reads through simple const aliases and relative `export *` chains.
-  It recognizes Next.js App Router exports and leading named MDX imports
-  (relative paths and simple tsconfig or jsconfig prefix aliases) in auto mode.
-  Two modules declaring the same unused export no longer hide it.
-- Recognize framework entry points for Next.js, React Router and TanStack
-  Router in the owning package. Follow Drizzle schema registration through
-  namespace imports and re-exports while still checking unrelated helpers.
+## 1.2.0
+
+### Reviewing unused exports
+
+- Run `cb dead --only dead-export --verbose` to see why CB flagged a
+  symbol and which uses it may have missed. JSON reports include the same
+  explanation in `why`. Findings on package entry points also identify the
+  import path and link the owning manifest.
+- In private JavaScript and TypeScript packages, CB follows literal
+  namespace reads through simple `const` aliases and relative `export *`
+  chains. Declaring the same unused name in two modules no longer hides it.
+- CB recognizes named imports from excluded JS/TS tests. Automatic
+  language selection also checks Astro scripts and frontmatter and leading
+  named imports in MDX. These references do not increase production file
+  or line counts.
+- CB recognizes Next.js, React Router, TanStack Router and TanStack Start
+  entry points in the owning package. It follows Drizzle schema registration
+  through namespace imports and re-exports while checking unrelated helpers.
+- CB skips generated Supabase types when a package script writes directly
+  to a literal TypeScript path. Runtime exports in that file remain eligible.
+
+### TypeScript workspaces
+
+- CB follows explicit workspace dependencies through exact package exports,
+  wildcard subpaths and conditional exports with one runtime target.
+  It respects blocked subpaths.
+- When `rootDir` and `outDir` identify one selected source, CB traces
+  compiled exports and relative re-exports back to TypeScript. The
+  finding links the relevant `tsconfig.json`.
+- Import resolution supports exact and prefix aliases. CB follows
+  repository-local `extends` chains and arrays for aliases and output
+  settings. Changes to inherited settings invalidate cached results.
+- Large projects benefit from fewer repeated manifest searches and faster
+  identifier counting in `cb dead`.
+
+### Changes to scan results
+
+- Production scans now include Next.js API handlers under URL segments
+  such as `run-tests`. Explicit classification overrides still apply.
+- `cb review --advisory` now reports synchronous Node filesystem calls in
+  async JavaScript and TypeScript code. The check recognizes default imports
+  and ignores import examples in strings.
+- Flutter build checks skip state updates and controller creation inside
+  inline event handlers. Direct calls and builder callbacks remain eligible.
+
+### Upgrading from 1.1.0
+
+Existing configuration, report schemas and finding identities remain
+compatible. Review new advisories and changes in scan scope before updating
+baselines.
 
 ## 1.1.0
 
