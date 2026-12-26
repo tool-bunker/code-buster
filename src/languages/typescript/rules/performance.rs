@@ -1,15 +1,14 @@
-use super::scopes::{Block, block_header};
-use super::syntax::{
-    call_arguments, is_code_offset, is_static_string_literal, matching_delimiter,
-    skip_ascii_whitespace, split_top_level,
-};
+mod formatters;
+mod string_concat;
+
+use super::syntax::{matching_delimiter, skip_ascii_whitespace, split_top_level};
 use super::{
-    AS_ALIAS, CALL_EXPRESSION, JAVASCRIPT_IDENTIFIER, JAVASCRIPT_IDENTIFIER_PREFIX,
-    JAVASCRIPT_IDENTIFIERS, SourceLine, finding, line_number,
+    AS_ALIAS, CALL_EXPRESSION, JAVASCRIPT_IDENTIFIER, JAVASCRIPT_IDENTIFIER_PREFIX, SourceLine,
+    finding, line_number,
 };
 use crate::findings::Finding;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 #[derive(Default)]
@@ -40,7 +39,7 @@ impl PerformanceFacts {
                 outer_arrays.insert(name);
             }
         }
-        let string_concat_lines = growing_string_concat_lines(source, syntax);
+        let string_concat_lines = string_concat::growing_lines(source, syntax);
         let mut direct_sync_fs = BTreeSet::new();
         for pattern in [&*NODE_FS_IMPORT, &*NODE_FS_REQUIRE_DESTRUCTURE] {
             for binding in fs_bindings(pattern, source, syntax) {
@@ -72,16 +71,7 @@ impl PerformanceFacts {
         findings.extend(accumulating_spread_findings(path, sink_source));
         findings.extend(filtered_first_match_findings(path, sink_source, self));
         findings.extend(buffer_concat_findings(path, sink_source, inside_loop));
-        findings.extend(intl_formatter_findings(
-            path,
-            uncommented_source,
-            inside_loop,
-        ));
-        findings.extend(locale_format_findings(
-            path,
-            uncommented_source,
-            inside_loop,
-        ));
+        formatters::collect(path, uncommented_source, inside_loop, findings);
     }
 
     fn calls_sync_fs(&self, line: &str) -> bool {
@@ -139,149 +129,6 @@ fn collect_sync_fs_names(imports: &str, output: &mut BTreeSet<String>) {
             output.insert(local.to_owned());
         }
     }
-}
-
-enum StringConcatEvent<'a> {
-    Open(usize),
-    Close,
-    Binding(&'a str, bool),
-    Append(&'a str),
-}
-
-fn string_concat_events<'a>(source: &str, syntax: &'a str) -> Vec<(usize, StringConcatEvent<'a>)> {
-    if !syntax.contains("+=") {
-        return Vec::new();
-    }
-    let string_bindings = STRING_DECLARATION
-        .captures_iter(source)
-        .filter_map(|capture| capture.get(1))
-        .filter(|name| &syntax[name.range()] == name.as_str())
-        .map(|name| name.start())
-        .collect::<BTreeSet<_>>();
-    if string_bindings.is_empty() {
-        return Vec::new();
-    }
-    let mut events = syntax
-        .char_indices()
-        .filter_map(|(offset, character)| match character {
-            '{' => Some((offset, StringConcatEvent::Open(offset))),
-            '}' => Some((offset, StringConcatEvent::Close)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    events.extend(
-        LOCAL_VARIABLE_BINDING
-            .captures_iter(syntax)
-            .filter_map(|capture| {
-                let name = capture.get(1)?;
-                Some((
-                    name.start(),
-                    StringConcatEvent::Binding(
-                        name.as_str(),
-                        string_bindings.contains(&name.start()),
-                    ),
-                ))
-            }),
-    );
-    events.extend(IN_PLACE_CONCAT.captures_iter(syntax).filter_map(|capture| {
-        let name = capture.get(1)?;
-        // A field with the same name as a local string is not that binding.
-        if syntax[..name.start()].trim_end().ends_with(['.', '#']) {
-            return None;
-        }
-        Some((name.start(), StringConcatEvent::Append(name.as_str())))
-    }));
-    events.sort_unstable_by_key(|(offset, _)| *offset);
-    events
-}
-
-struct StringConcatScope<'a> {
-    block: Block,
-    bindings: BTreeMap<&'a str, bool>,
-}
-
-impl<'a> StringConcatScope<'a> {
-    fn from_opening(syntax: &'a str, open: usize) -> Self {
-        let line_start = syntax[..open].rfind('\n').map_or(0, |index| index + 1);
-        let prefix = &syntax[line_start..open];
-        let previous = syntax[..line_start].trim_end().rsplit('\n').next();
-        let mut block = Block::from_prefix(block_header(prefix, previous));
-        let header_start = syntax[..open]
-            .rfind([';', '{', '}'])
-            .map_or(0, |index| index + 1);
-        let header = &syntax[header_start..open];
-        block.function |= Block::from_prefix(header).function;
-        block.function |= CONCAT_FUNCTION_HEADER
-            .captures(header.trim())
-            .is_some_and(|capture| {
-                !matches!(
-                    &capture[1],
-                    "if" | "for" | "while" | "switch" | "catch" | "with"
-                )
-            });
-        let mut bindings = BTreeMap::new();
-        if block.function {
-            for identifier in JAVASCRIPT_IDENTIFIERS.find_iter(header) {
-                bindings.insert(identifier.as_str(), false);
-            }
-        }
-        Self { block, bindings }
-    }
-}
-
-fn appends_to_surviving_string(scopes: &[StringConcatScope<'_>], name: &str) -> bool {
-    let mut loop_scope = None;
-    for (index, scope) in scopes.iter().enumerate().rev() {
-        if let Some(string) = scope.bindings.get(name) {
-            return *string && loop_scope.is_some_and(|loop_index| index < loop_index);
-        }
-        if scope.block.function && loop_scope.is_none() {
-            return false;
-        }
-        if scope.block.loop_block && loop_scope.is_none() {
-            loop_scope = Some(index);
-        }
-    }
-    false
-}
-
-fn growing_string_concat_lines(source: &str, syntax: &str) -> BTreeSet<usize> {
-    let events = string_concat_events(source, syntax);
-    let mut scopes = vec![StringConcatScope {
-        block: Block::from_prefix(""),
-        bindings: BTreeMap::new(),
-    }];
-    let mut lines = BTreeSet::new();
-    let mut line = 0;
-    let mut previous_offset = 0;
-    for (offset, event) in events {
-        line += syntax[previous_offset..offset]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count();
-        previous_offset = offset;
-        match event {
-            StringConcatEvent::Open(open) => {
-                scopes.push(StringConcatScope::from_opening(syntax, open));
-            }
-            StringConcatEvent::Close => {
-                if scopes.len() > 1 {
-                    scopes.pop();
-                }
-            }
-            StringConcatEvent::Binding(name, string) => {
-                if let Some(scope) = scopes.last_mut() {
-                    scope.bindings.insert(name, string);
-                }
-            }
-            StringConcatEvent::Append(name) => {
-                if appends_to_surviving_string(&scopes, name) {
-                    lines.insert(line);
-                }
-            }
-        }
-    }
-    lines
 }
 
 fn accumulating_spread_findings(path: &str, source: &str) -> Vec<Finding> {
@@ -430,110 +277,6 @@ fn buffer_concat_findings(path: &str, source: &str, inside_loop: &[bool]) -> Vec
     findings
 }
 
-fn intl_formatter_findings(path: &str, source: &str, inside_loop: &[bool]) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    for constructor in INTL_FORMATTER_CONSTRUCTOR.find_iter(source) {
-        if !is_code_offset(source, constructor.start()) {
-            continue;
-        }
-        let open = constructor.end() - 1;
-        let Some(arguments) = call_arguments(source, open) else {
-            continue;
-        };
-        if !static_intl_configuration(&arguments) {
-            continue;
-        }
-        let line = line_number(source, constructor.start());
-        if !inside_loop.get(line - 1).copied().unwrap_or(false) {
-            continue;
-        }
-        findings.push(finding(
-            "js-intl-formatter-in-loop",
-            path,
-            line,
-            line,
-            "constant Intl formatter is constructed inside a loop",
-            "high",
-        ));
-    }
-    findings
-}
-
-fn locale_format_findings(path: &str, source: &str, inside_loop: &[bool]) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    for formatter in LOCALE_FORMAT_CALL.find_iter(source) {
-        if !is_code_offset(source, formatter.start()) {
-            continue;
-        }
-        let open = formatter.end() - 1;
-        let Some(arguments) = call_arguments(source, open) else {
-            continue;
-        };
-        if !static_intl_configuration(&arguments) {
-            continue;
-        }
-        let line = line_number(source, formatter.start());
-        if !inside_loop.get(line - 1).copied().unwrap_or(false) {
-            continue;
-        }
-        findings.push(finding(
-            "js-locale-format-in-loop",
-            path,
-            line,
-            line,
-            "locale formatting repeatedly resolves the same formatter inside a loop",
-            "high",
-        ));
-    }
-    findings
-}
-
-fn static_intl_configuration(arguments: &[&str]) -> bool {
-    match arguments {
-        [] => true,
-        [locale] => static_intl_locale(locale),
-        [locale, options] => static_intl_locale(locale) && static_intl_options(options),
-        _ => false,
-    }
-}
-
-fn static_intl_locale(source: &str) -> bool {
-    let source = source.trim();
-    if matches!(source, "undefined" | "null") || is_static_string_literal(source) {
-        return true;
-    }
-    if !(source.starts_with('[') && source.ends_with(']')) {
-        return false;
-    }
-    split_top_level(&source[1..source.len() - 1]).is_some_and(|items| {
-        !items.is_empty() && items.iter().all(|item| is_static_string_literal(item))
-    })
-}
-
-fn static_intl_options(source: &str) -> bool {
-    let source = source.trim();
-    if matches!(source, "undefined" | "null") {
-        return true;
-    }
-    if !(source.starts_with('{') && source.ends_with('}')) {
-        return false;
-    }
-    split_top_level(&source[1..source.len() - 1]).is_some_and(|properties| {
-        properties.iter().all(|property| {
-            property
-                .split_once(':')
-                .is_some_and(|(_, value)| static_intl_option_value(value))
-        })
-    })
-}
-
-fn static_intl_option_value(source: &str) -> bool {
-    let source = source.trim();
-    is_static_string_literal(source)
-        || matches!(source, "true" | "false" | "null" | "undefined")
-        || source.parse::<f64>().is_ok()
-}
-
 pub(super) fn analyze_performance(
     line: &SourceLine<'_>,
     facts: &PerformanceFacts,
@@ -676,20 +419,6 @@ static ARRAY_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static LOCAL_VARIABLE_BINDING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b").unwrap());
-
-static CONCAT_FUNCTION_HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(?:export|default|async|public|private|protected|static|override|abstract|get|set)\s+)*(?:function\s*\*?\s*)?([A-Za-z_$][\w$]*)\s*\([^{}]*\)\s*(?::[^{}]+)?$").unwrap()
-});
-
-static STRING_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\b(?:\s*=[^;\n]+)?|=\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`))"#,
-    )
-    .unwrap()
-});
-
 static CONSTANT_REGEXP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\bnew\s+RegExp\s*\(\s*[\"']"#).unwrap());
 
@@ -712,13 +441,6 @@ static BUFFER_CONCAT_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([A-Za-z_$][\w$]*)\s*=\s*Buffer\s*\.\s*concat\s*\(\s*\[").unwrap()
 });
 
-static INTL_FORMATTER_CONSTRUCTOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\bnew\s+Intl\s*\.\s*(?:DateTimeFormat|NumberFormat|Collator)\s*\(").unwrap()
-});
-
-static LOCALE_FORMAT_CALL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\.\s*toLocale(?:String|DateString|TimeString)\s*\(").unwrap());
-
 static FILTER_CALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\.\s*filter\s*\(").unwrap());
 
@@ -729,9 +451,6 @@ static FILTER_FIRST_ACCESS: LazyLock<Regex> = LazyLock::new(|| {
 
 static SPREAD_IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\.\.\.\s*([A-Za-z_$][\w$]*)").unwrap());
-
-static IN_PLACE_CONCAT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\+=").unwrap());
 
 static GROWING_ARRAY_SPREAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([A-Za-z_$][\w$]*)\s*=\s*\[\s*\.\.\.\s*([A-Za-z_$][\w$]*)\b").unwrap()

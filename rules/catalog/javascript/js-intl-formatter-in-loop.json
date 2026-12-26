@@ -21,7 +21,7 @@
   "packs": [
     "typescript"
   ],
-  "implementation": "src/languages/typescript/rules/performance.rs",
+  "implementation": "src/languages/typescript/rules/performance/formatters.rs",
   "languages": [
     "javascript",
     "typescript"
