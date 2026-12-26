@@ -184,6 +184,42 @@ class Adapter {
     }
 
     #[test]
+    fn repeated_declarations_and_mappings_share_one_location_per_group() {
+        let mut sources = complete_fixture();
+        sources.retain(|path, _| path.starts_with("design/") || path.starts_with("workflow/map_"));
+        let findings = analyze(&sources);
+        for (code, first, other, message) in [
+            (
+                "oop-data-clump",
+                "design/create.dart",
+                "design/update.dart",
+                "Parameters city, postalCode, street recur together in 3 declarations across 2 files",
+            ),
+            (
+                "oop-repeated-adapter-mapping",
+                "workflow/map_a.dart",
+                "workflow/map_b.dart",
+                "ApiUser to DomainUser mapping is repeated in 3 functions across 2 files",
+            ),
+        ] {
+            let mut matching = findings.iter().filter(|finding| finding.code == code);
+            let result = matching.next().expect("distributed repetition");
+            assert_eq!(result.path, first);
+            assert_eq!(result.line, 2);
+            assert_eq!(result.related_files, [other]);
+            assert_eq!(result.message, message);
+            assert_eq!(result.confidence, "high");
+            assert!(matching.next().is_none());
+            let rest = sources.remove(other).unwrap();
+            sources.get_mut(first).unwrap().push_str(&rest);
+        }
+        assert!(analyze(&sources).iter().all(|finding| !matches!(
+            finding.code.as_str(),
+            "oop-data-clump" | "oop-repeated-adapter-mapping"
+        )));
+    }
+
+    #[test]
     fn reports_complete_dart_oop_family() {
         let codes = analyze(&complete_fixture())
             .into_iter()

@@ -28,35 +28,14 @@ fn data_clumps(project: &Project) -> Vec<Finding> {
             .or_default()
             .push((path.to_owned(), method.line));
     }
-    let mut findings = Vec::new();
-    for (key, mut occurrences) in groups {
-        let paths = occurrences
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect::<BTreeSet<_>>();
-        if !is_distributed_repetition(occurrences.len(), paths.len()) {
-            continue;
-        }
-        occurrences.sort();
-        let first = &occurrences[0];
-        findings.push(finding(
-            "oop-data-clump",
-            &first.0,
-            first.1,
-            format!(
-                "Parameters {} recur together in {} declarations across {} files",
-                key.split('|')
-                    .filter_map(|parameter| parameter.split_whitespace().next_back())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                occurrences.len(),
-                paths.len()
-            ),
-            "high",
-            paths.into_iter().filter(|path| path != &first.0).collect(),
-        ));
-    }
-    findings
+    grouped_occurrence_findings(groups, "oop-data-clump", "high", |key, count, paths| {
+        let names = key
+            .split('|')
+            .filter_map(|parameter| parameter.split_whitespace().next_back())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Parameters {names} recur together in {count} declarations across {paths} files")
+    })
 }
 
 fn strategy_dispatch(project: &Project) -> Vec<Finding> {
@@ -1375,34 +1354,19 @@ fn repeated_adapter_mappings(project: &Project) -> Vec<Finding> {
             .or_default()
             .push((path.to_owned(), method.line));
     }
-    let mut findings = Vec::new();
-    for (key, mut occurrences) in groups {
-        let paths = occurrences
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect::<BTreeSet<_>>();
-        if !is_distributed_repetition(occurrences.len(), paths.len()) {
-            continue;
-        }
-        occurrences.sort();
-        let first = &occurrences[0];
-        let parts = key.split('|').collect::<Vec<_>>();
-        findings.push(finding(
-            "oop-repeated-adapter-mapping",
-            &first.0,
-            first.1,
+    grouped_occurrence_findings(
+        groups,
+        "oop-repeated-adapter-mapping",
+        "high",
+        |key, count, paths| {
+            let mut parts = key.split('|');
+            let source = parts.next().unwrap_or_default();
+            let target = parts.next().unwrap_or_default();
             format!(
-                "{} to {} mapping is repeated in {} functions across {} files",
-                parts[0],
-                parts[1],
-                occurrences.len(),
-                paths.len()
-            ),
-            "high",
-            paths.into_iter().filter(|path| path != &first.0).collect(),
-        ));
-    }
-    findings
+                "{source} to {target} mapping is repeated in {count} functions across {paths} files"
+            )
+        },
+    )
 }
 
 fn constructor_mappings(body: &str, target: &str, source: &str) -> Vec<Vec<String>> {
