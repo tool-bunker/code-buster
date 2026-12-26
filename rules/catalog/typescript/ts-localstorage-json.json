@@ -2,14 +2,14 @@
   "id": "ts-localstorage-json",
   "language": "typescript",
   "group": "style",
-  "listingTitle": "Ts localstorage json",
-  "title": "Review localstorage json",
+  "listingTitle": "Review JSON read from local storage",
+  "title": "Review JSON read from local storage",
   "mvvm": false,
   "defaultSeverity": "info",
   "legacyGroup": "nim-style",
-  "why": "This scripting construct can weaken correctness, security, or runtime performance.",
-  "suggestion": "Use the safer explicit pattern described by the rule.",
-  "version": 3,
+  "why": "A localStorage value can be stale or have a different shape after an upgrade. A catch block handles syntax errors but cannot establish that the stored data still fits the current schema.",
+  "suggestion": "Check for missing data, recover from malformed JSON and validate the stored value before using it.",
+  "version": 6,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -29,6 +29,8 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Checks a direct localStorage member at the start of the JSON.parse argument, including window, self and globalThis qualifiers. Aliases, helper calls and prior validation are not resolved.",
+    "Recognizes immediate returns from a const binding in a non-rethrowing try/catch after strict string, number or boolean checks, array checks with a synchronous scalar check on every item, or non-null, non-array object checks with individually checked scalar fields. Returning the whole object after checking some fields, casts and array checks alone remain reviewable.",
+    "Skips a direct return through parse or safeParse on a stable module-level Zod object, strictObject, string, number or boolean schema in a simple try/catch without rethrow. Requires a named z import from zod, optionally renamed. Does not verify schema completeness, arbitrary validation code or chained schemas."
   ]
 }

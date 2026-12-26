@@ -1,3 +1,5 @@
+mod manual;
+
 use super::super::analyze;
 use crate::source_analysis_context::SourceAnalysisContext;
 use std::collections::{BTreeMap, BTreeSet};
@@ -207,4 +209,134 @@ fn preserves_localstorage_and_security_findings_in_test_harness_modules() {
             ("ts-hardcoded-secret".to_owned(), 6),
         ])
     );
+}
+
+fn json_advice(source: &str) -> Vec<(String, usize)> {
+    let sources = BTreeMap::from([("src/prefs.ts".to_owned(), source.to_owned())]);
+    analyze(&SourceAnalysisContext::unchanged(&sources))
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.code.as_str(),
+                "ts-localstorage-json" | "ts-json-parse-unsafe"
+            )
+        })
+        .map(|f| (f.code, f.line))
+        .collect()
+}
+
+#[test]
+fn guarded_storage_returns_require_a_bound_runtime_schema() {
+    for method in ["parse", "safeParse"] {
+        let source = format!(
+            r#"import {{ z as check }} from "zod";
+const prefs = check.object({{
+  title: check.string(),
+}});
+function read() {{
+  try {{
+    return prefs.{method}(
+      JSON.parse(window.localStorage.getItem('préfs') ?? 'null'),
+    );
+  }} catch {{ return null; }}
+}}
+try {{ JSON.parse(localStorage.unchecked); }} catch {{}}"#
+        );
+        for text in [source.clone(), source.replace('\n', "\r\n")] {
+            assert_eq!(
+                json_advice(&text),
+                [("ts-localstorage-json".to_owned(), 12)]
+            );
+        }
+    }
+}
+
+#[test]
+fn schema_calls_cannot_recover_malformed_json_or_validate_sibling_reads() {
+    let source = r#"import { z } from 'zod';
+const prefs = z.strictObject({ name: z.string() });
+const result = prefs.safeParse(JSON.parse(localStorage.state));
+function read() {
+  try { return prefs.parse(JSON.parse(localStorage.a)); } catch {} try { JSON.parse(localStorage.b); } catch {}
+}"#;
+    let findings = json_advice(source);
+    assert_eq!(findings.len(), 3);
+    assert!(findings.contains(&("ts-json-parse-unsafe".to_owned(), 3)));
+    assert!(findings.contains(&("ts-localstorage-json".to_owned(), 3)));
+    assert!(findings.contains(&("ts-localstorage-json".to_owned(), 5)));
+}
+
+#[test]
+fn unknown_or_bypassed_validators_keep_storage_advice() {
+    let source = r#"import { z } from 'zod';
+const prefs = z.object({ name: z.string() });
+function read() {
+  try { return prefs.parse(JSON.parse(localStorage.value)); } catch { return null; }
+}"#;
+    assert!(json_advice(source).is_empty());
+    for variant in [
+        source.replace("'zod'", "'custom'"),
+        source.replace("import", "// import"),
+        source.replace(
+            "import { z } from 'zod';",
+            "const s = `import { z } from 'zod';`;",
+        ),
+        source.replace("read()", "read(prefs)"),
+        source.replace("const prefs", "const z = fake; const prefs"),
+        source.replace("const prefs", "let prefs"),
+        source.replace("const prefs", "z.object = fake;\nconst prefs"),
+        source.replace("z.object", "z.any"),
+        source.replace("z.object", "z.unknown"),
+        source.replace("});", "}).or(z.any());"),
+        source.replace("return prefs", "return () => prefs"),
+        source.replace("return prefs", "return other"),
+        source.replace("JSON.parse(", "fallback || JSON.parse("),
+        source.replace("localStorage.value)", "localStorage.value).field"),
+        source.replace("return null;", "throw error;"),
+        source.replace("return prefs", "prefs.parse = fake; return prefs"),
+    ] {
+        assert!(
+            json_advice(&variant)
+                .iter()
+                .any(|(code, _)| code == "ts-localstorage-json"),
+            "{variant}"
+        );
+    }
+}
+
+#[test]
+fn accepts_semicolon_free_scalar_schema_and_rejects_chained_bypass() {
+    let source = "import { z } from 'zod'\nconst theme = z.string()\nfunction load() {\ntry { return theme.parse(JSON.parse(localStorage.theme)) } catch { return null }\n}";
+    assert!(json_advice(source).is_empty());
+    let bypass = source.replace("z.string()", "z.string()\n.or(z.any())");
+    assert_eq!(
+        json_advice(&bypass),
+        [("ts-localstorage-json".to_owned(), 5)]
+    );
+}
+
+#[test]
+fn repeated_parses_keep_the_last_assignment_and_function_boundary() {
+    let source = r#"const a = JSON.stringify(input);
+let b = raw; b = JSON.stringify(other);
+JSON.parse(a); JSON.parse(b);
+b = JSON.stringify(input); b = raw;
+JSON.parse(a); JSON.parse(b);
+state.data = JSON.stringify(a);
+JSON.parse(state.data);
+const fn = () => {
+    JSON.parse(a);
+    const a = JSON.stringify(next);
+    JSON.parse(a);
+    a = raw;
+    JSON.parse(a);
+};
+JSON.parse(state.data);
+JSON.parse(payload);
+"#;
+    let lines = json_advice(source)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [5, 9, 13, 15, 16]);
 }

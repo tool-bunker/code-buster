@@ -1,4 +1,24 @@
 #[test]
+fn javascript_reports_explain_the_specific_await_and_parse_input() {
+    let root = TempDirectory::new("cb-js-evidence");
+    root.write("src/load.js", b"for (const id of ids) {\nawait Promise.all(tasks(id));\n}\nJSON.parse(localStorage.state);\nJSON.parse(input);\nschema.safeParse(\n JSON.parse(payload)\n);\n");
+    let output = run_summary(&root.path, &["--format", "json", "--all-findings", "--verbose"]);
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    for (code, line, evidence) in [
+        ("ts-await-in-loop", 2, "group of promises"),
+        ("ts-json-parse-unsafe", 4, "browser storage"),
+        ("ts-json-parse-unsafe", 5, "Malformed input"),
+        ("ts-json-parse-unsafe", 7, "before safeParse"),
+        ("ts-localstorage-json", 4, "shape"),
+    ] {
+        assert!(findings.iter().any(|f| f["code"] == code && f["line"] == line &&
+            f["why"].as_str().is_some_and(|why| why.contains(evidence))), "{code} at {line}: {findings:?}");
+    }
+}
+
+#[test]
 fn summary_reports_complete_javascript_and_typescript_rule_family() {
     let root = TempDirectory::new("cbr-typescript");
     root.write(

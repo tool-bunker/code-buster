@@ -1,5 +1,4 @@
 use super::analyze;
-use super::json_parsing::is_parse_of_stringified_variable;
 use super::masking::without_string_literal_text;
 use super::syntax::is_static_string_literal;
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -208,11 +207,6 @@ JSON.parse();\n"
             "js-node-fs-constant-import" | "ts-hardcoded-secret" | "ts-json-parse-unsafe"
         )
     }));
-    assert!(!is_parse_of_stringified_variable(&[], 0));
-    assert!(!is_parse_of_stringified_variable(
-        &["JSON.parse(payload)"],
-        1
-    ));
     assert!(!is_static_string_literal(""));
     assert!(!is_static_string_literal("\""));
 }

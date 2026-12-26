@@ -142,8 +142,7 @@ struct SourceLine<'a> {
     event_wait: bool,
     sequential_await: bool,
     tooling: bool,
-    json_recovery_required: bool,
-    caller_handled_json: bool,
+    json: &'a json_parsing::ParseLines,
     command_line: bool,
     console_suppressed: bool,
     typescript: bool,
@@ -202,8 +201,13 @@ fn source_findings(
     let sequential_awaits = loop_waits::sequential_await_lines(source, &syntax_source);
     let json_recovery_required =
         !tooling && !is_test_harness_source(path, &uncommented_source, &syntax_source);
-    let caller_handled_json =
-        json_parsing::caller_handled_lines(&runtime_source, json_recovery_required);
+    let json = json_parsing::parse_lines(
+        &runtime_source,
+        &runtime_lines,
+        json_recovery_required,
+        &uncommented_source,
+        &syntax_source,
+    );
     let mut findings = Vec::new();
     jsx_inner_html::analyze(path, &uncommented_source, &sink_source, &mut findings);
     findings.extend(async_foreach_findings(path, &sink_source));
@@ -248,8 +252,7 @@ fn source_findings(
             sequential_await: sequential_awaits.contains(&index),
             inside_async: scopes.inside_async[index],
             tooling,
-            json_recovery_required,
-            caller_handled_json: caller_handled_json.contains(&index),
+            json: &json,
             command_line,
             console_suppressed: console_suppressions[index]
                 || deno_suppressions[index].suppress_console

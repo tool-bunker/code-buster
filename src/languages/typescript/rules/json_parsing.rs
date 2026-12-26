@@ -1,42 +1,37 @@
+mod manual;
+mod recovery;
+mod trusted;
+mod validation;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{SourceLine, masking::without_comments, syntax::matching_block_close};
+use super::SourceLine;
 use crate::findings::Finding;
-use crate::languages::functions::{JavascriptFunctionRegion, javascript_function_regions};
-use crate::languages::strip_quoted_literals as strip_literals;
-
-static MODULE_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*(?:import[ \t]+(?:[A-Za-z_$]|\{|\*)|export\b)")
-        .expect("module declaration regex")
-});
 static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z_$][A-Za-z0-9_$]*").expect("JavaScript identifier regex"));
-static TRY_BLOCK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\btry\s*\{").expect("try block regex"));
-static FUNCTION_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(").expect("function declaration regex")
-});
-
 pub(super) fn analyze_json_parsing(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
-    if line.json_recovery_required
+    if let Some(context) = line.json.unhandled.get(&line.index)
         && line.line.contains("JSON.parse(")
-        && !EMBEDDED_JSON_PARSE.is_match(line.line)
-        && !JSON_ROUND_TRIP.is_match(line.line)
-        && !is_parse_of_stringified_variable(line.code_lines, line.index)
-        && !is_inside_handled_try(line.code_lines, line.index)
-        && !line.caller_handled_json
     {
-        line.add(
-            findings,
+        let mut result = line.finding(
             "ts-json-parse-unsafe",
-            "JSON.parse without obvious validation or handling",
+            "JSON.parse without recognized error handling",
         );
+        if matches!(context, ParseContext::Storage) {
+            result.why = "JSON.parse reads browser storage here. A stale or truncated value can throw before validation runs. CB found no recognized recovery path. Check whether a caller handles that error.".into();
+        }
+        if let ParseContext::Argument(method) = context {
+            result.why = format!(
+                "Malformed JSON throws before {method} receives its argument. Check where the caller catches that syntax error."
+            );
+            result.suggestion = "Handle malformed JSON at the input boundary. Keep runtime checks on the decoded value.".into();
+        }
+        findings.push(result);
     }
-    if line.line.contains("localStorage.") && line.line.contains("JSON.parse(") {
+    if line.json.storage.contains(&line.index) {
         line.add(
             findings,
             "ts-localstorage-json",
@@ -45,219 +40,106 @@ pub(super) fn analyze_json_parsing(line: &SourceLine<'_>, findings: &mut Vec<Fin
     }
 }
 
-fn is_inside_handled_try(lines: &[&str], index: usize) -> bool {
-    let structural = lines
-        .iter()
-        .map(|line| strip_literals(line))
-        .collect::<Vec<_>>();
-    let Some(offset_in_line) = structural[index].find("JSON.parse(") else {
+// A member of a different object (such as codec.JSON.parse) is not evidence
+// of the built-in parser. Keep explicit references to the global object.
+fn builtin_parse(runtime: &str, offset: usize) -> bool {
+    let before = &runtime[..offset];
+    if before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$')) {
         return false;
+    }
+    if before.trim_end().ends_with("...") {
+        return true;
+    }
+    let Some(owner) = before.trim_end().strip_suffix('.') else {
+        return true;
     };
-    let parse_offset = structural[..index]
-        .iter()
-        .map(|line| line.len() + 1)
-        .sum::<usize>()
-        + offset_in_line;
-    let source = without_comments(&structural.join("\n"));
-    let bytes = source.as_bytes();
-    let mut opens = Vec::new();
-    for (offset, byte) in bytes.iter().enumerate().take(parse_offset) {
-        if *byte == b'{' {
-            opens.push(offset);
-        } else if *byte == b'}' {
-            opens.pop();
-        }
-    }
-    for open in opens.into_iter().rev() {
-        if !TRY_PREFIX.is_match(&source[..open]) {
-            continue;
-        }
-        let Some(close) = matching_block_close(&source, open) else {
-            continue;
-        };
-        if CATCH_SUFFIX.is_match(&source[close + 1..]) {
-            return true;
-        }
-    }
-    false
+    matches!(
+        super::syntax::trailing_identifier(owner.trim_end()),
+        "globalThis" | "window" | "self" | "global"
+    )
 }
 
-pub(super) fn is_parse_of_stringified_variable(lines: &[&str], index: usize) -> bool {
-    let Some(line) = lines.get(index) else {
-        return false;
-    };
-    let Some(capture) = JSON_PARSE_VARIABLE.captures(line) else {
-        return false;
-    };
-    let Some(target) = capture
-        .get(1)
-        .map(|matched| regex::escape(matched.as_str()))
-    else {
-        return false;
-    };
-    let Ok(pattern) = Regex::new(&format!(
-        r"(?:^|[;{{}}])\s*(?:(?:const|let|var)\s+)?{target}\s*=\s*"
-    )) else {
-        return false;
-    };
-    for line in lines[..index].iter().rev() {
-        let line = line.trim();
-        if let Some(assignment) = pattern.find(line) {
-            let value = line[assignment.end()..].trim_start();
-            return value.starts_with("JSON.stringify(");
-        }
-        if line.contains("function ") || line.contains("=>") {
-            break;
-        }
-    }
-    false
+static STORAGE_INPUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:(?:window|globalThis|self)\s*\.\s*)?localStorage\s*\.").unwrap()
+});
+
+enum ParseContext {
+    Storage,
+    Argument(&'static str),
+    Other,
 }
 
-static EMBEDDED_JSON_PARSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"JSON\.parse\(\s*document\.(?:querySelector|getElementById)\([^)]*\)\.(?:innerText|textContent)\s*\)").unwrap()
-});
-
-static JSON_ROUND_TRIP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"JSON\.parse\s*\(\s*JSON\.stringify\s*\(").unwrap());
-
-static JSON_PARSE_VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\bJSON\.parse\s*\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\)").unwrap()
-});
-
-static TRY_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btry\s*$").unwrap());
-
-static CATCH_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*catch\b").unwrap());
-
-pub(super) fn caller_handled_lines(runtime: &str, recovery_required: bool) -> BTreeSet<usize> {
-    if !recovery_required
-        || !runtime.contains("JSON.parse(")
-        || !MODULE_DECLARATION.is_match(runtime)
-    {
-        return BTreeSet::new();
+fn parse_context(prefix: &str, storage: bool) -> ParseContext {
+    if storage {
+        return ParseContext::Storage;
     }
-    if IDENTIFIER.find_iter(runtime).any(|token| {
-        matches!(token.as_str(), "eval" | "Function")
-            && !runtime[..token.start()].trim_end().ends_with('.')
-    }) {
-        return BTreeSet::new();
+    let Some(callee) = prefix.trim_end().strip_suffix('(') else {
+        return ParseContext::Other;
+    };
+    let callee = callee.trim_end();
+    if callee.ends_with(".safeParse") {
+        ParseContext::Argument("safeParse")
+    } else if callee.ends_with(".parse") && !callee.ends_with("JSON.parse") {
+        ParseContext::Argument("parse")
+    } else {
+        ParseContext::Other
     }
-    let guards = handled_try_bodies(runtime);
-    if guards.is_empty() {
-        return BTreeSet::new();
+}
+
+#[derive(Default)]
+pub(super) struct ParseLines {
+    unhandled: BTreeMap<usize, ParseContext>,
+    storage: BTreeSet<usize>,
+}
+
+impl ParseLines {
+    fn record(&mut self, line: usize, context: ParseContext) {
+        // A storage read takes precedence over other parses on the same line.
+        if matches!(context, ParseContext::Storage) {
+            self.unhandled.insert(line, context);
+        } else {
+            self.unhandled.entry(line).or_insert(context);
+        }
     }
-    let functions = javascript_function_regions(runtime);
-    let mut proven = BTreeMap::new();
-    let mut lines = BTreeMap::new();
+}
+
+pub(super) fn parse_lines(
+    runtime: &str,
+    runtime_lines: &[&str],
+    recovery_required: bool,
+    source: &str,
+    syntax: &str,
+) -> ParseLines {
+    let mut lines = ParseLines::default();
+    if !runtime.contains("JSON.parse(") {
+        return lines;
+    }
+    let (guards, validated) = recovery::evidence(runtime, source, syntax, recovery_required);
+    let mut guarded = recovery::guarded_offsets(runtime, guards);
+    let mut trusted = trusted::Inputs::default();
     let mut previous_offset = 0;
     let mut line = 0;
     for (offset, _) in runtime.match_indices("JSON.parse(") {
-        let owner = functions
-            .iter()
-            .enumerate()
-            .filter(|(_, function)| function.body.contains(&offset))
-            .min_by_key(|(_, function)| function.body.len());
-        let handled = owner.is_some_and(|(index, function)| {
-            let guarded = *proven.entry(index).or_insert_with(|| {
-                private_function_is_guarded(runtime, function, &functions, &guards)
-            });
-            guarded && is_body_level(&runtime[function.body.start..offset])
-        });
+        if !builtin_parse(runtime, offset) {
+            continue;
+        }
         line += runtime[previous_offset..offset]
             .bytes()
             .filter(|byte| *byte == b'\n')
             .count();
         previous_offset = offset;
-        lines
-            .entry(line)
-            .and_modify(|all_handled| *all_handled &= handled)
-            .or_insert(handled);
-    }
-    lines
-        .into_iter()
-        .filter_map(|(line, handled)| handled.then_some(line))
-        .collect()
-}
-
-fn private_function_is_guarded(
-    runtime: &str,
-    function: &JavascriptFunctionRegion,
-    functions: &[JavascriptFunctionRegion],
-    guards: &[Range<usize>],
-) -> bool {
-    let header = &runtime[function.start..function.body.start];
-    let Some(declaration) = FUNCTION_DECLARATION.captures(header) else {
-        return false;
-    };
-    let before = runtime[..function.start].trim_end();
-    if !is_body_level(before)
-        || before.ends_with(|character: char| !matches!(character, ';' | '}'))
-        || runtime[function.body.clone()].contains("=>")
-        || functions
-            .iter()
-            .filter(|other| other.name == function.name)
-            .count()
-            != 1
-    {
-        return false;
-    }
-    let definition = function.start + declaration.get(1).expect("function name capture").start();
-    let mut callers = 0;
-    for token in IDENTIFIER
-        .find_iter(runtime)
-        .filter(|token| token.as_str() == function.name)
-    {
-        if token.start() == definition {
+        let storage_input = STORAGE_INPUT.is_match(&runtime[offset + "JSON.parse(".len()..]);
+        if storage_input && !validated.contains(&offset) {
+            lines.storage.insert(line);
+        }
+        if !recovery_required || guarded(offset) {
             continue;
         }
-        let before = runtime[..token.start()].trim_end();
-        if before.ends_with('.') || !runtime[token.end()..].trim_start().starts_with('(') {
-            return false;
+        if !trusted.recognizes(&runtime[offset..], &runtime_lines[..line]) {
+            lines.record(line, parse_context(&runtime[..offset], storage_input));
         }
-        if !guards.iter().any(|body| body.contains(&token.start())) {
-            return false;
-        }
-        callers += 1;
     }
-    callers > 0
-}
-
-fn handled_try_bodies(runtime: &str) -> Vec<Range<usize>> {
-    TRY_BLOCK
-        .find_iter(runtime)
-        .filter_map(|matched| {
-            let open = matched.end() - 1;
-            let close = super::matching_delimiter(runtime, open, b'{', b'}')?;
-            let body = &runtime[open + 1..close];
-            if body.contains(['{', '}'])
-                || body.contains("=>")
-                || IDENTIFIER
-                    .find_iter(body)
-                    .any(|token| matches!(token.as_str(), "function" | "class"))
-            {
-                return None;
-            }
-            let catch_start =
-                close + 1 + runtime[close + 1..].find(|c: char| !c.is_whitespace())?;
-            let catch = runtime[catch_start..].strip_prefix("catch")?;
-            if catch.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
-                return None;
-            }
-            let mut catch_body = catch_start + "catch".len();
-            catch_body += runtime[catch_body..].find(|c: char| !c.is_whitespace())?;
-            if runtime.as_bytes()[catch_body] == b'(' {
-                catch_body = super::matching_delimiter(runtime, catch_body, b'(', b')')? + 1;
-                catch_body += runtime[catch_body..].find(|c: char| !c.is_whitespace())?;
-            }
-            let catch_end = super::matching_delimiter(runtime, catch_body, b'{', b'}')?;
-            if IDENTIFIER
-                .find_iter(&runtime[catch_body + 1..catch_end])
-                .any(|token| token.as_str() == "throw")
-            {
-                return None;
-            }
-            Some(open + 1..close)
-        })
-        .collect()
+    lines
 }
 
 fn is_body_level(prefix: &str) -> bool {
@@ -295,6 +177,59 @@ mod tests {
             })
             .map(|finding| finding.code)
             .collect()
+    }
+
+    #[test]
+    fn storage_must_supply_the_parse_input_even_when_recovery_exists() {
+        for source in [
+            "try { JSON.parse(\n window.localStorage.getItem('prefs')\n); } catch {}",
+            "try { JSON.parse(/* data */ localStorage.prefs); } catch {}",
+        ] {
+            assert_eq!(parsing_findings(source), ["ts-localstorage-json"]);
+        }
+        for source in [
+            "localStorage.clear(); JSON.parse(payload);",
+            "JSON.parse(payload, localStorage.reviver);",
+            "const s = 'JSON.parse(localStorage.state)';",
+            "readJSON.parse(localStorage.state);",
+        ] {
+            assert!(
+                !parsing_findings(source)
+                    .iter()
+                    .any(|id| id == "ts-localstorage-json"),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn distinguishes_global_calls_and_mixed_recovery_on_one_line() {
+        for safe in [
+            "customJSON.parse(input); codec.JSON.parse(input);",
+            "codec. /* member */ JSON.parse(input);",
+            "try { if (x) { JSON.parse(raw); } } /* ok */ catch {}",
+            "const s = 'JSON.parse(raw)'; // JSON.parse(raw)",
+        ] {
+            assert!(parsing_findings(safe).is_empty(), "{safe}");
+        }
+        for unsafe_call in [
+            "const result = { ...JSON.parse(input) };",
+            "JSON.parse(JSON.stringify(obj)); JSON.parse(raw);",
+            "JSON.parse(raw); JSON.parse(JSON.stringify(obj));",
+            "const s = JSON.stringify(obj);\nJSON.parse(s); JSON.parse(raw);",
+            "let s = JSON.stringify(obj); s = raw;\nJSON.parse(s);",
+            "try { JSON.parse(a); } catch {} JSON.parse(b);",
+            "try { JSON.parse(raw); } finally { cleanup(); }",
+            "const x = 'try {'; globalThis.JSON.parse(input); // } catch {}",
+            "try { JSON.parse(a); } catch { JSON.parse(b); }",
+            "try { JSON.parse(a); } catch {}\r\nJSON.parse(b);",
+        ] {
+            assert_eq!(
+                parsing_findings(unsafe_call),
+                ["ts-json-parse-unsafe"],
+                "{unsafe_call}"
+            );
+        }
     }
 
     #[test]
