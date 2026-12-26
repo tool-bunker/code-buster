@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A long sequence of private dependencies makes it harder to trace a change through intermediate modules.",
   "suggestion": "Trace the listed modules and collapse pass-through layers where they add no independent behavior. Keep deliberate pipelines.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [

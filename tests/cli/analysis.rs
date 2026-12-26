@@ -1806,3 +1806,21 @@ fn lua_cycle_skips_deferred_calls_to_the_same_module() {
     assert_eq!(f["confidence"], "high");
     assert_eq!(f["code_flow"][1]["line"], 2);
 }
+
+#[test]
+fn python_inspect_follows_decorator_reexports_across_src_packages() {
+    let root = TempDirectory::new("cb-python-workspace");
+    root.write("apps/web/src/web/views.py", b"from hooks import register as route\n@route('/')\ndef index(): pass\n");
+    root.write("packages/hooks/src/hooks/__init__.py", b"from .registry import register\n");
+    root.write("packages/hooks/src/hooks/registry.py", b"def register(path): return lambda view: view\n");
+    let result = run_repository_view("path", &root.path, &[
+        "apps/web/src/web/views.py", "packages/hooks/src/hooks/registry.py", "--format", "json", "--no-cache",
+    ]);
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["path"], serde_json::json!([
+        "apps/web/src/web/views.py",
+        "packages/hooks/src/hooks/__init__.py",
+        "packages/hooks/src/hooks/registry.py",
+    ]));
+}

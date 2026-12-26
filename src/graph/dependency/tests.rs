@@ -719,3 +719,80 @@ fn csharp_enum_declarations_do_not_import_namesake_types() {
         ["first.cs".into(), "other.cs".into()].into_iter().collect()
     );
 }
+
+#[test]
+fn python_src_roots_keep_relative_reexports_and_decorators_connected() {
+    let sources = BTreeMap::from([
+        (
+            "tools/main.py".into(),
+            "from api import register as route\r\n@route('/')\r\ndef view(): pass\r\n".into(),
+        ),
+        (
+            "src/api/__init__.py".into(),
+            "from .registry import register\n".into(),
+        ),
+        (
+            "src/api/registry.py".into(),
+            "import helpers\nif TYPE_CHECKING:\n    import hints\n".into(),
+        ),
+        ("src/helpers.py".into(), String::new()),
+        ("src/hints.py".into(), String::new()),
+    ]);
+    let edges = python_graph(Some(&borrowed(&sources)), &mut Default::default());
+    for (from, to) in [
+        ("tools/main.py", "src/api/__init__.py"),
+        ("src/api/__init__.py", "src/api/registry.py"),
+        ("src/api/registry.py", "src/helpers.py"),
+    ] {
+        assert_eq!(
+            edges[from],
+            [std::sync::Arc::from(to)].into_iter().collect()
+        );
+    }
+}
+
+#[test]
+fn python_duplicate_packages_require_a_local_owner() {
+    let sources = BTreeMap::from([
+        ("apps/a/src/pkg/__init__.py".into(), String::new()),
+        ("apps/b/src/pkg/__init__.py".into(), String::new()),
+        ("apps/b/src/pkg/jobs.py".into(), String::new()),
+        (
+            "apps/a/src/main.py".into(),
+            "import pkg.jobs\nfrom pkg import run".into(),
+        ),
+        ("apps/b/src/main.py".into(), "import pkg.jobs".into()),
+        ("cli.py".into(), "from pkg import jobs".into()),
+    ]);
+    let edges = python_graph(Some(&borrowed(&sources)), &mut Default::default());
+    assert!(edges["cli.py"].is_empty());
+    assert_eq!(
+        edges["apps/a/src/main.py"],
+        [std::sync::Arc::from("apps/a/src/pkg/__init__.py")]
+            .into_iter()
+            .collect()
+    );
+    assert!(edges["apps/b/src/main.py"].contains("apps/b/src/pkg/jobs.py"));
+}
+
+#[test]
+fn python_src_namespace_and_excluded_fixture_have_distinct_ownership() {
+    let sources = BTreeMap::from([
+        ("main.py".into(), "import jobs.worker\nimport vendor".into()),
+        ("src/jobs/worker.py".into(), "from . import helper".into()),
+        ("src/jobs/helper.py".into(), String::new()),
+        ("fixtures/demo/src/vendor/__init__.py".into(), String::new()),
+    ]);
+    let mut sites = super::ImportSites::default();
+    sites
+        .excluded
+        .insert("fixtures/demo/src/vendor/__init__.py");
+    let edges = python_graph(Some(&borrowed(&sources)), &mut sites);
+    assert_eq!(
+        edges["main.py"],
+        [std::sync::Arc::from("src/jobs/worker.py")]
+            .into_iter()
+            .collect()
+    );
+    assert!(edges["src/jobs/worker.py"].contains("src/jobs/helper.py"));
+}

@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Changes to complex logic in a widely used file can affect many callers and require coordinating several dependencies.",
   "suggestion": "Review the reported function with its callers. Isolate decisions from dependency coordination where they can be tested independently.",
-  "version": 10,
+  "version": 11,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [

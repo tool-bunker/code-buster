@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A widely used module depends on a private module with many dependencies, exposing its consumers to changes in implementation details.",
   "suggestion": "Consider moving implementation wiring to the caller or injecting a narrow interface. Review intentional facades before changing them.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [

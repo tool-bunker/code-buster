@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A circular dependency exists in the module graph.",
   "suggestion": "Extract shared code into a third module or invert one dependency.",
-  "version": 16,
+  "version": 17,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Python absolute imports can resolve selected src packages and follow re-exports through __init__.py. Duplicate workspace packages require a local owner. Dynamic loading and interpreter search paths are not evaluated.",
     "Each strongly connected component reports one representative cycle. Its trace shows the first load-time reference for each step.",
     "Bare Rust imports require a local module declaration in the importing file. Aliases, re-exports and macro-generated modules may be unresolved.",
     "JavaScript, TypeScript, Dart, and Python module cycles are reported as medium-confidence warnings because static imports alone do not prove initialization failure.",

@@ -10,6 +10,7 @@ pub(super) fn python_graph(
     let Some(sources) = sources else {
         return BTreeMap::new();
     };
+    let roots = SourceRoots::index(sources, &sites.excluded);
     sources
         .iter()
         .map(|(path, source)| {
@@ -18,7 +19,7 @@ pub(super) fn python_graph(
             for statement in python_imports(&runtime) {
                 for name in statement.names() {
                     if let Some((target, offset)) =
-                        resolve_python_import(path, statement.from, name, sources)
+                        resolve_python_import(path, statement.from, name, sources, &roots)
                         && target != *path
                     {
                         dependencies.insert(sites.record(path, &target, offset));
@@ -91,21 +92,26 @@ fn resolve_python_import(
     from: Option<regex::Match<'_>>,
     (name, offset): (&str, usize),
     known: &super::LanguageSources<'_>,
+    roots: &SourceRoots<'_>,
 ) -> Option<(String, usize)> {
+    // Bind the top-level name once. Looking up the member independently
+    // could join a package in one project to a submodule in another.
+    let top = from.map_or(name, |m| m.as_str()).split('.').next()?;
+    let root = roots.resolve(path, top)?;
     let Some(from) = from else {
-        return resolve_python(path, name, known).map(|target| (target, offset));
+        return resolve_python(path, root, name, known).map(|target| (target, offset));
     };
     let module = from.as_str();
     if module.bytes().all(|byte| byte == b'.') {
-        return resolve_python(path, &format!("{module}{name}"), known)
+        return resolve_python(path, root, &format!("{module}{name}"), known)
             .map(|target| (target, offset));
     }
     if name != "*"
-        && let Some(target) = resolve_python(path, &format!("{module}.{name}"), known)
+        && let Some(target) = resolve_python(path, root, &format!("{module}.{name}"), known)
     {
         return Some((target, offset));
     }
-    resolve_python(path, module, known).map(|target| (target, from.start()))
+    resolve_python(path, root, module, known).map(|target| (target, from.start()))
 }
 
 fn python_runtime_import_source(source: &str) -> String {
@@ -142,7 +148,79 @@ fn python_runtime_import_source(source: &str) -> String {
     result
 }
 
-fn resolve_python(path: &str, module: &str, known: &super::LanguageSources<'_>) -> Option<String> {
+// A root is the prefix before a module name, including the final slash.
+// A nested src tree needs a package initializer to advertise a package
+// outside its own project. Never choose between duplicate workspace names.
+#[derive(Default)]
+struct SourceRoots<'a> {
+    packages: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+fn src_prefix(path: &str) -> Option<&str> {
+    if let Some((parent, _)) = path.rsplit_once("/src/") {
+        Some(&path[..parent.len() + "/src/".len()])
+    } else {
+        path.starts_with("src/").then_some("src/")
+    }
+}
+
+impl<'a> SourceRoots<'a> {
+    fn index(sources: &'a super::LanguageSources<'_>, excluded: &BTreeSet<&str>) -> Self {
+        let mut roots = Self::default();
+        for path in sources.keys() {
+            roots.record("", path);
+            // Excluded fixtures must not introduce a new workspace package.
+            // Keep their paths available as targets under a selected package.
+            if let Some(prefix) = src_prefix(path)
+                && !excluded.contains(path.as_str())
+            {
+                roots.record(prefix, &path[prefix.len()..]);
+            }
+        }
+        roots
+    }
+
+    fn record(&mut self, prefix: &'a str, relative: &'a str) {
+        let package = match prefix {
+            "src/" => relative
+                .split_once('/')
+                .map(|(name, _)| name)
+                .or_else(|| relative.strip_suffix(".py")),
+            "" => relative
+                .strip_suffix("/__init__.py")
+                .or_else(|| relative.strip_suffix(".py")),
+            _ => relative.strip_suffix("/__init__.py"),
+        };
+        if let Some(name) = package.filter(|name| !name.contains('/')) {
+            self.packages.entry(name).or_default().insert(prefix);
+        }
+    }
+
+    fn resolve(&self, path: &str, name: &str) -> Option<&str> {
+        let Some(roots) = self.packages.get(name) else {
+            // Preserve explicit repository paths and relative imports.
+            return Some("");
+        };
+        if roots.contains("") {
+            return Some("");
+        }
+        if let Some(local) = src_prefix(path).and_then(|prefix| roots.get(prefix)) {
+            return Some(local);
+        }
+        if roots.len() == 1 {
+            roots.first().copied()
+        } else {
+            None
+        }
+    }
+}
+
+fn resolve_python(
+    path: &str,
+    root: &str,
+    module: &str,
+    known: &super::LanguageSources<'_>,
+) -> Option<String> {
     let relative = if module.starts_with('.') {
         let dots = module.bytes().take_while(|byte| *byte == b'.').count();
         let mut base = dirname(path)
@@ -157,7 +235,7 @@ fn resolve_python(path: &str, module: &str, known: &super::LanguageSources<'_>) 
         }
         base.join("/")
     } else {
-        module.replace('.', "/")
+        format!("{root}{}", module.replace('.', "/"))
     };
     [format!("{relative}.py"), format!("{relative}/__init__.py")]
         .into_iter()

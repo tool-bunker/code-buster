@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Architecture boundaries keep dependency direction and ownership explicit.",
   "suggestion": "Move, invert, or extract the dependency to satisfy declared policy.",
-  "version": 6,
+  "version": 7,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [

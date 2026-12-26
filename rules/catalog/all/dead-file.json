@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A source file is not reachable from configured entry points.",
   "suggestion": "Remove the file, add an entry point, or add the missing dependency edge.",
-  "version": 17,
+  "version": 18,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -33,6 +33,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Python absolute imports can resolve selected src packages and follow re-exports through __init__.py. Duplicate workspace packages require a local owner. Dynamic loading and interpreter search paths are not evaluated.",
     "Checks Dart, Python, Lua, and C# when csharp_dead_code is enabled.",
     "Rust dependency edges alone do not establish that an unreferenced file is unused.",
     "JavaScript and TypeScript run only in cb dead for private packages with explicit entry points, resolved imports and no manifest entry surfaces. Only selected production files under entry directories are candidates. Configure every runtime entry point.",
