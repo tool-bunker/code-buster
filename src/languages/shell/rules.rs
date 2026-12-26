@@ -355,32 +355,18 @@ fn heredoc_delimiter(command: &str) -> Option<(String, bool)> {
 }
 
 fn has_unclosed_non_splitting_region(code: &str) -> bool {
-    let bytes = code.as_bytes();
-    let mut index = 0usize;
+    let mut cursor = WordCursor::new(code);
     let mut test_depth = 0usize;
     let mut arithmetic_depth = 0usize;
-    let mut quote = None;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if is_shell_escape(byte, quote) {
-            index += 2;
-            continue;
-        }
-        if consume_shell_quote(byte, &mut quote) {
-            index += 1;
-            continue;
-        }
-        match bytes.get(index..index + 2) {
+    while let Some(token) = cursor.next_unquoted() {
+        match cursor.bytes.get(token.index..token.index + 2) {
             Some(b"[[") => test_depth += 1,
             Some(b"]]") => test_depth = test_depth.saturating_sub(1),
             Some(b"((") => arithmetic_depth += 1,
             Some(b"))") => arithmetic_depth = arithmetic_depth.saturating_sub(1),
-            _ => {
-                index += 1;
-                continue;
-            }
+            _ => continue,
         }
-        index += 2;
+        cursor.index += 1;
     }
     test_depth > 0 || arithmetic_depth > 0
 }
@@ -477,29 +463,13 @@ fn command_argument_region(mut command: &str) -> Option<&str> {
 }
 
 fn shell_word_end(command: &str) -> usize {
-    let bytes = command.as_bytes();
-    let mut index = 0usize;
-    let mut quote = None;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if is_shell_escape(byte, quote) {
-            index += 2;
-            continue;
+    let mut cursor = WordCursor::new(command);
+    while let Some(token) = cursor.next_argument_byte() {
+        if token.byte.is_ascii_whitespace() {
+            return token.index;
         }
-        if let Some(end) = quoted_expansion_end(bytes, index, quote) {
-            index = end;
-            continue;
-        }
-        if consume_shell_quote(byte, &mut quote) {
-            index += 1;
-            continue;
-        }
-        if byte.is_ascii_whitespace() {
-            return index;
-        }
-        index += 1;
     }
-    bytes.len()
+    command.len()
 }
 
 fn is_assignment_word(word: &str) -> bool {
@@ -546,36 +516,17 @@ enum ParameterExpansion {
 }
 
 fn contains_unquoted_parameter_expansion(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    let mut index = 0usize;
-    let mut quote = None;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if is_shell_escape(byte, quote) {
-            index += 2;
+    let mut cursor = WordCursor::new(line);
+    while let Some(token) = cursor.next_argument_byte() {
+        if let Some(end) = non_splitting_region_end(cursor.bytes, token.index) {
+            cursor.index = end;
             continue;
         }
-        if let Some(end) = quoted_expansion_end(bytes, index, quote) {
-            index = end;
-            continue;
-        }
-        if consume_shell_quote(byte, &mut quote) {
-            index += 1;
-            continue;
-        }
-        if let Some(end) = non_splitting_region_end(bytes, index) {
-            index = end;
-            continue;
-        }
-        match classify_parameter_expansion(bytes, index) {
+        match classify_parameter_expansion(cursor.bytes, token.index) {
             ParameterExpansion::Risk => return true,
-            ParameterExpansion::Safe(end) => {
-                index = end;
-                continue;
-            }
+            ParameterExpansion::Safe(end) => cursor.index = end,
             ParameterExpansion::Absent => {}
         }
-        index += 1;
     }
     false
 }
@@ -624,6 +575,32 @@ impl<'a> WordCursor<'a> {
         }
     }
 
+    fn next_unquoted(&mut self) -> Option<WordByte> {
+        while let Some(token) = self.next() {
+            if token.unquoted {
+                return Some(token);
+            }
+        }
+        None
+    }
+
+    // Inside a double-quoted argument, quotes within a substitution belong
+    // to that substitution. Leave unquoted expansions visible to the caller.
+    fn next_argument_byte(&mut self) -> Option<WordByte> {
+        while let Some(token) = self.next() {
+            if token.unquoted {
+                return Some(token);
+            }
+            if token.quote == Some(b'"')
+                && token.byte == b'$'
+                && let Some(end) = dollar_expansion_end(self.bytes, token.index, None)
+            {
+                self.index = end;
+            }
+        }
+        None
+    }
+
     fn next(&mut self) -> Option<WordByte> {
         while let Some(&byte) = self.bytes.get(self.index) {
             let index = self.index;
@@ -661,15 +638,13 @@ fn consume_shell_quote(byte: u8, quote: &mut Option<u8>) -> bool {
     false
 }
 
-fn quoted_expansion_end(bytes: &[u8], index: usize, quote: Option<u8>) -> Option<usize> {
-    if quote != Some(b'"') {
-        return None;
+fn dollar_expansion_end(bytes: &[u8], at: usize, incomplete: Option<usize>) -> Option<usize> {
+    match bytes.get(at..at + 2) {
+        Some(b"$(") => command_substitution_end(bytes, at),
+        Some(b"${") => parameter_expansion_end(bytes, at),
+        _ => return None,
     }
-    match bytes.get(index..index + 2) {
-        Some(b"$(") => command_substitution_end(bytes, index),
-        Some(b"${") => parameter_expansion_end(bytes, index),
-        _ => None,
-    }
+    .or(incomplete)
 }
 
 fn parameter_expansion_end(bytes: &[u8], opening: usize) -> Option<usize> {
@@ -697,28 +672,19 @@ fn parameter_expansion_end(bytes: &[u8], opening: usize) -> Option<usize> {
 }
 
 fn command_substitution_end(bytes: &[u8], opening: usize) -> Option<usize> {
-    let mut index = opening + 2;
+    let mut cursor = WordCursor {
+        bytes,
+        index: opening + 2,
+        quote: None,
+    };
     let mut depth = 1usize;
-    let mut quote = None;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if is_shell_escape(byte, quote) {
-            index += 2;
-            continue;
+    while let Some(token) = cursor.next_unquoted() {
+        match token.byte {
+            b'(' => depth += 1,
+            b')' if depth == 1 => return Some(cursor.index),
+            b')' => depth -= 1,
+            _ => {}
         }
-        if consume_shell_quote(byte, &mut quote) {
-            index += 1;
-            continue;
-        }
-        if byte == b'(' {
-            depth += 1;
-        } else if byte == b')' {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return Some(index + 1);
-            }
-        }
-        index += 1;
     }
     None
 }
@@ -948,6 +914,28 @@ mod tests {
                 BTreeMap::from([("safe.sh".to_owned(), format!("#!/bin/bash\n{safe}\n"))]);
 
             assert!(analyze(&sources).is_empty(), "{safe}");
+        }
+    }
+
+    #[test]
+    fn quoted_substitutions_keep_the_next_argument_visible() {
+        for prefix in [
+            r#"run "$(printf '%s' "$value")""#,
+            r#"run "${name:-"fallback $value"}""#,
+            r#"PREFIX="$(printf '%s' "a ) b")" run "\$value""#,
+            r#"run 'literal $value' escaped\ space"#,
+        ] {
+            let sources = BTreeMap::from([(
+                "arguments.sh".to_owned(),
+                format!("{prefix}\n{prefix} $later\n"),
+            )]);
+            let findings = analyze(&sources);
+            let lines = findings
+                .iter()
+                .filter(|f| f.code == "shell-unquoted-expansion")
+                .map(|f| f.line)
+                .collect::<Vec<_>>();
+            assert_eq!(lines, [2], "{prefix}");
         }
     }
 

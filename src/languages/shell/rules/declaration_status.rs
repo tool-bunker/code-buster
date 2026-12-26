@@ -1,7 +1,10 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-use super::{WordCursor, command_substitution_end, is_assignment_word, parameter_expansion_end};
+use super::{
+    WordCursor, command_substitution_end, dollar_expansion_end, is_assignment_word,
+    parameter_expansion_end,
+};
 
 pub(super) fn masks_status(code: &str, outside_quotes: &str) -> bool {
     if !code.contains("$(") && !code.contains('`') {
@@ -87,7 +90,7 @@ pub(super) fn unquoted_word_bytes(
     std::iter::from_fn(move || {
         while let Some(token) = cursor.next() {
             if token.expands()
-                && let Some(end) = skip_dollar_expansion(cursor.bytes, token.index, incomplete)
+                && let Some(end) = dollar_expansion_end(cursor.bytes, token.index, incomplete)
             {
                 cursor.index = end;
                 continue;
@@ -98,15 +101,6 @@ pub(super) fn unquoted_word_bytes(
         }
         None
     })
-}
-
-fn skip_dollar_expansion(bytes: &[u8], at: usize, incomplete: Option<usize>) -> Option<usize> {
-    match bytes.get(at..at + 2) {
-        Some(b"$(") => command_substitution_end(bytes, at),
-        Some(b"${") => parameter_expansion_end(bytes, at),
-        _ => return None,
-    }
-    .or(incomplete)
 }
 
 fn has_command_substitution(value: &str) -> bool {
