@@ -21,7 +21,7 @@
   "packs": [
     "cpp"
   ],
-  "implementation": "src/languages/cpp/rules.rs",
+  "implementation": "src/languages/cpp/rules/ownership.rs",
   "languages": [
     "cpp"
   ],

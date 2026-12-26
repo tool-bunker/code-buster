@@ -22,7 +22,7 @@
   "packs": [
     "cpp"
   ],
-  "implementation": "src/languages/cpp/rules.rs",
+  "implementation": "src/languages/cpp/rules/security.rs",
   "languages": [
     "cpp",
     "objective-c"
