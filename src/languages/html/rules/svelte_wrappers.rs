@@ -689,11 +689,7 @@ impl ProjectedTarget<'_> {
             } => {
                 id.dynamic
                     && interpolation(id.value) == Some((*prefix, *local, *suffix))
-                    && !scopes.shadows.iter().any(|(range, names)| {
-                        range.start > *wrapper_end
-                            && range.contains(&offset)
-                            && contains_identifier(names, local)
-                    })
+                    && !scopes.shadows_from(local, offset, wrapper_end + 1)
             }
         }
     }
