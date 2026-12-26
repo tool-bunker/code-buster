@@ -2,7 +2,8 @@
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{analyze, chain_depths, parse_scope};
+    use super::member_access::chain_depths;
+    use super::{analyze, parse_scope};
 
     #[test]
     fn reports_dart_middle_man_delegation() {
@@ -217,6 +218,40 @@ class Adapter {
             finding.code.as_str(),
             "oop-data-clump" | "oop-repeated-adapter-mapping"
         )));
+    }
+
+    #[test]
+    fn malformed_locator_calls_do_not_change_the_valid_finding() {
+        let sources = BTreeMap::from([
+            (
+                "lib/first.dart".to_owned(),
+                "class First {\n\
+                   void load() { locator<Foo>(); locator<; }\n\
+                 }\n\
+                 class Second {\n\
+                   void load() { locator<Bar>(); locator.get<; }\n\
+                 }\n"
+                .to_owned(),
+            ),
+            (
+                "lib/second.dart".to_owned(),
+                "class Third {\n\
+                   void load() { locator<Baz>(); }\n\
+                 }\n"
+                .to_owned(),
+            ),
+        ]);
+
+        let findings = analyze(&sources)
+            .into_iter()
+            .filter(|finding| finding.code == "oop-service-locator-dependency")
+            .collect::<Vec<_>>();
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].message,
+            "locator resolves 3 service types from 3 classes across 2 files"
+        );
     }
 
     #[test]

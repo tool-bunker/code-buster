@@ -24,7 +24,7 @@
     "csharp",
     "typescript"
   ],
-  "implementation": "src/languages/dart/oop/smells.rs",
+  "implementation": "src/languages/dart/oop/observers.rs",
   "languages": [
     "dart",
     "csharp",
