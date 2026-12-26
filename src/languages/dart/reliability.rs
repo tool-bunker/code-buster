@@ -5,11 +5,15 @@ use regex::Regex;
 
 use crate::dart_core_rules::{mask_comments, mask_comments_preserving_strings};
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
-use super::{index::DartSourceIndex, matching_delimiter, split_top_level};
+use super::{
+    contains, index::DartSourceIndex, matching_delimiter, matching_open_backward, skip_whitespace,
+    split_top_level,
+};
 
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -424,21 +428,6 @@ fn can_precede_backward_suffix(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b')' | b']')
 }
 
-fn matching_open_backward(bytes: &[u8], close: usize, opening: u8, closing: u8) -> Option<usize> {
-    let mut depth = 0usize;
-    for index in (0..=close).rev() {
-        if bytes[index] == closing {
-            depth += 1;
-        } else if bytes[index] == opening {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(index);
-            }
-        }
-    }
-    None
-}
-
 fn invocation_findings(
     path: &str,
     source: &str,
@@ -681,29 +670,6 @@ fn top_level_operator(source: &str, operator: &str) -> Option<usize> {
         }
     }
     None
-}
-
-fn contains(range: (usize, usize), offset: usize) -> bool {
-    range.0 <= offset && offset < range.1
-}
-
-fn skip_whitespace(source: &str, mut offset: usize) -> usize {
-    while source
-        .as_bytes()
-        .get(offset)
-        .is_some_and(u8::is_ascii_whitespace)
-    {
-        offset += 1;
-    }
-    offset
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn range_finding(code: &str, path: &str, line: usize, end_line: usize, message: &str) -> Finding {

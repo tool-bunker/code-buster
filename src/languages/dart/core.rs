@@ -5,6 +5,7 @@ use regex::Regex;
 
 use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -590,14 +591,6 @@ fn unreachable_statements(path: &str, masked_lines: &[String]) -> Vec<Finding> {
         }
     }
     findings
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(code: &str, path: &str, line: usize, message: &str, confidence: &str) -> Finding {

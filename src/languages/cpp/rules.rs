@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
@@ -229,7 +230,7 @@ fn contextual_advisories(findings: &mut Vec<Finding>, path: &str, code: &str) {
             "const_cast",
             CONST_CAST
                 .find_iter(code)
-                .map(|matched| line_at_offset(code, matched.start()))
+                .map(|matched| line_at(code, matched.start()))
                 .collect(),
         ),
         (
@@ -237,7 +238,7 @@ fn contextual_advisories(findings: &mut Vec<Finding>, path: &str, code: &str) {
             "reinterpret_cast",
             REINTERPRET_CAST
                 .find_iter(code)
-                .map(|matched| line_at_offset(code, matched.start()))
+                .map(|matched| line_at(code, matched.start()))
                 .collect(),
         ),
     ] {
@@ -305,7 +306,7 @@ fn record_mutable_reference(
         return;
     }
     if !reference_target_is_const(&declaration[..reference]) {
-        lines.insert(line_at_offset(code, offset + reference));
+        lines.insert(line_at(code, offset + reference));
     }
 }
 
@@ -404,7 +405,7 @@ fn whole_object_zeroing(findings: &mut Vec<Finding>, path: &str, code: &str) {
         findings.push(finding(
             "cpp-memset-zero",
             path,
-            line_at_offset(code, call.start()),
+            line_at(code, call.start()),
             "memset used for zero-initialization",
         ));
     }
@@ -1131,7 +1132,7 @@ fn endl_in_loops(sources: &BTreeMap<&str, &str>) -> Vec<Finding> {
                     findings.push(finding(
                         "cpp-endl-in-loop",
                         path,
-                        line_at_offset(&code, offset),
+                        line_at(&code, offset),
                         "std::endl flushes the stream during each loop iteration",
                     ));
                 }
@@ -1156,14 +1157,6 @@ fn matching_brace(source: &str, open: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn line_at_offset(source: &str, offset: usize) -> usize {
-    source.as_bytes()[..offset]
-        .iter()
-        .filter(|byte| **byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(code: &str, path: &str, line: usize, message: &str) -> Finding {

@@ -4,11 +4,12 @@ use regex::Regex;
 
 use crate::dart_core_rules::mask_comments;
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
-use super::{index::DartSourceIndex, matching_delimiter};
+use super::{brace_depth, index::DartSourceIndex, matching_delimiter};
 
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -369,16 +370,6 @@ fn arrow_expression_end(source: &str, start: usize) -> usize {
     source.len()
 }
 
-fn brace_depth(source: &str, start: usize, end: usize) -> usize {
-    source.as_bytes()[start..end]
-        .iter()
-        .fold(0usize, |depth, byte| match *byte {
-            b'{' => depth + 1,
-            b'}' => depth.saturating_sub(1),
-            _ => depth,
-        })
-}
-
 fn statement_end(source: &str, start: usize, limit: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut depth = super::DelimiterDepth::default();
@@ -407,14 +398,6 @@ fn annotated_declaration_start(source: &str, offset: usize) -> usize {
         start = previous_start;
     }
     start
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(code: &str, path: &str, line: usize, end_line: usize, message: &str) -> Finding {

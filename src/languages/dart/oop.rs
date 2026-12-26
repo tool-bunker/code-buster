@@ -7,11 +7,12 @@ use regex::Regex;
 use crate::dart_core_rules::mask_comments_preserving_strings;
 use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 
 use super::{
-    attached_documentation_line, index::DartSourceIndex, quote_aware_split_top_level_with_angles,
-    top_level_arrow,
+    attached_documentation_line, index::DartSourceIndex, matching_open_backward,
+    quote_aware_split_top_level_with_angles, top_level_arrow,
 };
 
 #[derive(Clone)]
@@ -548,7 +549,7 @@ fn parse_method(
             )
         } else {
             let close = header.rfind(')')?;
-            let open = matching_open_delimiter(header, close, b'(', b')')?;
+            let open = matching_open_backward(header.as_bytes(), close, b'(', b')')?;
             let before = header[..open].trim_end();
             if let Some(operator) = OPERATOR_SIGNATURE.captures(before) {
                 let operator_name = operator.get(1)?;
@@ -1124,14 +1125,6 @@ fn base_type(source: &str) -> String {
         .to_owned()
 }
 
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset.min(source.len())]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
-}
-
 fn next_non_whitespace(source: &str, start: usize) -> usize {
     source[start..]
         .char_indices()
@@ -1228,22 +1221,6 @@ impl<'a> DelimiterScanner<'a> {
 
 fn matching_delimiter(source: &str, open: usize, opening: u8, closing: u8) -> Option<usize> {
     DelimiterScanner::new(source, open, opening, closing).matching_close()
-}
-
-fn matching_open_delimiter(source: &str, close: usize, opening: u8, closing: u8) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut depth = 0usize;
-    for index in (0..=close).rev() {
-        if bytes[index] == closing {
-            depth += 1;
-        } else if bytes[index] == opening {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(index);
-            }
-        }
-    }
-    None
 }
 
 fn identifier_pattern(identifier: &str) -> Regex {

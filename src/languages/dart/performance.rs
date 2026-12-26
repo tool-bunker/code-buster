@@ -4,11 +4,12 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
-use super::{index::DartSourceIndex, quote_aware_matching_delimiter};
+use super::{brace_depth, index::DartSourceIndex, quote_aware_matching_delimiter, skip_whitespace};
 
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -86,18 +87,6 @@ fn class_ranges(code: &str) -> Vec<ClassRange> {
             })
         })
         .collect()
-}
-
-fn brace_depth(code: &str, start: usize, end: usize) -> usize {
-    let mut depth = 0usize;
-    for byte in &code.as_bytes()[start..end] {
-        if *byte == b'{' {
-            depth += 1;
-        } else if *byte == b'}' {
-            depth = depth.saturating_sub(1);
-        }
-    }
-    depth
 }
 
 #[derive(Debug)]
@@ -354,13 +343,6 @@ fn statement_range(source: &str, mut start: usize) -> Option<(usize, usize)> {
     Some((start, expression_end(source, start)))
 }
 
-fn skip_whitespace(source: &str, mut offset: usize) -> usize {
-    while offset < source.len() && source.as_bytes()[offset].is_ascii_whitespace() {
-        offset += 1;
-    }
-    offset
-}
-
 fn top_level_separator(source: &str, separator: u8) -> Option<usize> {
     let mut depth = super::DelimiterDepth::default();
     for (index, byte) in super::QuoteAwareCodeBytes::new(source, 0) {
@@ -466,14 +448,6 @@ impl<'a> StringMasker<'a> {
 
 fn mask_string_literals(source: &str) -> String {
     StringMasker::new(source).mask()
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(code: &str, path: &str, line: usize, end_line: usize, message: &str) -> Finding {

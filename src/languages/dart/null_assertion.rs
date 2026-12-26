@@ -5,11 +5,14 @@ use regex::Regex;
 
 use crate::dart_core_rules::mask_comments;
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
-use super::{index::DartSourceIndex, matching_delimiter};
+use super::{
+    contains, index::DartSourceIndex, matching_delimiter, matching_open_backward, skip_whitespace,
+};
 
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -425,21 +428,6 @@ fn consume_member_separator(bytes: &[u8], cursor: &mut usize) -> bool {
 fn previous_byte_can_end_operand(bytes: &[u8], cursor: usize) -> bool {
     cursor > 0
         && (is_identifier_byte(bytes[cursor - 1]) || matches!(bytes[cursor - 1], b')' | b']'))
-}
-
-fn matching_open_backward(bytes: &[u8], close: usize, opening: u8, closing: u8) -> Option<usize> {
-    let mut depth = 0usize;
-    for index in (0..=close).rev() {
-        if bytes[index] == closing {
-            depth += 1;
-        } else if bytes[index] == opening {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(index);
-            }
-        }
-    }
-    None
 }
 
 fn key_proven_by_iteration(source: &str, assertion: usize, target: &str) -> bool {
@@ -1092,21 +1080,6 @@ fn enclosing_braces(source: &str, offset: usize) -> Vec<usize> {
     stack
 }
 
-fn contains(range: (usize, usize), offset: usize) -> bool {
-    range.0 <= offset && offset < range.1
-}
-
-fn skip_whitespace(source: &str, mut offset: usize) -> usize {
-    while source
-        .as_bytes()
-        .get(offset)
-        .is_some_and(u8::is_ascii_whitespace)
-    {
-        offset += 1;
-    }
-    offset
-}
-
 fn is_keyword_boundary(source: &str, start: usize, end: usize) -> bool {
     let identifier = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     source
@@ -1117,14 +1090,6 @@ fn is_keyword_boundary(source: &str, start: usize, end: usize) -> bool {
             .as_bytes()
             .get(end)
             .is_none_or(|byte| !identifier(byte))
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(path: &str, line: usize, end_line: usize) -> Finding {

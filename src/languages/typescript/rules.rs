@@ -20,6 +20,7 @@ use crate::findings::{Finding, Severity};
 use crate::languages::functions::{
     mask_javascript_strings_and_comments, mask_javascript_strings_and_comments_with_interpolations,
 };
+use crate::languages::line_at as line_number;
 use crate::languages::strip_quoted_literals as strip_literals;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -290,14 +291,6 @@ fn source_findings(
         analyze_performance(&line, &performance, &mut findings);
     }
     findings
-}
-
-fn line_number(source: &str, offset: usize) -> usize {
-    source[..offset.min(source.len())]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(

@@ -7,6 +7,7 @@ use regex::Regex;
 use crate::dart_core_rules::mask_comments_preserving_strings;
 use crate::generic_rules::mask_inactive_preprocessor_branches;
 use crate::languages::dart::attached_declaration_line;
+use crate::languages::line_at;
 use crate::rust_rules::function_lexical_facts;
 use crate::trivial_wrappers::{mask_comments_and_strings, matching_delimiter};
 
@@ -246,14 +247,6 @@ fn matching_brace(source: &str, opening: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn indent(line: &str, nim_tabs: bool) -> usize {

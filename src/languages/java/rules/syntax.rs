@@ -200,10 +200,6 @@ pub(super) fn mask_quoted_text(source: &str) -> String {
     result
 }
 
-pub(super) fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset].matches('\n').count() + 1
-}
-
 pub(super) fn is_java_identifier(value: &str) -> bool {
     let mut characters = value.chars();
     characters

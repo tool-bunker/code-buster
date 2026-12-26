@@ -5,11 +5,14 @@ use regex::Regex;
 
 use crate::dart_core_rules::mask_comments;
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
-use super::{index::DartSourceIndex, matching_delimiter, split_top_level};
+use super::{
+    brace_depth, index::DartSourceIndex, matching_delimiter, skip_whitespace, split_top_level,
+};
 
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -535,35 +538,6 @@ fn contains_identifier(source: &str, identifier: &str) -> bool {
     Regex::new(&format!(r"\b{}\b", regex::escape(identifier)))
         .unwrap()
         .is_match(source)
-}
-
-fn brace_depth(source: &str, start: usize, end: usize) -> usize {
-    source.as_bytes()[start..end]
-        .iter()
-        .fold(0usize, |depth, byte| match *byte {
-            b'{' => depth + 1,
-            b'}' => depth.saturating_sub(1),
-            _ => depth,
-        })
-}
-
-fn skip_whitespace(source: &str, mut offset: usize) -> usize {
-    while source
-        .as_bytes()
-        .get(offset)
-        .is_some_and(u8::is_ascii_whitespace)
-    {
-        offset += 1;
-    }
-    offset
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(code: &str, path: &str, line: usize, message: &str) -> Finding {

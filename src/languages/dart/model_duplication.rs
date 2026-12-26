@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 
 struct ModelShape {
     path: String,
@@ -229,14 +230,6 @@ fn matching_brace(source: &str, opening: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 static CLASS_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {

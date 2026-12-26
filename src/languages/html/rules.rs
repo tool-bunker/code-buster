@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 
@@ -926,14 +927,6 @@ fn has_jekyll_seo_tag_in_head(source: &str) -> bool {
         .captures(source)
         .and_then(|capture| capture.get(1))
         .is_some_and(|head| JEKYLL_SEO.is_match(head.as_str()))
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source.as_bytes()[..offset.min(source.len())]
-        .iter()
-        .filter(|byte| **byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding(code: &str, path: &str, line: usize, message: &str) -> Finding {

@@ -20,6 +20,15 @@ pub(crate) mod wren;
 
 pub(crate) use registry::*;
 
+/// One-based source line for a byte offset, including offsets inside UTF-8 characters.
+fn line_at(source: &str, offset: usize) -> usize {
+    source.as_bytes()[..offset.min(source.len())]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
+}
+
 pub(crate) fn strip_quoted_literals(line: &str) -> String {
     let mut result = String::with_capacity(line.len());
     let mut quote = None;

@@ -1,9 +1,10 @@
 use super::finding;
 use super::syntax::{
     is_java_identifier, java_linear_collection_type, java_source_without_comments,
-    java_variable_type_before, line_at, mask_quoted_text, matching_delimiter,
+    java_variable_type_before, mask_quoted_text, matching_delimiter,
 };
 use crate::findings::Finding;
+use crate::languages::line_at;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;

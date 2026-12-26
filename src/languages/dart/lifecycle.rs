@@ -5,6 +5,7 @@ use regex::{Captures, Regex};
 
 use crate::dart_core_rules::mask_comments;
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -509,14 +510,6 @@ fn split_top_level(source: &str, separator: u8) -> Vec<(usize, &str)> {
     }
     result.push((start, &source[start..]));
     result
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn range_finding(code: &str, path: &str, line: usize, end_line: usize, message: &str) -> Finding {

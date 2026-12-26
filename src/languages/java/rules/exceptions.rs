@@ -1,6 +1,7 @@
 use super::finding;
-use super::syntax::{line_at, matching_delimiter};
+use super::syntax::matching_delimiter;
 use crate::findings::Finding;
+use crate::languages::line_at;
 use crate::trivial_wrappers::mask_comments_and_strings;
 use regex::Regex;
 use std::collections::BTreeMap;

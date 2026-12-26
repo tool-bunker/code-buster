@@ -4,13 +4,14 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
+use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
 use super::{
-    attached_declaration_line, index::DartSourceIndex, quote_aware_matching_delimiter,
-    quote_aware_split_top_level, top_level_arrow,
+    attached_declaration_line, index::DartSourceIndex, matching_open_backward,
+    quote_aware_matching_delimiter, quote_aware_split_top_level, top_level_arrow,
 };
 
 #[cfg(test)]
@@ -283,7 +284,7 @@ fn parse_method(
 ) -> Option<Method> {
     let header = source[start..marker].trim();
     let (name, parameters, is_constructor) = if let Some(close) = header.rfind(')') {
-        let open = matching_open_delimiter(header, close, b'(', b')')?;
+        let open = matching_open_backward(header.as_bytes(), close, b'(', b')')?;
         let before = header[..open].trim_end();
         let name_match = IDENTIFIER.find_iter(before).last()?;
         let name = name_match.as_str().to_owned();
@@ -975,22 +976,6 @@ fn dart_set(values: &[String]) -> String {
     format!("{{{}}}", values.join(", "))
 }
 
-fn matching_open_delimiter(source: &str, close: usize, opening: u8, closing: u8) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut depth = 0usize;
-    for index in (0..=close).rev() {
-        if bytes[index] == closing {
-            depth += 1;
-        } else if bytes[index] == opening {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(index);
-            }
-        }
-    }
-    None
-}
-
 fn expression_end(source: &str, start: usize) -> usize {
     let mut depth = super::DelimiterDepth::default();
     for (index, byte) in source.as_bytes().iter().enumerate().skip(start) {
@@ -1000,14 +985,6 @@ fn expression_end(source: &str, start: usize) -> usize {
         depth.consume(*byte);
     }
     source.len()
-}
-
-fn line_at(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn finding_range(code: &str, path: &str, line: usize, end_line: usize, message: &str) -> Finding {

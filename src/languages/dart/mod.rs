@@ -147,6 +147,11 @@ pub(crate) fn matching_delimiter(
     matching_delimiter_in(code_bytes, opening, closing)
 }
 
+fn matching_open_backward(bytes: &[u8], close: usize, opening: u8, closing: u8) -> Option<usize> {
+    let reversed = bytes.get(..=close)?.iter().copied().enumerate().rev();
+    matching_delimiter_in(reversed, closing, opening)
+}
+
 pub(crate) fn quote_aware_matching_delimiter(
     source: &str,
     open: usize,
@@ -233,4 +238,29 @@ pub(crate) fn quote_aware_split_top_level(source: &str, separator: u8) -> Vec<&s
 
 pub(crate) fn quote_aware_split_top_level_with_angles(source: &str, separator: u8) -> Vec<&str> {
     split_code_bytes::<true>(source, separator, QuoteAwareCodeBytes::new(source, 0))
+}
+
+fn skip_whitespace(source: &str, mut offset: usize) -> usize {
+    while source
+        .as_bytes()
+        .get(offset)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
+        offset += 1;
+    }
+    offset
+}
+
+fn brace_depth(source: &str, start: usize, end: usize) -> usize {
+    source.as_bytes()[start..end]
+        .iter()
+        .fold(0usize, |depth, byte| match *byte {
+            b'{' => depth + 1,
+            b'}' => depth.saturating_sub(1),
+            _ => depth,
+        })
+}
+
+fn contains(range: (usize, usize), offset: usize) -> bool {
+    range.0 <= offset && offset < range.1
 }
