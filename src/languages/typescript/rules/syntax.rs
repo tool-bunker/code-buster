@@ -519,3 +519,16 @@ pub(super) fn is_static_string_literal(source: &str) -> bool {
     }
     literal.is_complete()
 }
+
+pub(super) fn trailing_identifier(source: &str) -> &str {
+    source
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+        .next()
+        .unwrap_or_default()
+}
+
+// These proofs allow comments, but not expressions hidden by the whole-literal mask.
+pub(super) fn has_unmasked_literal(source: &str) -> bool {
+    let markers = ['\'', '"', '`', '/'];
+    source.contains(markers) && super::without_comments(source).contains(markers)
+}

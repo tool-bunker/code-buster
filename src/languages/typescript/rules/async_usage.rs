@@ -81,14 +81,7 @@ pub(super) fn async_foreach_findings(path: &str, source: &str) -> Vec<Finding> {
 }
 
 pub(super) fn analyze_async_usage(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
-    let starts_promise = (line.line.starts_with("fetch") || line.line.starts_with("axios"))
-        && STARTS_PROMISE_CALL.is_match(line.line);
-    if starts_promise
-        && !FUNCTION_BIND_CALL.is_match(line.line)
-        && !is_inside_awaited_wrapper(line.code_lines, line.index)
-        && !is_implicit_arrow_return(line.code_lines, line.index)
-        && !HANDLED_PROMISE.is_match(&continued_expression(line.code_lines, line.index))
-    {
+    if is_floating_promise(line) {
         line.add(
             findings,
             "ts-floating-promise",
@@ -96,8 +89,24 @@ pub(super) fn analyze_async_usage(line: &SourceLine<'_>, findings: &mut Vec<Find
         );
     }
     if is_reportable_loop_await(line) {
-        line.add(findings, "ts-await-in-loop", "await inside loop");
+        let mut result = line.finding("ts-await-in-loop", "await inside loop");
+        if line.syntax_line.starts_with("await Promise.all(")
+            || line.syntax_line.starts_with("await Promise.allSettled(")
+        {
+            result.why = "This loop waits for a group of promises before starting its next iteration. Check whether that wait limits concurrency or preserves ordering before changing it.".into();
+        }
+        findings.push(result);
     }
+}
+
+fn is_floating_promise(line: &SourceLine<'_>) -> bool {
+    let starts_promise = (line.line.starts_with("fetch") || line.line.starts_with("axios"))
+        && STARTS_PROMISE_CALL.is_match(line.line);
+    starts_promise
+        && !FUNCTION_BIND_CALL.is_match(line.line)
+        && !is_inside_awaited_wrapper(line.code_lines, line.index)
+        && !is_implicit_arrow_return(line.code_lines, line.index)
+        && !HANDLED_PROMISE.is_match(&continued_expression(line.code_lines, line.index))
 }
 
 fn is_reportable_loop_await(line: &SourceLine<'_>) -> bool {

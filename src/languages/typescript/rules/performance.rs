@@ -112,7 +112,7 @@ fn callback_membership_lines(
     if offsets.is_empty() {
         return BTreeSet::new();
     }
-    super::loop_waits::expression_arrow_lines(raw, syntax, |offset, _| offsets.contains(&offset))
+    super::expression_arrows::matching_lines(raw, syntax, |offset, _| offsets.contains(&offset))
 }
 
 // The unmasked specifier identifies Node's fs module. Check the binding

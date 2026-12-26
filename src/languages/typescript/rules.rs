@@ -1,5 +1,6 @@
 mod async_usage;
 mod child_process;
+mod expression_arrows;
 mod json_parsing;
 mod jsx_inner_html;
 mod loop_waits;
@@ -151,14 +152,18 @@ struct SourceLine<'a> {
 
 impl SourceLine<'_> {
     fn add(&self, findings: &mut Vec<Finding>, code: &str, message: &str) {
-        findings.push(finding(
+        findings.push(self.finding(code, message));
+    }
+
+    fn finding(&self, code: &str, message: &str) -> Finding {
+        finding(
             code,
             self.path,
             self.index + 1,
             self.index + 1,
             message,
             "medium",
-        ));
+        )
     }
 }
 

@@ -91,7 +91,7 @@ fn batch_await_offset(
         && cursor == end
         && list == sliced
         && stride == width
-        && fixed_stride(syntax, header.start(), close, stride)
+        && fixed_stride(syntax, header.start(), close, stride, 2)
         && !super::has_unmasked_literal(&source[header.start()..header.end() + callback])
         && returns_item_work(raw, &body[callback..], [cursor, list, stride]))
     .then_some(header.end() + join.name("await")?.start())
@@ -178,7 +178,13 @@ fn option_value(value: &str, item: &str) -> bool {
         })
 }
 
-fn fixed_stride(source: &str, start: usize, end: usize, stride: &str) -> bool {
+pub(super) fn fixed_stride(
+    source: &str,
+    start: usize,
+    end: usize,
+    stride: &str,
+    uses: usize,
+) -> bool {
     if stride.as_bytes()[0].is_ascii_digit() {
         // Array lengths fit in u32, so cursor + stride stays an exact JS integer.
         return stride.parse::<u32>().is_ok();
@@ -193,9 +199,9 @@ fn fixed_stride(source: &str, start: usize, end: usize, stride: &str) -> bool {
         || super::super::JAVASCRIPT_IDENTIFIERS
             .find_iter(source)
             .filter(|token| token.as_str() == stride)
-            .take(4)
+            .take(uses + 2)
             .count()
-            != 3
+            != uses + 1
     {
         return false;
     }
