@@ -17,7 +17,9 @@ mod test_harness;
 mod tests;
 
 use crate::findings::{Finding, Severity};
-use crate::languages::functions::mask_javascript_strings_and_comments;
+use crate::languages::functions::{
+    mask_javascript_strings_and_comments, mask_javascript_strings_and_comments_with_interpolations,
+};
 use crate::languages::strip_quoted_literals as strip_literals;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -151,7 +153,6 @@ struct SourceLine<'a> {
     tooling: bool,
     json: &'a json_parsing::ParseLines,
     command_line: bool,
-    console_suppressed: bool,
     typescript: bool,
     inside_async: bool,
 }
@@ -192,6 +193,14 @@ fn source_findings(
     let sink_lines = sink_source.split('\n').collect::<Vec<_>>();
     let syntax_source = mask_javascript_strings_and_comments(source);
     let syntax_lines = syntax_source.split('\n').collect::<Vec<_>>();
+    // Type assertions can execute inside template expressions. Keep their
+    // positions without exposing template prose or changing loop scope.
+    let interpolated = (typescript && source.contains("${"))
+        .then(|| mask_javascript_strings_and_comments_with_interpolations(source));
+    let type_lines = interpolated
+        .as_ref()
+        .map(|code| code.split('\n').collect::<Vec<_>>());
+    let type_lines = type_lines.as_deref().unwrap_or(&syntax_lines);
     let runtime_source = mask_javascript_strings_and_comments(&sink_source);
     let runtime_lines = runtime_source.split('\n').collect::<Vec<_>>();
     let comment_source = source_comments(source, &uncommented_source);
@@ -237,6 +246,9 @@ fn source_findings(
     for index in 0..raw_lines.len() {
         let stripped_code = strip_literals(code_lines[index]);
         let stripped_sink = strip_literals(sink_lines[index]);
+        let mut line_policy = style_policy;
+        line_policy.merge(deno_suppressions[index]);
+        line_policy.suppress_console |= console_suppressions[index];
         let line = SourceLine {
             path,
             raw: raw_lines[index],
@@ -268,19 +280,9 @@ fn source_findings(
             tooling,
             json: &json,
             command_line,
-            console_suppressed: console_suppressions[index]
-                || deno_suppressions[index].suppress_console
-                || style_policy.suppress_console,
             typescript,
         };
-        let line_policy = TypeScriptStylePolicy {
-            suppress_explicit_any: style_policy.suppress_explicit_any
-                || deno_suppressions[index].suppress_explicit_any,
-            suppress_non_null_assertion: style_policy.suppress_non_null_assertion
-                || deno_suppressions[index].suppress_non_null_assertion,
-            suppress_console: line.console_suppressed,
-        };
-        analyze_style(&line, line_policy, &mut findings);
+        analyze_style(&line, type_lines, line_policy, &mut findings);
         analyze_execution_sinks(&line, &mut findings);
         analyze_async_usage(&line, &mut findings);
         analyze_hardcoded_secret(&line, &mut findings);

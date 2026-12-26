@@ -1,24 +1,38 @@
+mod types;
+
 use super::{SourceLine, TypeScriptStylePolicy};
 use crate::findings::Finding;
 use crate::languages::strip_quoted_literals as strip_literals;
 use regex::Regex;
 use std::sync::LazyLock;
 
+impl TypeScriptStylePolicy {
+    pub(super) fn merge(&mut self, policy: Self) {
+        self.suppress_explicit_any |= policy.suppress_explicit_any;
+        self.suppress_non_null_assertion |= policy.suppress_non_null_assertion;
+        self.suppress_console |= policy.suppress_console;
+    }
+}
+
 pub(super) fn analyze_style(
     line: &SourceLine<'_>,
+    type_lines: &[&str],
     policy: TypeScriptStylePolicy,
     findings: &mut Vec<Finding>,
 ) {
-    if line.typescript && !policy.suppress_explicit_any && uses_explicit_any(line.syntax_line) {
+    let code = type_lines[line.index].trim();
+    let previous = &type_lines[..line.index];
+    if line.typescript && !policy.suppress_explicit_any && types::uses_explicit_any(code, previous)
+    {
         line.add(findings, "ts-any", "explicit any type used");
     }
     if line.typescript
         && !policy.suppress_non_null_assertion
-        && uses_non_null_assertion(line.syntax_line)
+        && types::uses_non_null_assertion(code, previous, line.path.ends_with(".tsx"))
     {
         line.add(findings, "ts-non-null-assertion", "non-null assertion used");
     }
-    if leaves_console_logging(line) {
+    if !policy.suppress_console && leaves_console_logging(line) {
         line.add(findings, "ts-console", "console logging left in code");
     }
     if line.line == "debugger;" {
@@ -26,19 +40,8 @@ pub(super) fn analyze_style(
     }
 }
 
-fn uses_explicit_any(line: &str) -> bool {
-    EXPLICIT_ANY.is_match(line)
-}
-
-fn uses_non_null_assertion(line: &str) -> bool {
-    line.contains('!') && NON_NULL_ASSERTION.is_match(line) && !line.starts_with("if ")
-}
-
 fn leaves_console_logging(line: &SourceLine<'_>) -> bool {
-    !line.tooling
-        && !line.command_line
-        && !line.console_suppressed
-        && CONSOLE_CALL.is_match(line.runtime_line)
+    !line.tooling && !line.command_line && CONSOLE_CALL.is_match(line.runtime_line)
 }
 
 pub(super) fn deno_lint_suppressions(
@@ -54,9 +57,7 @@ pub(super) fn deno_lint_suppressions(
             continue;
         };
         for line in &mut suppressed[range] {
-            line.suppress_explicit_any |= policy.suppress_explicit_any;
-            line.suppress_non_null_assertion |= policy.suppress_non_null_assertion;
-            line.suppress_console |= policy.suppress_console;
+            line.merge(policy);
         }
     }
     suppressed
@@ -208,12 +209,6 @@ pub(super) fn is_enum_member(lines: &[&str], index: usize, assignment_offset: us
     }
     context.is_inside_enum()
 }
-
-static NON_NULL_ASSERTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[A-Za-z0-9_$)\]}]!\s*(?:\.|\)|;|,|\])").unwrap());
-
-static EXPLICIT_ANY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?::\s*|<\s*|\bas\s+)any\b").unwrap());
 
 static CONSOLE_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[^\w$.])(?:(?:globalThis|window)\s*\.\s*)?console\s*\.\s*(?:log|debug)\s*\(")

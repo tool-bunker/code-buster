@@ -1,3 +1,5 @@
+mod membership;
+
 use super::super::analyze;
 use crate::source_analysis_context::SourceAnalysisContext;
 use std::collections::{BTreeMap, BTreeSet};
@@ -458,5 +460,245 @@ console.log('unexpected');\n"
             ("src/debug.js".to_owned(), 4),
             ("src/service.js".to_owned(), 3),
         ]
+    );
+}
+
+fn type_style_lines(source: &str, code: &str) -> Vec<usize> {
+    let sources = BTreeMap::from([("src/model.ts".to_owned(), source.to_owned())]);
+    let mut lines = Vec::new();
+    for f in analyze(&SourceAnalysisContext::unchanged(&sources))
+        .into_iter()
+        .filter(|f| f.code == code)
+    {
+        lines.push(f.line);
+        for related in f.related_files {
+            lines.push(related.rsplit_once(':').unwrap().1.parse().unwrap());
+        }
+    }
+    lines
+}
+
+#[test]
+fn distinguishes_type_positions_from_identifiers_named_any() {
+    let source = r#"import {
+  check as any,
+} from './values';
+export { helper as any };
+const filter = { check: any(values) };
+const compare = count < any;
+type Item = any;
+const one: any = read();
+const result = input as any;
+const list: Array<any> = [];
+const other: any$Result = read();
+const text = 'type Data = any'; // x as any
+const mixed = { a: any(v), b: v as any };"#;
+    assert_eq!(type_style_lines(source, "ts-any"), [7, 8, 9, 10, 13]);
+}
+
+#[test]
+fn checks_postfix_assertions_without_exempting_entire_conditions() {
+    let source = r#"if (item!.ready) run();
+handler!();
+return!(done);
+const first = items![0];
+if (enabled) consume(next!);
+if (!parent) return
+let size =
+  read(parent!);
+if (input == null) return;
+use(input!);
+if (!input) return;
+use(other.input!);
+if (!input) return;
+input = next; use(input!);
+if (!input) return;
+defer(() => input!.value);
+if (!input) return;
+use(input!, other!);
+if (input !== null) run();
+const sample = 'unsafe!.call()'; // other!()
+if (enabled)
+  if (!input) return
+consume(input!);
+"#;
+    assert_eq!(
+        type_style_lines(source, "ts-non-null-assertion"),
+        [1, 2, 4, 5, 12, 14, 16, 18, 23]
+    );
+}
+
+#[test]
+fn tsx_prose_and_interpolations_keep_distinct_assertion_evidence() {
+    let source = r#"const message = <section>
+Welcome!
+<strong>{name}</strong> good to see you!
+Hello {name}!
+Hello!, everyone
+Don't continue without checking!
+<Child title={user!.name} />
+{items![0]}
+{value!}
+</section>
+const result = input!
+consume(
+  input!, next
+);
+"#;
+    let sources = BTreeMap::from([("src/greeting.tsx".to_owned(), source.to_owned())]);
+    let findings = analyze(&SourceAnalysisContext::unchanged(&sources));
+    let finding = findings
+        .iter()
+        .find(|f| f.code == "ts-non-null-assertion")
+        .unwrap();
+    assert_eq!(finding.line, 7);
+    assert_eq!(
+        finding.related_files,
+        [
+            "src/greeting.tsx:8",
+            "src/greeting.tsx:9",
+            "src/greeting.tsx:11",
+            "src/greeting.tsx:13"
+        ]
+    );
+}
+
+#[test]
+fn nested_template_literals_preserve_only_executable_type_evidence() {
+    let source = r#"const message = `prefix ${value.replace(/'/g, `'`)} end`;
+const text = `id=$!; example: any`;
+const label = `name=${lookup!()}`;
+const nested = `outer ${`inner ${input as any}`}`;
+const escaped = `\${fake!.name} as any`;"#;
+    assert_eq!(type_style_lines(source, "ts-non-null-assertion"), [3]);
+    assert_eq!(type_style_lines(source, "ts-any"), [4]);
+}
+
+#[test]
+fn narrows_only_the_checked_value_at_the_start_of_a_branch() {
+    let source = r#"if (item != null) {
+  return item!.name;
+}
+if (rows[i]) {
+  const row = rows[i]!;
+}
+if (rows[0] == null) return null;
+use(rows[0]!);
+if (!x) {
+  return;
+}
+use(x!);
+if (x !== null) {
+  use(x!);
+}
+if (rows[i]) {
+  use(rows[j]!);
+}
+if (rows[i]) {
+  use(other.rows[i]!);
+}
+if (x) {
+  schedule(() => x!.id);
+}
+if (x) {
+  mutate();
+  use(x!);
+}
+if (x) {
+  use(x!, y!);
+}
+if (!x) return run();
+use(x!);
+if (x) {
+  use(obj.x!);
+}
+if (x) {
+  const value = await load() || x!;
+}
+if (!rows[i]) return;
+use(rows[i++]!);
+while (running)
+  if (!item) return;
+use(item!);
+if (!parent) return
+const size =
+  parseFloat(getComputedStyle(parent!).width);
+if (!returned) return
+use(returned!);
+if (x) {
+  use(x!, unsafe!);
+}
+"#;
+    assert_eq!(
+        type_style_lines(source, "ts-non-null-assertion"),
+        [14, 17, 20, 23, 27, 30, 35, 38, 41, 44, 51]
+    );
+}
+
+#[test]
+fn bounds_require_a_string_and_the_exact_index() {
+    let source = r#"function tokenize(input: string): string[] {
+  const words: string[] = []
+  let buf = ''
+  // Iterate UTF-16 code units.
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!
+  }
+}
+function first(s: string) {
+  if (s.length > 0) {
+    return s[0]!
+  }
+}
+function second(s: string) {
+  if (s.length >= 2) {
+    return s[1]!
+  }
+}
+function read(s: string) {
+  if (s.length >= 1) {
+    return s[1]!
+  }
+}
+function other(s: string) {
+  for (let i = 0; i < other.length; i++) {
+    use(s[i]!)
+  }
+}
+function bad(s: string) {
+  for (let i = 0; i <= s.length; i++) {
+    use(s[i]!)
+  }
+}
+function holes(s: string[]) {
+  for (let i = 0; i < s.length; i++) {
+    use(s[i]!)
+  }
+}
+function nullable(s: (string | null)[]) {
+  if (s.length > 0) {
+    return s[0]!
+  }
+}
+function delayed(s: string) {
+  for (let i = 0; i < s.length; i++) {
+    pending.push(() => s[i]!)
+  }
+}
+function mismatch(s: string) {
+  for (let i = 0; j < s.length; i++) {
+    return s[i]!
+  }
+}
+function shadow(s: string) {
+  const cb = (s: string[]) => {
+    if (s.length > 0) {
+      return s[0]!
+    }
+  }
+}"#;
+    assert_eq!(
+        type_style_lines(source, "ts-non-null-assertion"),
+        [21, 26, 31, 36, 41, 46, 51, 57]
     );
 }
