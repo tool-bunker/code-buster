@@ -348,6 +348,41 @@ to distinguish helpers used only by tests from exports with no visible uses.
   and other importing files. Check aliases and lockfile freshness before
   adding a dependency. Without a supported lockfile this check stays silent.
 
+### Python packages and re-exports
+
+Use `cb inspect --path app/main.py src/hooks/registry.py` to check how
+a caller reaches a registration helper. For example,
+`from hooks import register` can lead through `src/hooks/__init__.py` to a relative import
+of `register` from `.registry`. The graph follows the imports even when
+the caller uses the imported name only as a decorator.
+
+Repository-root modules take precedence. CB also checks the top-level
+`src/` directory and nested workspace packages with an `__init__.py`.
+When several workspace packages share a name, CB requires a matching
+package in the importer's own source directory. CB does not execute
+decorators, inspect installed distributions or evaluate custom import hooks.
+
+### TypeScript assertions and explicit types
+
+Use `cb review --only ts-any --advisory` to review uses of `any`, including
+simple type aliases. A rename such as `import { check as any }` is a value
+binding. The same spelling in `input as any` bypasses type checking.
+
+Use `cb review --only ts-non-null-assertion --advisory` to check assumptions
+such as `callback!()` and `values![index]`. CB skips direct reads immediately
+after a check such as `if (!value) return` or inside `if (rows[i] != null) {`.
+For a nearby `string` parameter, CB also recognizes literal length checks
+and simple forward loops from zero to the string length. An array can
+contain holes or null elements even within its bounds, so CB still reports
+reads guarded only by array length.
+
+For a typed map such as `new Map<string, number>()`, CB skips an immediate
+`counts.get(key)!` inside `if (counts.has(key)) {`. It also recognizes a
+return on a missing key, initialization of a missing array bucket, and
+iteration over `counts.keys()`. These checks require the same map and
+identifier key. CB keeps the advisory for nullable or unknown value types,
+deferred reads and intervening mutations.
+
 ### Resource ownership and async loops
 
 - `py-resource-not-closed` recognizes an instance field assignment through
@@ -359,6 +394,56 @@ to distinguish helpers used only by tests from exports with no visible uses.
   when the loop stride matches the slice width. A map callback can return
   a call that passes the item directly in an options field. A detached
   call or a mismatched slice width still warrants review.
+  CB also recognizes a named `chunk` import when a loop splits a list
+  into fixed-size groups and immediately awaits `Promise.all` or
+  `Promise.allSettled` over an async map of that group. Check the helper's
+  actual behavior before assuming it limits concurrency.
+
+### JSX HTML review
+
+`ts-inner-html` reports raw HTML sinks for review. In simple JSX lists,
+CB recognizes a string field such as `row.html` when every record in a
+single-use local array defines it as a literal. Spreads, aliases and
+mutations keep the warning. For HTML supplied through props or generated
+at build time, check how the producer escapes or sanitizes it.
+
+For JSX, CB recognizes a complete `DOMPurify.sanitize(input)` result,
+including a local constant or a simple synchronous wrapper. A direct named
+import such as `import { render as clean } from "./html"` can resolve to
+a chain of wrappers in selected files. Each helper must return the entire
+result of the next call. CB follows named re-exports and a file containing
+only one `export * from "./source"` statement. Cycles, ambiguous exports,
+and missing modules keep the warning.
+
+CB also checks React `useMemo` callbacks
+that return the sanitized value or a literal fallback. Expressions such as
+`clean(input) || input` and `clean(input) + suffix` still warrant review.
+CB does not evaluate sanitizer configuration or dynamic imports.
+
+### JavaScript and TypeScript JSON recovery
+
+Run `cb review --advisory --verbose --only ts-json-parse-unsafe` to check
+where malformed JSON could throw. A schema validator runs after parsing,
+so inspect where the caller catches syntax errors. CB recognizes common
+try/catch patterns and some private synchronous helpers.
+
+The separate `ts-localstorage-json` advisory checks direct reads such as
+`JSON.parse(localStorage.getItem("prefs"))`. Even if a catch block handles
+malformed JSON, a value stored by an older release may need migration.
+CB recognizes a direct return such as
+`return prefs.parse(JSON.parse(localStorage.getItem("prefs")))` inside
+a simple try/catch when `prefs` is a stable module-level schema such as
+`const prefs = z.object({ theme: z.string() })` with `import { z } from "zod"`.
+The same applies to `safeParse`. Without a catch, malformed input can throw
+before either method runs. A TypeScript cast alone leaves the advisory in place.
+
+CB also recognizes simple manual checks inside a try/catch. For example,
+after `const ids = JSON.parse(localStorage.getItem("ids") ?? "null")`,
+`return Array.isArray(ids) && ids.every(id => typeof id === "string") ? ids : []`
+checks both the container and its elements. For objects, check that the value
+is a non-null object and exclude arrays. CB recognizes a returned scalar
+field or a new object built from individually checked scalar fields.
+Returning the entire parsed object can pass unchecked fields to the caller.
 
 ### Dead code and forwarding wrappers
 

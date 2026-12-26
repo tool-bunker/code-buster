@@ -153,6 +153,14 @@ cargo build --release --locked
 python3 -B tool/check_self.py target/release/cb
 ```
 
+For a disk-constrained local test run, omit debug symbols and incremental
+build state for that invocation. Recompiling changed crates can take longer.
+This leaves the release profile and existing build artifacts alone.
+
+```sh
+CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --all-targets --all-features --locked
+```
+
 The self-check runs uncached review, summary, dead code, duplication and
 structure scans. Each must finish with files analyzed and zero findings,
 including advisories. It also runs review and dead code with tests included.

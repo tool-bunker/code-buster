@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- JavaScript and TypeScript reviews reuse assignment and declaration
+  lookups in files with repeated JSON parsing or JSX HTML insertion.
+- JSX HTML reviews follow complete DOMPurify results through simple
+  synchronous helper chains, named imports and re-exports, local constants
+  and React `useMemo` callbacks. Raw fallbacks and concatenations remain reportable.
+- JSX HTML checks preserve source positions after non-ASCII text and
+  recognize fixed HTML fields in simple lists of literal records.
+- JavaScript and TypeScript reviews explain why JSON decoding can throw
+  before an enclosing `parse` or `safeParse` call. Storage advice skips
+  direct returns through recognized Zod schemas in a simple try/catch.
+  It also recognizes manual checks on scalar values, every array item
+  and individual fields returned from an object.
+- Python dependency paths follow absolute imports into `src` packages and
+  re-exports through `__init__.py`. CB leaves duplicate workspace package
+  names unresolved when the importer has no matching local package.
+- TypeScript reviews distinguish explicit `any` aliases from import renames
+  and calls to functions named `any`. Non-null checks cover conditions,
+  callbacks, indexed access and line endings. They skip simple early-return
+  guards, immediate reads of checked values and bounded reads from
+  string parameters. They also recognize direct lookups after matching
+  membership checks on typed maps with non-null values.
+  They distinguish TSX prose and template text from
+  executable expressions.
+- JavaScript and TypeScript loop reviews recognize fixed-size batches joined
+  with `Promise.all` or `Promise.allSettled` over a named `chunk` import.
+  Other awaits in the same loop remain eligible for review.
+- JSON parsing advice distinguishes the built-in parser from similarly named
+  methods and checks recovery across multiple calls on one line. CB reuses
+  the file's masked source when checking try/catch blocks.
+- Storage advice follows direct `localStorage` input across lines. Verbose
+  and JSON reports explain when a parse reads storage or a loop waits for
+  a group of promises.
+
 ## 1.2.0
 
 ### Reviewing unused exports
