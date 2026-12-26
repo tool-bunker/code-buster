@@ -42,6 +42,7 @@ use test_harness::is_test_harness_source;
 
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     let script_entrypoints = package_script_entrypoints(context);
+    let mut html_helpers = jsx_inner_html::Helpers::index(context.sources());
     let style_policies = style_policies(context);
     let mut findings = Vec::new();
     for (path, source) in context
@@ -52,7 +53,13 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
         let style_policy = style_policy_for_path(path, &style_policies);
         let command_line = script_entrypoints.contains(path);
         findings.extend(node_fs_constant_imports(path, source));
-        findings.extend(source_findings(path, source, style_policy, command_line));
+        findings.extend(source_findings(
+            path,
+            source,
+            style_policy,
+            command_line,
+            &mut html_helpers,
+        ));
     }
     coalesce_repeated_findings(findings)
 }
@@ -171,6 +178,7 @@ fn source_findings(
     source: &str,
     style_policy: TypeScriptStylePolicy,
     package_script_entrypoint: bool,
+    html_helpers: &mut jsx_inner_html::Helpers<'_>,
 ) -> Vec<Finding> {
     let tooling = is_tooling_source(path);
     let command_line = package_script_entrypoint || is_node_command_line(source);
@@ -209,7 +217,13 @@ fn source_findings(
         &syntax_source,
     );
     let mut findings = Vec::new();
-    jsx_inner_html::analyze(path, &uncommented_source, &sink_source, &mut findings);
+    jsx_inner_html::analyze(
+        path,
+        &uncommented_source,
+        &sink_source,
+        html_helpers,
+        &mut findings,
+    );
     findings.extend(async_foreach_findings(path, &sink_source));
     findings.extend(child_process_shell_findings(path, &uncommented_source));
     performance.collect_source_findings(

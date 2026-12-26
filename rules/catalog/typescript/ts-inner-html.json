@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "Writing to DOM innerHTML or JSX dangerouslySetInnerHTML bypasses ordinary text escaping and can expose the application to cross-site scripting.",
   "suggestion": "Use textContent or render structured JSX; if dynamic HTML is necessary, sanitize the complete value with a trusted HTML sanitizer.",
-  "version": 8,
+  "version": 11,
   "semanticMaturity": "token",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -30,6 +30,8 @@
   "languageVersions": [],
   "limitations": [
     "DOM sink checks exempt static string expressions, including some templates interpolating immutable local string constants or static image imports.",
+    "JSX checks also recognize a direct string field in a simple map callback over a single-use local array of literal records. Spreads, computed keys, aliases, mutation and dynamic fields prevent this exemption.",
+    "JSX checks follow a complete DOMPurify result through a scoped const or a synchronous single-return wrapper. Named relative imports, local export lists, named re-exports and standalone export-star modules can connect chains of these wrappers in selected scripts. React useMemo callbacks can return the sanitized value with an optional literal fallback. Ambiguous or cyclic exports, dynamic imports, runtime aliases and partial returns cannot establish sanitization.",
     "JSX sink checks do not resolve props objects or sanitizer configuration. They exempt inline static HTML or a complete direct sanitize call on a default import from dompurify preceding JSX, provided there is no other visible use that could shadow or alter the binding."
   ]
 }

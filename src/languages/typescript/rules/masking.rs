@@ -295,7 +295,7 @@ impl LiteralMaskState {
             self.escaped = false;
             return;
         }
-        result.push(' ');
+        CommentMaskState::push_mask(character, result);
         if self.escaped {
             self.escaped = false;
         } else if character == '\\' {
@@ -322,7 +322,7 @@ impl LiteralMaskState {
             self.interpolation_depth = 1;
             return 2;
         }
-        result.push(' ');
+        CommentMaskState::push_mask(character, result);
         if self.escaped {
             self.escaped = false;
         } else if character == '\\' {

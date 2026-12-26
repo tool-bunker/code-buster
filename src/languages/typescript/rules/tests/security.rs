@@ -1,3 +1,5 @@
+mod sanitizers;
+
 use super::super::analyze;
 use crate::source_analysis_context::SourceAnalysisContext;
 use std::collections::BTreeMap;
@@ -325,4 +327,48 @@ export function handle(req: any, rawHtml: string) {
             ("ts-inner-html".to_owned(), 15),
         ]
     );
+}
+
+#[test]
+fn jsx_html_after_unicode_requires_a_static_field_in_every_mapped_record() {
+    let source = r#"const title = "Café 👋";
+const rows = [
+  { title: "One", html: "<b>第一</b>", link: { href: "/one" } },
+  { title: "Two", html: "Two", link: { href: "/two" } },
+];
+const view = <section>{rows.map((row) => (
+  <article key={row.title}>
+    <p dangerouslySetInnerHTML={{ __html: row.html }} />
+    <a href={row.link.href}>{row.title}</a>
+  </article>
+))}</section>;
+const external = <p dangerouslySetInnerHTML={{ __html: input }} />;"#;
+    let lines = |text: String| {
+        let sources = BTreeMap::from([("src/list.tsx".to_owned(), text)]);
+        analyze(&SourceAnalysisContext::unchanged(&sources))
+            .into_iter()
+            .filter(|f| f.code == "ts-inner-html")
+            .map(|f| f.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(source.to_owned()), [12]);
+    for variant in [
+        source.replace("html: \"Two\"", "html: input"),
+        source.replace("html: \"Two\"", "html: `${input}`"),
+        source.replace("html: \"Two\"", "other: \"Two\""),
+        source.replace("html: \"Two\"", "html: \"Two\", ...extra"),
+        source.replace("html: \"Two\"", "html: \"Two\", html: input"),
+        source.replace("const view", "rows.push(extra); const view"),
+        source.replace("const view", "mutate(rows); const view"),
+        source
+            .replace("const view", "} const view")
+            .replace("const rows", "{ const rows"),
+        source.replace("{rows.map", "{other.rows.map"),
+        source.replace("{row.title}", "{mutate(row)}"),
+        source.replace("{row.title}", "{row.html = input}"),
+        source.replace("row.html", "other.html"),
+        source.replace("rows.map((row)", "rows.map((other)"),
+    ] {
+        assert_eq!(lines(variant.clone()), [8, 12], "{variant}");
+    }
 }

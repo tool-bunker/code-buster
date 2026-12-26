@@ -1,3 +1,9 @@
+mod helpers;
+mod values;
+use helpers::Bindings;
+pub(super) use helpers::Helpers;
+mod static_rows;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -12,17 +18,19 @@ use super::{Finding, JAVASCRIPT_IDENTIFIERS, finding, line_number};
 
 const PROP: &str = "dangerouslySetInnerHTML";
 
-pub(super) fn analyze(path: &str, source: &str, code: &str, findings: &mut Vec<Finding>) {
+pub(super) fn analyze(
+    path: &str,
+    source: &str,
+    code: &str,
+    helpers: &mut Helpers<'_>,
+    findings: &mut Vec<Finding>,
+) {
     if !code.contains(PROP) {
         return;
     }
-    let mut tags = JSX_OPENING.find_iter(code).peekable();
-    let Some(first) = tags.peek() else {
-        return;
-    };
-    let before_jsx = code[..first.start()].find("<>").unwrap_or(first.start());
-    let sanitizers = sanitizer_bindings(source, code, before_jsx);
-    for tag in tags {
+    let before_jsx = before_jsx(code);
+    let sanitizers = values::Values::new(code, helpers.bindings(path, source, code, before_jsx));
+    for tag in JSX_OPENING.find_iter(code) {
         let saved = findings.len();
         let complete = visit_attributes(source, code, tag.end(), |offset, value| {
             if !is_safe_attribute(source, code, value.clone(), &sanitizers) {
@@ -40,6 +48,11 @@ pub(super) fn analyze(path: &str, source: &str, code: &str, findings: &mut Vec<F
             findings.truncate(saved);
         }
     }
+}
+
+fn before_jsx(code: &str) -> usize {
+    let first = JSX_OPENING.find(code).map_or(code.len(), |tag| tag.start());
+    code[..first].find("<>").unwrap_or(first)
 }
 
 fn visit_attributes(
@@ -90,7 +103,7 @@ fn is_safe_attribute(
     source: &str,
     code: &str,
     value: Range<usize>,
-    sanitizers: &BTreeMap<&str, Range<usize>>,
+    sanitizers: &values::Values<'_>,
 ) -> bool {
     if !source[value.clone()].starts_with('{') {
         return false;
@@ -102,8 +115,9 @@ fn is_safe_attribute(
     let Some(payload) = html_payload(source, code, object) else {
         return false;
     };
-    is_complete_sanitize_call(source, code, payload.clone(), sanitizers)
-        || is_static_inner_html_expression(&source[payload], StaticHtmlContext::Jsx)
+    sanitizers.sanitized(source, payload.clone())
+        || is_static_inner_html_expression(&source[payload.clone()], StaticHtmlContext::Jsx)
+        || static_rows::is_literal_field(source, code, payload)
 }
 
 fn html_payload(source: &str, code: &str, object: Range<usize>) -> Option<Range<usize>> {
@@ -131,27 +145,6 @@ fn unwrapped(source: &str, code: &str, mut span: Range<usize>) -> Range<usize> {
         }
         span = span.start + 1..span.end - 1;
     }
-}
-
-fn is_complete_sanitize_call(
-    source: &str,
-    code: &str,
-    payload: Range<usize>,
-    sanitizers: &BTreeMap<&str, Range<usize>>,
-) -> bool {
-    if sanitizers.is_empty() {
-        return false;
-    }
-    let Some(call) = SANITIZE_CALL.captures(&source[payload.clone()]) else {
-        return false;
-    };
-    let receiver = call.get(1).expect("sanitizer call has a receiver");
-    let prefix = call
-        .get(0)
-        .expect("sanitizer call has an opening parenthesis");
-    sanitizers.contains_key(receiver.as_str())
-        && matching_delimiter(code, payload.start + prefix.end() - 1, b'(', b')')
-            .is_some_and(|close| close + 1 == payload.end)
 }
 
 fn sanitizer_bindings<'a>(

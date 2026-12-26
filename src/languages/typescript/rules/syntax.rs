@@ -216,6 +216,19 @@ pub(super) fn continued_expression(lines: &[&str], start: usize) -> String {
     expression
 }
 
+pub(super) fn stays_in_block(code: impl Iterator<Item = char>) -> bool {
+    let mut depth = 0;
+    for c in code {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => return false,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    true
+}
+
 pub(super) fn matching_block_close(source: &str, open: usize) -> Option<usize> {
     matching_delimiter(source, open, b'{', b'}')
 }
