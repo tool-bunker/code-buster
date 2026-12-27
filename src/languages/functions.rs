@@ -4,9 +4,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::dart_core_rules::mask_comments_preserving_strings;
 use crate::generic_rules::mask_inactive_preprocessor_branches;
 use crate::languages::dart::attached_declaration_line;
+use crate::languages::dart::comments::mask_comments_preserving_strings;
 use crate::languages::line_at;
 use crate::rust_rules::function_lexical_facts;
 use crate::trivial_wrappers::{mask_comments_and_strings, matching_delimiter};

@@ -3,14 +3,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::findings::{Finding, Severity};
 use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
 use crate::source_analysis_context::SourceAnalysisContext;
 
-use super::{index::DartSourceIndex, quote_aware_matching_delimiter};
+use super::{
+    comments::masked_lines_with_interpolations, index::DartSourceIndex,
+    quote_aware_matching_delimiter,
+};
 
 #[cfg(test)]
 pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
@@ -22,221 +24,33 @@ pub fn analyze_index(index: &DartSourceIndex<'_>) -> Vec<Finding> {
     for path in index.paths() {
         let source = index.source(path);
         let original_lines = source.split('\n').collect::<Vec<_>>();
-        let masked = dart_source_with_interpolations(source, &index.masked_lines(path).join("\n"));
-        let masked_lines =
-            mask_comments(&masked.split('\n').map(str::to_owned).collect::<Vec<_>>());
+        let masked_lines = masked_lines_with_interpolations(source, index.masked_lines(path));
         let masked_source = masked_lines.join("\n");
-        findings.extend(line_rules(path, &original_lines, &masked_lines));
+        findings.extend(line_rules(
+            path,
+            &original_lines,
+            &masked_lines,
+            &masked_source,
+        ));
         findings.extend(blocking_async_operations(path, source));
-        findings.extend(process_shell_invocations(path, source, &masked_lines));
+        findings.extend(process_shell_invocations(path, source, &masked_source));
         findings.extend(broad_catches(path, &masked_source));
         findings.extend(unreachable_statements(path, &masked_lines));
     }
     findings
 }
 
-pub(crate) fn mask_comments(lines: &[String]) -> Vec<String> {
-    let mut masker = LineCommentMasker::default();
-    let mut result = Vec::with_capacity(lines.len());
-    for line in lines {
-        result.push(masker.mask_line(line));
-    }
-    result
-}
-
-#[derive(Default)]
-struct LineCommentMasker {
-    block_depth: usize,
-}
-
-enum CommentTransition {
-    OpenBlock,
-    CloseBlock,
-    LineComment,
-    MaskByte,
-    Advance,
-}
-
-impl LineCommentMasker {
-    fn mask_line(&mut self, line: &str) -> String {
-        let bytes = line.as_bytes();
-        let mut masked = bytes.to_vec();
-        let mut index = 0usize;
-        while index < bytes.len() {
-            match self.transition(&bytes[index..]) {
-                CommentTransition::OpenBlock => {
-                    self.block_depth += 1;
-                    masked[index..index + 2].fill(b' ');
-                    index += 2;
-                }
-                CommentTransition::CloseBlock => {
-                    self.block_depth -= 1;
-                    masked[index..index + 2].fill(b' ');
-                    index += 2;
-                }
-                CommentTransition::LineComment => {
-                    masked[index..].fill(b' ');
-                    break;
-                }
-                CommentTransition::MaskByte => {
-                    masked[index] = b' ';
-                    index += 1;
-                }
-                CommentTransition::Advance => index += 1,
-            }
-        }
-        String::from_utf8(masked).expect("ASCII comment masking preserves UTF-8")
-    }
-
-    fn transition(&self, remaining: &[u8]) -> CommentTransition {
-        if self.block_depth > 0 {
-            if remaining.starts_with(b"/*") {
-                CommentTransition::OpenBlock
-            } else if remaining.starts_with(b"*/") {
-                CommentTransition::CloseBlock
-            } else {
-                CommentTransition::MaskByte
-            }
-        } else if remaining.starts_with(b"//") {
-            CommentTransition::LineComment
-        } else if remaining.starts_with(b"/*") {
-            CommentTransition::OpenBlock
-        } else {
-            CommentTransition::Advance
-        }
-    }
-}
-
-pub(crate) fn mask_comments_preserving_strings(source: &str) -> String {
-    DartCommentMasker::new(source).mask(false)
-}
-
-// Flatten newlines inside literals so a line-anchored directive cannot
-// start inside one. Keep URI contents and original byte offsets available.
-pub(crate) fn directive_source(source: &str) -> String {
-    DartCommentMasker::new(source).mask(true)
-}
-
-struct DartCommentMasker<'a> {
-    bytes: &'a [u8],
-    masked: Vec<u8>,
-    block_depth: usize,
-    quote: Option<u8>,
-    triple: bool,
-    raw: bool,
-    index: usize,
-}
-
-impl<'a> DartCommentMasker<'a> {
-    fn new(source: &'a str) -> Self {
-        Self {
-            bytes: source.as_bytes(),
-            masked: source.as_bytes().to_vec(),
-            block_depth: 0,
-            quote: None,
-            triple: false,
-            raw: false,
-            index: 0,
-        }
-    }
-
-    fn mask(mut self, flatten_literals: bool) -> String {
-        while self.index < self.bytes.len() {
-            if self.block_depth > 0 {
-                self.consume_block_comment();
-            } else if self.quote.is_some() {
-                if flatten_literals && self.triple && self.bytes[self.index] == b'\n' {
-                    self.masked[self.index] = b' ';
-                }
-                self.consume_quoted_byte();
-            } else {
-                self.consume_code_byte();
-            }
-        }
-        String::from_utf8(self.masked).expect("ASCII comment masking preserves UTF-8")
-    }
-
-    fn consume_block_comment(&mut self) {
-        if self.bytes[self.index..].starts_with(b"/*") {
-            self.block_depth += 1;
-            self.masked[self.index..self.index + 2].fill(b' ');
-            self.index += 2;
-        } else if self.bytes[self.index..].starts_with(b"*/") {
-            self.block_depth -= 1;
-            self.masked[self.index..self.index + 2].fill(b' ');
-            self.index += 2;
-        } else {
-            if self.bytes[self.index] != b'\n' {
-                self.masked[self.index] = b' ';
-            }
-            self.index += 1;
-        }
-    }
-
-    fn consume_quoted_byte(&mut self) {
-        let current_quote = self.quote.unwrap_or_default();
-        if self.triple && self.bytes[self.index..].starts_with(&[current_quote; 3]) {
-            self.close_quote(3);
-        } else if !self.triple
-            && !self.raw
-            && self.bytes[self.index] == b'\\'
-            && self.index + 1 < self.bytes.len()
-        {
-            self.index += 2;
-        } else if !self.triple && self.bytes[self.index] == current_quote {
-            self.close_quote(1);
-        } else {
-            self.index += 1;
-        }
-    }
-
-    fn close_quote(&mut self, width: usize) {
-        self.quote = None;
-        self.raw = false;
-        self.index += width;
-    }
-
-    fn consume_code_byte(&mut self) {
-        if self.bytes[self.index..].starts_with(b"//") {
-            self.consume_line_comment();
-        } else if self.bytes[self.index..].starts_with(b"/*") {
-            self.block_depth = 1;
-            self.masked[self.index..self.index + 2].fill(b' ');
-            self.index += 2;
-        } else if matches!(self.bytes[self.index], b'\'' | b'"') {
-            self.open_quote();
-        } else {
-            self.index += 1;
-        }
-    }
-
-    fn consume_line_comment(&mut self) {
-        while self.index < self.bytes.len() && self.bytes[self.index] != b'\n' {
-            self.masked[self.index] = b' ';
-            self.index += 1;
-        }
-    }
-
-    fn open_quote(&mut self) {
-        let current_quote = self.bytes[self.index];
-        self.raw = self.index > 0
-            && matches!(self.bytes[self.index - 1], b'r' | b'R')
-            && (self.index == 1
-                || !(self.bytes[self.index - 2].is_ascii_alphanumeric()
-                    || self.bytes[self.index - 2] == b'_'));
-        self.triple = self.bytes[self.index..].starts_with(&[current_quote; 3]);
-        self.quote = Some(current_quote);
-        self.index += if self.triple { 3 } else { 1 };
-    }
-}
-
-fn line_rules(path: &str, original_lines: &[&str], masked_lines: &[String]) -> Vec<Finding> {
-    let masked_source = masked_lines.join("\n");
-    let cli_main_lines = command_line_main_lines(path, &masked_source);
+fn line_rules(
+    path: &str,
+    original_lines: &[&str],
+    masked_lines: &[String],
+    masked_source: &str,
+) -> Vec<Finding> {
+    let cli_main_lines = command_line_main_lines(path, masked_source);
     let mut findings = Vec::new();
-    emit_late_declaration_findings(path, &masked_source, &mut findings);
+    emit_late_declaration_findings(path, masked_source, &mut findings);
     emit_per_line_findings(path, original_lines, masked_lines, &mut findings);
-    emit_print_findings(path, &masked_source, &cli_main_lines, &mut findings);
+    emit_print_findings(path, masked_source, &cli_main_lines, &mut findings);
     findings
 }
 
@@ -497,12 +311,11 @@ fn blocking_async_operations(path: &str, source: &str) -> Vec<Finding> {
     findings
 }
 
-fn process_shell_invocations(path: &str, source: &str, masked_lines: &[String]) -> Vec<Finding> {
-    let masked = masked_lines.join("\n");
+fn process_shell_invocations(path: &str, source: &str, masked: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for invocation in PROCESS_INVOCATION.find_iter(&masked) {
+    for invocation in PROCESS_INVOCATION.find_iter(masked) {
         let open = invocation.end() - 1;
-        let Some(close) = quote_aware_matching_delimiter(&masked, open, b'(', b')') else {
+        let Some(close) = quote_aware_matching_delimiter(masked, open, b'(', b')') else {
             continue;
         };
         if RUN_IN_SHELL.is_match(&masked[open + 1..close]) {
@@ -659,210 +472,4 @@ static UNCONDITIONAL_FLOW: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    #[test]
-    fn finds_core_style_security_and_idiomatic_risks() {
-        let fixture = Fixture::new([(
-            "lib/risky.dart",
-            "void run(dynamic input, String command) async {\n\tprint(input);  \n  late String value;\n  final token = Random();\n  try {\n    Process.run(command, const [], runInShell: true);\n  } catch (_) {}\n}",
-        )]);
-        let codes = analyze(&fixture.context())
-            .into_iter()
-            .map(|finding| finding.code)
-            .collect::<BTreeSet<_>>();
-
-        assert!(codes.contains("dart-dynamic"));
-        assert!(codes.contains("dart-print"));
-        assert!(codes.contains("dart-late-mutable"));
-        assert!(codes.contains("dart-insecure-random"));
-        assert!(codes.contains("dart-process-shell"));
-        assert!(codes.contains("dart-broad-catch"));
-    }
-
-    #[test]
-    fn reports_analyzer_suppression_and_blocking_async_operations() {
-        let fixture = Fixture::new([(
-            "lib/io.dart",
-            "// ignore_for_file: avoid_print\nFuture<String> load(File file) async {\n  return file.readAsStringSync();\n}",
-        )]);
-        let findings = analyze(&fixture.context());
-
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| (finding.code.as_str(), finding.line))
-                .collect::<Vec<_>>(),
-            vec![("dart-analyzer-ignore", 1), ("dart-blocking-in-async", 3),]
-        );
-    }
-
-    #[test]
-    fn reports_only_mutable_late_declarations() {
-        let fixture = Fixture::new([(
-            "lib/declarations.dart",
-            "void declarations() {\n  var template = 'late String inside a string';\n  final chocolate = 'Chocolate tree';\n  // late String insideAComment;\n  late final String immutable;\n  late String mutable;\n  late Map<String?, Object?> Function(Map<String?, Object?> value)\n    multilineMutable;\n  builder..late = true;\n}",
-        )]);
-        let findings = analyze(&fixture.context())
-            .into_iter()
-            .filter(|finding| finding.code == "dart-late-mutable")
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| (finding.line, finding.end_line))
-                .collect::<Vec<_>>(),
-            [(6, 6), (7, 8)]
-        );
-    }
-
-    #[test]
-    fn allows_print_only_in_command_line_main() {
-        let fixture = Fixture::new([
-            (
-                "tool/report.dart",
-                "void main() {\n  print('machine-readable report');\n}\nvoid debug() {\n  print('temporary diagnostic');\n}",
-            ),
-            (
-                "lib/application.dart",
-                "void main() {\n  print('application diagnostic');\n}",
-            ),
-        ]);
-        let findings = analyze(&fixture.context())
-            .into_iter()
-            .filter(|finding| finding.code == "dart-print")
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| (finding.path.as_str(), finding.line))
-                .collect::<Vec<_>>(),
-            vec![("lib/application.dart", 2), ("tool/report.dart", 5)]
-        );
-    }
-
-    #[test]
-    fn requires_credential_entropy_and_excludes_public_or_fixture_values() {
-        let fixture = Fixture::new([
-            (
-                "lib/secrets.dart",
-                "const tokenGroup = 'md.comp.assist-chip';\nconst tokenPath = '/path/to/token';\nconst passwordTextFieldKeyValue = 'passwordField';\nconst accessToken = '0123456789abcdef';\nconst privateKey = '-----BEGIN PRIVATE KEY-----data-----END PRIVATE KEY-----';\nconst nonceUrl = 'https://api.example.com/v1/secure/nonce';\nconst allowlistedUserAgentToken = 'Product-v3.5.9';",
-            ),
-            (
-                "test/show_instance_test.dart",
-                "const showToken = 'show-token-3165';\nconst accessToken = '0123456789abcdef';",
-            ),
-        ]);
-        let findings = analyze(&fixture.context())
-            .into_iter()
-            .filter(|finding| finding.code == "dart-hardcoded-secret")
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| (finding.path.as_str(), finding.line))
-                .collect::<Vec<_>>(),
-            vec![
-                ("lib/secrets.dart", 4),
-                ("lib/secrets.dart", 5),
-                ("test/show_instance_test.dart", 2),
-            ]
-        );
-    }
-
-    #[test]
-    fn ignores_secret_shaped_assignments_inside_multiline_string_fixtures() {
-        let fixture = Fixture::new([(
-            "test/rules_test.dart",
-            "const fixture = '''\nconst nonce = \"4AEemGb0xJptoIGFP3Nd\";\n''';\nconst nonce = '4AEemGb0xJptoIGFP3Nd';",
-        )]);
-
-        let findings = analyze(&fixture.context())
-            .into_iter()
-            .filter(|finding| finding.code == "dart-hardcoded-secret")
-            .collect::<Vec<_>>();
-
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].line, 4);
-    }
-
-    #[test]
-    fn reports_unreachable_statements_and_accepts_typed_safe_process_code() {
-        let fixture = Fixture::new([
-            (
-                "lib/storage.dart",
-                "String? read(String key) {\n  return null;\n  print('disabled implementation');\n}",
-            ),
-            (
-                "lib/safe.dart",
-                "void run(String input) {\n  try {\n    Process.run('git', <String>['status']);\n  } on ProcessException catch (error) {\n    printError(error);\n  }\n}",
-            ),
-        ]);
-        let findings = analyze(&fixture.context());
-
-        assert_eq!(
-            findings
-                .iter()
-                .filter(|finding| finding.code == "dart-unreachable-statement")
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>(),
-            vec![3]
-        );
-        assert!(!findings.iter().any(|finding| {
-            finding.path == "lib/safe.dart"
-                && matches!(
-                    finding.code.as_str(),
-                    "dart-process-shell" | "dart-broad-catch"
-                )
-        }));
-    }
-
-    #[test]
-    fn masks_comments_after_raw_strings_without_masking_urls() {
-        let source = "final slash = r'\\'; // remove me\nfinal url = 'https://example.test/path';";
-        let masked = mask_comments_preserving_strings(source);
-
-        assert!(masked.contains("r'\\'"));
-        assert!(masked.contains("https://example.test/path"));
-        assert!(!masked.contains("remove me"));
-    }
-
-    #[test]
-    fn masks_nested_comments_while_preserving_multiline_literals() {
-        let source = "final fixture = '''// kept\n/* kept */'''; /* outer /* nested */ removed */\n\
-final raw = r'// kept raw'; // gone";
-        let masked = mask_comments_preserving_strings(source);
-
-        assert_eq!(masked.len(), source.len());
-        assert_eq!(masked.matches('\n').count(), source.matches('\n').count());
-        assert!(masked.contains("// kept\n/* kept */"));
-        assert!(masked.contains("r'// kept raw'"));
-        assert!(!masked.contains("removed"));
-        assert!(!masked.contains("gone"));
-    }
-
-    struct Fixture {
-        sources: BTreeMap<String, String>,
-    }
-
-    impl Fixture {
-        fn new<const N: usize>(sources: [(&str, &str); N]) -> Self {
-            Self {
-                sources: sources
-                    .into_iter()
-                    .map(|(path, source)| (path.to_owned(), source.to_owned()))
-                    .collect(),
-            }
-        }
-
-        fn context(&self) -> SourceAnalysisContext<'_> {
-            SourceAnalysisContext::unchanged(&self.sources)
-        }
-    }
-}
+mod tests;

@@ -3,8 +3,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::dart_core_rules::mask_comments;
 use crate::findings::{Finding, Severity};
+use crate::languages::dart::comments::mask_comments;
 use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
@@ -641,7 +641,7 @@ static RESET_PASSWORD_TOKEN: LazyLock<Regex> =
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use crate::languages::dart::test_helpers::Fixture;
 
     use super::*;
 
@@ -759,24 +759,5 @@ mod tests {
             .collect::<Vec<_>>();
         findings.sort();
         findings
-    }
-
-    struct Fixture {
-        sources: BTreeMap<String, String>,
-    }
-
-    impl Fixture {
-        fn new<const N: usize>(sources: [(&str, &str); N]) -> Self {
-            Self {
-                sources: sources
-                    .into_iter()
-                    .map(|(path, source)| (path.to_owned(), source.to_owned()))
-                    .collect(),
-            }
-        }
-
-        fn context(&self) -> SourceAnalysisContext<'_> {
-            SourceAnalysisContext::unchanged(&self.sources)
-        }
     }
 }

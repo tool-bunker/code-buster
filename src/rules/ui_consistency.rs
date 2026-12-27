@@ -4,8 +4,8 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 use super::standalone_template_scope;
-use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::findings::{Finding, Severity};
+use crate::languages::dart::dart_source_with_interpolations;
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
 

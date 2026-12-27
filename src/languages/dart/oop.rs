@@ -3,9 +3,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-#[cfg(test)]
-use crate::dart_core_rules::mask_comments_preserving_strings;
 use crate::findings::{Finding, Severity};
+#[cfg(test)]
+use crate::languages::dart::comments::mask_comments_preserving_strings;
 use crate::languages::line_at;
 use crate::rule_catalog;
 

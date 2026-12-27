@@ -1,7 +1,9 @@
 pub(crate) mod analyzer_config;
+pub(crate) mod comments;
 pub(crate) mod core;
 pub(crate) mod flutter_build;
 pub(crate) mod index;
+mod interpolations;
 pub(crate) mod lifecycle;
 pub(crate) mod model_contracts;
 pub(crate) mod model_duplication;
@@ -12,6 +14,10 @@ pub(crate) mod package_cycle;
 pub(crate) mod performance;
 pub(crate) mod reliability;
 pub(crate) mod security;
+#[cfg(test)]
+mod test_helpers;
+
+pub(crate) use interpolations::dart_source_with_interpolations;
 
 pub(crate) fn attached_declaration_line(source: &str, declaration_line: usize) -> usize {
     attached_line(

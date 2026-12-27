@@ -2,8 +2,8 @@ use super::{
     Class, Method, Parameter, Project, base_type, direct_body, excluded_analysis_class, finding,
     mask_strings, matching_delimiter, next_non_whitespace,
 };
-use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::findings::Finding;
+use crate::languages::dart::dart_source_with_interpolations;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

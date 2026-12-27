@@ -269,7 +269,7 @@ fn is_dart_test_library(path: &Path, relative: &str, policy: &RepositoryPolicy) 
     let Ok(source) = std::fs::read_to_string(path) else {
         return false;
     };
-    let code = crate::dart_core_rules::directive_source(&source);
+    let code = crate::languages::dart::comments::directive_source(&source);
     TEST_IMPORT.is_match(&code) && SUITE.is_match(&code) && !MAIN.is_match(&code)
 }
 

@@ -2,10 +2,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::dart_core_rules::mask_comments;
-use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::dart_reliability::unguarded_context_uses;
 use crate::findings::{Finding, Severity};
+use crate::languages::dart::comments::masked_lines_with_interpolations;
 use crate::languages::dart::{DelimiterDepth, split_top_level};
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -75,15 +74,10 @@ fn dart_sources<'a>(context: &'a SourceAnalysisContext<'_>) -> Vec<DartSource<'a
         .sources()
         .iter()
         .filter(|(path, _)| path.ends_with(".dart"))
-        .map(|(path, source)| {
-            let masked =
-                dart_source_with_interpolations(source, &context.masked_lines(path).join("\n"));
-            let lines = masked.split('\n').map(str::to_owned).collect::<Vec<_>>();
-            DartSource {
-                path,
-                raw: source,
-                masked: mask_comments(&lines).join("\n"),
-            }
+        .map(|(path, source)| DartSource {
+            path,
+            raw: source,
+            masked: masked_lines_with_interpolations(source, context.masked_lines(path)).join("\n"),
         })
         .collect()
 }

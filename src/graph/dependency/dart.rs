@@ -1,5 +1,5 @@
 use super::{dirname, normalize_join};
-use crate::dart_core_rules::directive_source;
+use crate::languages::dart::comments::directive_source;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

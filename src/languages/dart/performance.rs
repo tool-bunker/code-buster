@@ -492,7 +492,7 @@ static CONSTANT_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
 });
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use crate::languages::dart::test_helpers::Fixture;
 
     use super::*;
 
@@ -621,24 +621,5 @@ mod tests {
             .collect::<Vec<_>>();
         findings.sort();
         findings
-    }
-
-    struct Fixture {
-        sources: BTreeMap<String, String>,
-    }
-
-    impl Fixture {
-        fn new<const N: usize>(sources: [(&str, &str); N]) -> Self {
-            Self {
-                sources: sources
-                    .into_iter()
-                    .map(|(path, source)| (path.to_owned(), source.to_owned()))
-                    .collect(),
-            }
-        }
-
-        fn context(&self) -> SourceAnalysisContext<'_> {
-            SourceAnalysisContext::unchanged(&self.sources)
-        }
     }
 }

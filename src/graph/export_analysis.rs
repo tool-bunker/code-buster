@@ -299,7 +299,7 @@ fn re_export_offsets<'a>(
             crate::dependency_graph::javascript_re_export_offsets(source, code)
         }
         Some("dart") if source.contains("export") => {
-            let directives = crate::dart_core_rules::directive_source(source);
+            let directives = crate::languages::dart::comments::directive_source(source);
             DART.captures_iter(&directives)
                 .filter_map(|m| Some(m.get(1)?.start()))
                 .collect()

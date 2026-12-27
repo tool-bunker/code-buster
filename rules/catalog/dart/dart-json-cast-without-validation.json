@@ -21,7 +21,7 @@
   "packs": [
     "dart-model-contracts"
   ],
-  "implementation": "src/languages/dart/model_contracts.rs",
+  "implementation": "src/languages/dart/model_contracts/json_casts.rs",
   "languages": [
     "dart"
   ],

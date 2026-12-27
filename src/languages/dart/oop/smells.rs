@@ -3,8 +3,8 @@ use super::{
     Class, Field, Method, Project, WHITESPACE, base_type, direct_body, finding, mask_strings,
     matching_delimiter, next_non_whitespace,
 };
-use crate::dart_null_assertion::dart_source_with_interpolations;
 use crate::findings::Finding;
+use crate::languages::dart::dart_source_with_interpolations;
 use crate::languages::line_at;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};

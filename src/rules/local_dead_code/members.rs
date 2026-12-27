@@ -118,7 +118,7 @@ fn reference_counts<'a>(
 ) -> HashMap<&'a str, usize> {
     let interpolations;
     let tokens = if path.ends_with(".dart") {
-        interpolations = crate::dart_null_assertion::dart_source_with_interpolations(source, code);
+        interpolations = crate::languages::dart::dart_source_with_interpolations(source, code);
         &interpolations
     } else {
         code

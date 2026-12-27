@@ -59,9 +59,9 @@ fn masked_source<'a>(
         ),
         Some("cpp") => Cow::Owned(cpp_mask(source)),
         Some("csharp") => Cow::Owned(crate::csharp_rules::code_mask(source)),
-        Some("dart") => {
-            Cow::Owned(crate::dart_core_rules::mask_comments(context.masked_lines(path)).join("\n"))
-        }
+        Some("dart") => Cow::Owned(
+            crate::languages::dart::comments::mask_comments(context.masked_lines(path)).join("\n"),
+        ),
         Some("python") => Cow::Owned(crate::dependency_graph::mask_python_strings_and_comments(
             source,
         )),

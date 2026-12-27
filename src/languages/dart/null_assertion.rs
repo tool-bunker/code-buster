@@ -1,10 +1,13 @@
+mod conditions;
+
+use conditions::{getter_conditions_at, parse_condition};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::dart_core_rules::mask_comments;
 use crate::findings::{Finding, Severity};
+use crate::languages::dart::comments::masked_lines_with_interpolations;
 use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
@@ -29,9 +32,7 @@ pub fn analyze_index(index: &DartSourceIndex<'_>) -> Vec<Finding> {
 
 fn analyze_path(index: &DartSourceIndex<'_>, path: &str, findings: &mut Vec<Finding>) {
     let masked =
-        dart_source_with_interpolations(index.source(path), &index.masked_lines(path).join("\n"));
-    let masked_lines = masked.split('\n').map(str::to_owned).collect::<Vec<_>>();
-    let masked = mask_comments(&masked_lines).join("\n");
+        masked_lines_with_interpolations(index.source(path), index.masked_lines(path)).join("\n");
     let if_regions = parse_if_regions(&masked);
     let mut reported_lines = BTreeSet::new();
 
@@ -61,211 +62,6 @@ fn assertion_is_safe(source: &str, assertion: &Assertion, if_regions: &[IfRegion
             if_regions,
             &getter_conditions_at(source, assertion.start),
         )
-}
-
-pub(crate) fn dart_source_with_interpolations(source: &str, masked: &str) -> String {
-    let mut output = masked.as_bytes().to_vec();
-    scan_dart_code(source.as_bytes(), &mut output, 0, false, false);
-    String::from_utf8(output).expect("interpolation masking must preserve UTF-8")
-}
-
-enum DartScanTransition {
-    ContinueAt(usize),
-    CompleteAt(usize),
-}
-
-fn scan_dart_code(
-    source: &[u8],
-    output: &mut [u8],
-    mut index: usize,
-    copy: bool,
-    stop_at_closing_brace: bool,
-) -> usize {
-    let mut brace_depth = 0usize;
-    while index < source.len() {
-        match dart_code_transition(
-            source,
-            output,
-            index,
-            copy,
-            stop_at_closing_brace,
-            &mut brace_depth,
-        ) {
-            DartScanTransition::ContinueAt(next) => index = next,
-            DartScanTransition::CompleteAt(end) => return end,
-        }
-    }
-    index
-}
-
-fn dart_code_transition(
-    source: &[u8],
-    output: &mut [u8],
-    index: usize,
-    copy: bool,
-    stop_at_closing_brace: bool,
-    brace_depth: &mut usize,
-) -> DartScanTransition {
-    if source[index..].starts_with(b"//") {
-        return DartScanTransition::ContinueAt(skip_dart_line_comment(source, index + 2));
-    }
-    if source[index..].starts_with(b"/*") {
-        return DartScanTransition::ContinueAt(skip_dart_block_comment(source, index + 2));
-    }
-    if matches!(source[index], b'\'' | b'"') {
-        return DartScanTransition::ContinueAt(scan_dart_string(source, output, index));
-    }
-    if let Some(transition) = dart_brace_transition(
-        source[index],
-        output,
-        index,
-        copy,
-        stop_at_closing_brace,
-        brace_depth,
-    ) {
-        return transition;
-    }
-    if copy {
-        output[index] = source[index];
-    }
-    DartScanTransition::ContinueAt(index + 1)
-}
-
-fn skip_dart_line_comment(source: &[u8], mut index: usize) -> usize {
-    while index < source.len() && source[index] != b'\n' {
-        index += 1;
-    }
-    index
-}
-
-fn skip_dart_block_comment(source: &[u8], mut index: usize) -> usize {
-    let mut depth = 1usize;
-    while index < source.len() && depth > 0 {
-        if source[index..].starts_with(b"/*") {
-            depth += 1;
-            index += 2;
-        } else if source[index..].starts_with(b"*/") {
-            depth -= 1;
-            index += 2;
-        } else {
-            index += 1;
-        }
-    }
-    index
-}
-
-fn dart_brace_transition(
-    byte: u8,
-    output: &mut [u8],
-    index: usize,
-    copy: bool,
-    stop_at_closing_brace: bool,
-    brace_depth: &mut usize,
-) -> Option<DartScanTransition> {
-    if !stop_at_closing_brace {
-        return None;
-    }
-    match byte {
-        b'{' => {
-            *brace_depth += 1;
-            None
-        }
-        b'}' => {
-            if copy {
-                output[index] = byte;
-            }
-            if *brace_depth == 0 {
-                Some(DartScanTransition::CompleteAt(index + 1))
-            } else {
-                *brace_depth -= 1;
-                Some(DartScanTransition::ContinueAt(index + 1))
-            }
-        }
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-struct DartStringState {
-    delimiter: u8,
-    delimiter_width: usize,
-    raw: bool,
-}
-
-impl DartStringState {
-    fn at(source: &[u8], quote: usize) -> Self {
-        let delimiter = source[quote];
-        Self {
-            delimiter,
-            delimiter_width: dart_string_delimiter_width(source, quote, delimiter),
-            raw: is_raw_dart_string(source, quote),
-        }
-    }
-
-    fn closes_at(self, source: &[u8], index: usize) -> bool {
-        source[index] == self.delimiter
-            && (self.delimiter_width == 1
-                || (source.get(index + 1) == Some(&self.delimiter)
-                    && source.get(index + 2) == Some(&self.delimiter)))
-    }
-}
-
-fn dart_string_delimiter_width(source: &[u8], quote: usize, delimiter: u8) -> usize {
-    if source.get(quote + 1) == Some(&delimiter) && source.get(quote + 2) == Some(&delimiter) {
-        3
-    } else {
-        1
-    }
-}
-
-fn is_raw_dart_string(source: &[u8], quote: usize) -> bool {
-    quote > 0
-        && matches!(source[quote - 1], b'r' | b'R')
-        && (quote == 1 || !(source[quote - 2].is_ascii_alphanumeric() || source[quote - 2] == b'_'))
-}
-
-fn scan_dart_string(source: &[u8], output: &mut [u8], quote: usize) -> usize {
-    let state = DartStringState::at(source, quote);
-    output[quote..quote + state.delimiter_width].fill(b' ');
-    let mut index = quote + state.delimiter_width;
-    while index < source.len() {
-        match dart_string_transition(source, output, index, state) {
-            DartScanTransition::ContinueAt(next) => index = next,
-            DartScanTransition::CompleteAt(end) => return end,
-        }
-    }
-    index
-}
-
-fn dart_string_transition(
-    source: &[u8],
-    output: &mut [u8],
-    index: usize,
-    state: DartStringState,
-) -> DartScanTransition {
-    if !state.raw && source[index] == b'\\' {
-        let end = (index + 2).min(source.len());
-        for byte in &mut output[index..end] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
-        return DartScanTransition::ContinueAt(end);
-    }
-    if state.closes_at(source, index) {
-        output[index..index + state.delimiter_width].fill(b' ');
-        return DartScanTransition::CompleteAt(index + state.delimiter_width);
-    }
-    if !state.raw && source[index..].starts_with(b"${") {
-        output[index] = b'$';
-        output[index + 1] = b'{';
-        let next = scan_dart_code(source, output, index + 2, true, true);
-        return DartScanTransition::ContinueAt(next);
-    }
-    if source[index] != b'\n' {
-        output[index] = b' ';
-    }
-    DartScanTransition::ContinueAt(index + 1)
 }
 
 #[derive(Debug)]
@@ -430,12 +226,15 @@ fn previous_byte_can_end_operand(bytes: &[u8], cursor: usize) -> bool {
         && (is_identifier_byte(bytes[cursor - 1]) || matches!(bytes[cursor - 1], b')' | b']'))
 }
 
+fn map_lookup(target: &str) -> Option<(&str, &str)> {
+    let lookup = MAP_LOOKUP.captures(target)?;
+    Some((lookup.name("map")?.as_str(), lookup.name("key")?.as_str()))
+}
+
 fn key_proven_by_iteration(source: &str, assertion: usize, target: &str) -> bool {
-    let Some(lookup) = MAP_LOOKUP.captures(target) else {
+    let Some((map, key)) = map_lookup(target) else {
         return false;
     };
-    let map = lookup.name("map").unwrap().as_str();
-    let key = lookup.name("key").unwrap().as_str();
     let expected = Regex::new(&format!(
         r"\bfor\s*\([^;{{}}]*\b{}\s+in\s+{}\.keys(?:\.toList\(\)\.\.sort\(\))?\s*\)",
         regex::escape(key),
@@ -884,190 +683,6 @@ fn last_write_before(source: &str, assertion: usize, target: &str) -> usize {
         .max()
         .unwrap_or(0)
 }
-
-fn getter_conditions(source: &str) -> BTreeMap<String, String> {
-    let mut getters = BTreeMap::new();
-    for captures in EXPRESSION_GETTER.captures_iter(source) {
-        getters.insert(
-            captures.get(1).unwrap().as_str().to_owned(),
-            captures.get(2).unwrap().as_str().trim().to_owned(),
-        );
-    }
-    for captures in BLOCK_GETTER.captures_iter(source) {
-        getters.insert(
-            captures.get(1).unwrap().as_str().to_owned(),
-            captures.get(2).unwrap().as_str().trim().to_owned(),
-        );
-    }
-    getters
-}
-
-fn getter_conditions_at(source: &str, offset: usize) -> BTreeMap<String, String> {
-    CLASS_START
-        .find_iter(&source[..offset])
-        .filter_map(|matched| {
-            let open = matched.end() - 1;
-            let close = matching_delimiter(source, open, b'{', b'}')?;
-            (offset < close).then_some((open, close))
-        })
-        .max_by_key(|(open, _)| *open)
-        .map_or_else(BTreeMap::new, |(open, close)| {
-            getter_conditions(&source[open + 1..close])
-        })
-}
-
-#[derive(Clone, Debug)]
-enum BoolExpr {
-    Known(bool),
-    Atom(String),
-    Not(Box<Self>),
-    And(Box<Self>, Box<Self>),
-    Or(Box<Self>, Box<Self>),
-}
-
-impl BoolExpr {
-    fn atoms(&self) -> Vec<String> {
-        match self {
-            Self::Known(_) => Vec::new(),
-            Self::Atom(atom) => vec![atom.clone()],
-            Self::Not(inner) => inner.atoms(),
-            Self::And(left, right) | Self::Or(left, right) => {
-                let mut atoms = left.atoms();
-                atoms.extend(right.atoms());
-                atoms
-            }
-        }
-    }
-
-    fn evaluate(&self, assignment: &BTreeMap<&str, bool>) -> bool {
-        match self {
-            Self::Known(value) => *value,
-            Self::Atom(atom) => assignment[atom.as_str()],
-            Self::Not(inner) => !inner.evaluate(assignment),
-            Self::And(left, right) => left.evaluate(assignment) && right.evaluate(assignment),
-            Self::Or(left, right) => left.evaluate(assignment) || right.evaluate(assignment),
-        }
-    }
-}
-
-fn known_condition(source: &str, target: &str) -> Option<BoolExpr> {
-    let compact = source
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect::<String>();
-    if compact == format!("{target}==null") || compact == format!("null=={target}") {
-        return Some(BoolExpr::Known(true));
-    }
-    if compact == format!("{target}!=null") || compact == format!("null!={target}") {
-        return Some(BoolExpr::Known(false));
-    }
-    if let Some(lookup) = MAP_LOOKUP.captures(target) {
-        let presence = format!(
-            "{}.containsKey({})",
-            lookup.name("map").unwrap().as_str(),
-            lookup.name("key").unwrap().as_str()
-        );
-        if compact == presence {
-            return Some(BoolExpr::Known(false));
-        }
-    }
-    if compact == "true" {
-        return Some(BoolExpr::Known(true));
-    }
-    if compact == "false" {
-        return Some(BoolExpr::Known(false));
-    }
-
-    None
-}
-
-fn parse_condition(
-    source: &str,
-    target: &str,
-    getters: &BTreeMap<String, String>,
-    expanding: &mut BTreeSet<String>,
-) -> BoolExpr {
-    let source = strip_outer_parentheses(source.trim());
-    if let Some(index) = top_level_operator(source, "||") {
-        return BoolExpr::Or(
-            Box::new(parse_condition(
-                &source[..index],
-                target,
-                getters,
-                expanding,
-            )),
-            Box::new(parse_condition(
-                &source[index + 2..],
-                target,
-                getters,
-                expanding,
-            )),
-        );
-    }
-    if let Some(index) = top_level_operator(source, "&&") {
-        return BoolExpr::And(
-            Box::new(parse_condition(
-                &source[..index],
-                target,
-                getters,
-                expanding,
-            )),
-            Box::new(parse_condition(
-                &source[index + 2..],
-                target,
-                getters,
-                expanding,
-            )),
-        );
-    }
-    if let Some(operand) = source.strip_prefix('!') {
-        return BoolExpr::Not(Box::new(parse_condition(
-            operand, target, getters, expanding,
-        )));
-    }
-
-    if let Some(known) = known_condition(source, target) {
-        return known;
-    }
-    if let Some(getter) = getters.get(source)
-        && expanding.insert(source.to_owned())
-    {
-        let expression = parse_condition(getter, target, getters, expanding);
-        expanding.remove(source);
-        return expression;
-    }
-    BoolExpr::Atom(source.to_owned())
-}
-
-fn strip_outer_parentheses(mut source: &str) -> &str {
-    loop {
-        if !source.starts_with('(') || !source.ends_with(')') {
-            return source;
-        }
-        if matching_delimiter(source, 0, b'(', b')') != Some(source.len() - 1) {
-            return source;
-        }
-        source = source[1..source.len() - 1].trim();
-    }
-}
-
-fn top_level_operator(source: &str, operator: &str) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let operator = operator.as_bytes();
-    let mut depth = 0usize;
-    let mut index = 0usize;
-    while index + operator.len() <= bytes.len() {
-        match bytes[index] {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => depth = depth.saturating_sub(1),
-            _ if depth == 0 && bytes[index..].starts_with(operator) => return Some(index),
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
 fn enclosing_braces(source: &str, offset: usize) -> Vec<usize> {
     let mut stack = Vec::new();
     for (index, byte) in source.as_bytes()[..offset].iter().enumerate() {
@@ -1123,8 +738,6 @@ static SIMPLE_TARGET: LazyLock<Regex> =
 static IF_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bif\s*\(").unwrap());
 static FOR_HEADER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfor\s*\([^{}]*\)").unwrap());
 static FOR_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfor\s*\(").unwrap());
-static CLASS_START: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bclass\s+[A-Za-z_]\w*[^{;]*\{").unwrap());
 static EXITING_STATEMENT_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:return\b|break(?:\s+\w+)?\s*;|continue(?:\s+\w+)?\s*;|throw\b)").unwrap()
 });
@@ -1132,160 +745,6 @@ static EXITING_STATEMENT_END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:return\b[^;]*;|break(?:\s+\w+)?\s*;|continue(?:\s+\w+)?\s*;|throw\b[^;]*;)\s*$")
         .unwrap()
 });
-static EXPRESSION_GETTER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?:bool\s+)?get\s+([A-Za-z_]\w*)\s*=>\s*([^;]+);").unwrap());
-static BLOCK_GETTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)\b(?:bool\s+)?get\s+([A-Za-z_]\w*)\s*\{\s*return\s+([^;]+);\s*\}").unwrap()
-});
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    #[test]
-    fn reports_unsafe_assertions_but_accepts_whole_match_access() {
-        let fixture = Fixture::new([(
-            "lib/matches.dart",
-            "String unsafe(String? value) => value!;\nString whole(Match match) => match.group(0)!;\nString optionalWhole(Match? match) => match?.group(0)!;\nString capture(Match match) => match.group(1)!;\nbool check(String? value) => value != null;\nbool absent(String? value) => value == null || !value.isEmpty;",
-        )]);
-
-        assert_eq!(lines(&fixture), vec![1, 4]);
-    }
-
-    #[test]
-    fn accepts_map_lookups_while_iterating_matching_keys() {
-        let fixture = Fixture::new([(
-            "lib/null_assertions.dart",
-            "String unsafe(Map<String, String> values, String key) => values[key]!;\nList<int> safe(Map<String, String> values) {\n  final output = <int>[];\n  for (final key in values.keys.toList()..sort()) {\n    output.add(values[key]!.length);\n  }\n  return <int>[\n    for (final key in values.keys) values[key]!.length,\n  ];\n}",
-        )]);
-
-        assert_eq!(lines(&fixture), vec![1]);
-    }
-
-    #[test]
-    fn accepts_matching_presence_guards_only() {
-        let fixture = Fixture::new([(
-            "lib/config.dart",
-            "String? guarded(Map<String, String> values, String key, String other) {\n  if (!values.containsKey(key)) return null;\n  final String found = values[key]!;\n  if (values.containsKey(other)) return found + values[key]!;\n  return found + values[other]!;\n}",
-        )]);
-
-        assert_eq!(lines(&fixture), vec![5]);
-    }
-
-    #[test]
-    fn recognizes_local_flow_guards_and_getter_conditions() {
-        let fixture = Fixture::new([(
-            "lib/null_assertions.dart",
-            "class Gesture {\n  (int, int)? _start;\n  bool _cancelled = false;\n\n  bool get active => _start != null && !_cancelled;\n\n  int preview() {\n    if (!active) return 0;\n    return _start!.$1;\n  }\n\n  int unsafePreview() => _start!.$1;\n}\n\nString guardedBranch(String? item, bool erase) {\n  if (item == null && !erase) return 'none';\n  final behavior = erase ? 'erase' : item!.toUpperCase();\n  if (behavior == 'paint' && !erase) return item!;\n  return behavior;\n}\n\nvoid immediateGuard(Holder holder) {\n  if (holder.value != null) consume(holder.value!);\n}\n\nString incompleteGuard(String? value, bool enabled) {\n  if (value == null && enabled) return 'none';\n  return value!;\n}\n\nString invalidatedGuard(String? value) {\n  if (value == null) return 'none';\n  value = null;\n  return value!;\n}",
-        )]);
-
-        assert_eq!(lines(&fixture), vec![12, 28, 34]);
-    }
-
-    #[test]
-    fn accepts_multiline_property_short_circuit_guards() {
-        let source = "void visit(Field field) {\n  if (!field.isStatic &&\n      field.getter != null &&\n      (field.getter!.isAbstract || !field.getter!.isOriginDeclaration)) {\n    use(field);\n  }\n}";
-        let assertion = source.find("field.getter!").unwrap() + "field.getter".len();
-        assert!(lexically_proven_non_null(source, assertion, "field.getter"));
-        let fixture = Fixture::new([("lib/guard.dart", source)]);
-        assert!(lines(&fixture).is_empty());
-    }
-
-    #[test]
-    fn applies_getter_guards_across_repeated_conditions() {
-        let source = "class Field {\n  Element element;\n  bool get isSerializable =>\n      element.getter != null && element.getter!.isAbstract;\n  void validate() {\n    if (isSerializable && element.getter!.returnType.isFunction) return;\n    if (isSerializable &&\n        element.getter!.returnType.isRecord) return;\n  }\n}";
-        let fixture = Fixture::new([("lib/field.dart", source)]);
-        assert!(lines(&fixture).is_empty());
-    }
-
-    #[test]
-    fn uses_short_circuit_conditions_for_right_hand_assertions() {
-        let fixture = Fixture::new([(
-            "lib/short_circuit.dart",
-            "bool safe(String? value) => value != null && value!.isNotEmpty;\nbool safeMulti(Holder guard) {\n  final bool exits = guard.value != null &&\n      use(guard.value!);\n  return exits;\n}\nbool unsafe(String? value, bool enabled) => enabled && value!.isNotEmpty;",
-        )]);
-
-        assert_eq!(lines(&fixture), vec![7]);
-    }
-
-    #[test]
-    fn accepts_multiline_short_circuit_in_nested_calls() {
-        let source = "void analyze(IfStatement guard) {\n  final bool thenExits = alwaysExits(guard.thenStatement);\n  final bool elseExits =\n      guard.elseStatement != null &&\n      alwaysExits(guard.elseStatement!);\n}";
-        let fixture = Fixture::new([("lib/analyzer.dart", source)]);
-
-        assert!(lines(&fixture).is_empty());
-    }
-
-    #[test]
-    fn accepts_multiline_ternary_and_interpolation_guards() {
-        let fixture = Fixture::new([(
-            "lib/ternaries.dart",
-            r#"String render(String? value, String? other) {
-  final direct = value != null
-      ? value!.length
-      : 0;
-  final inverse = value == null
-      ? 0
-      : value!.length;
-  final nested = value == null
-      ? other == null
-          ? 0
-          : other!.length
-      : value!.length;
-  final text =
-      '${value != null ? value!.length : 0} ${other != null ? other!.length : 0}';
-  if (other == null) return text;
-  return '$text ${other!.length}';
-}
-int unsafe(String? value) => value!.length;"#,
-        )]);
-
-        assert_eq!(lines(&fixture), vec![18]);
-    }
-
-    #[test]
-    fn handles_interpolation_guards_without_crossing_argument_boundaries() {
-        let fixture = Fixture::new([(
-            "lib/interpolation.dart",
-            "bool safe(File? workspace) {\n  return workspace != null &&\n      File('${workspace!.path}.requested').existsSync();\n}\n\nvoid unsafe(File? workspace) {\n  assert(\n    workspace == null || workspace.path.isEmpty,\n    'invalid ${workspace!.path}',\n  );\n}",
-        )]);
-
-        assert_eq!(lines(&fixture), vec![9]);
-    }
-
-    #[test]
-    fn finds_the_start_of_nested_postfix_chains() {
-        let source = "préfixe?.items[index](argument).name";
-
-        assert_eq!(postfix_operand_start(source, source.len()), 0);
-        assert!(source.is_char_boundary(postfix_operand_start(source, source.len())));
-    }
-
-    fn lines(fixture: &Fixture) -> Vec<usize> {
-        analyze(&fixture.context())
-            .into_iter()
-            .map(|finding| finding.line)
-            .collect()
-    }
-
-    struct Fixture {
-        sources: BTreeMap<String, String>,
-    }
-
-    impl Fixture {
-        fn new<const N: usize>(sources: [(&str, &str); N]) -> Self {
-            Self {
-                sources: sources
-                    .into_iter()
-                    .map(|(path, source)| (path.to_owned(), source.to_owned()))
-                    .collect(),
-            }
-        }
-
-        fn context(&self) -> SourceAnalysisContext<'_> {
-            SourceAnalysisContext::unchanged(&self.sources)
-        }
-    }
-}
+mod tests;

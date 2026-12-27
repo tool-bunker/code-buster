@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::dart_core_rules::mask_comments_preserving_strings;
+use crate::languages::dart::comments::mask_comments_preserving_strings;
 use crate::source_analysis_context::SourceAnalysisContext;
 
 pub struct DartSourceIndex<'a> {
