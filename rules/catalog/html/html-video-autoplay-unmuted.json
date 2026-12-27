@@ -22,7 +22,7 @@
   "packs": [
     "html"
   ],
-  "implementation": "src/languages/html/rules.rs",
+  "implementation": "src/languages/html/rules/media.rs",
   "languages": [
     "html"
   ],

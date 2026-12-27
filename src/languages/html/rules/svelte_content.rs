@@ -1,4 +1,4 @@
-use super::super::delegated::public_default;
+use super::super::props::public_default;
 use super::super::{empty_tag_end, native_void};
 use super::{
     MarkupTag, MarkupTagScanner, attributes, identifier, mask_html_comments, mask_html_raw_text,

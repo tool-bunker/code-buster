@@ -28,6 +28,8 @@ mod imports;
 pub(super) use imports::ComponentResolver;
 #[path = "svelte_delegated.rs"]
 mod delegated;
+#[path = "svelte_props.rs"]
+mod props;
 #[path = "svelte_wrappers.rs"]
 mod wrappers;
 pub(super) use wrappers::ProjectLabels;
