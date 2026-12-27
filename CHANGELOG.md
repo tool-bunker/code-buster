@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Dart logging, process and path checks distinguish actual argument values
+  from comments, raw strings, escaped dollar signs and literal examples.
+  They still check both simple and braced string interpolation.
+- Dart SQL checks skip bound parameter values and direct callbacks passed to
+  methods such as `execute`. They still flag dynamic SQL in query text and
+  named fragments such as `where` and `orderBy`.
+- Shell reviews skip fixed optional flags such as `${verbose:+--verbose}`
+  under ordinary word splitting. A standalone `# shellcheck disable=SC2086`
+  applies to the next simple command. Later unsafe expansions and recursive
+  deletion checks remain eligible for review.
 - JavaScript and TypeScript reviews reuse assignment and declaration
   lookups in files with repeated JSON parsing or JSX HTML insertion.
 - JSX HTML reviews follow complete DOMPurify results through simple

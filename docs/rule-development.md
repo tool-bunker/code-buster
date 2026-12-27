@@ -268,7 +268,26 @@ progress messages must show the committed count before the list length and
 include the caught error. Unsupported interpolations keep the await advice,
 even when the rest of the message supports the committed-prefix contract.
 
+### Dart argument evidence
+
+Use the Dart scanner to retain executable argument text, simple interpolation
+and braced expressions. Keep comments, raw string contents and escaped dollar
+signs out of identifier evidence. In `"$name.field"`, only `name` is evaluated.
+SQL checks consider the first positional argument and named query fragments.
+An `execute` callback can contain unrelated strings. Analyze SQL calls within
+the callback independently. Bound values such as `whereArgs` carry data.
+Check both `dart-sql-interpolation` and `sql-inline-string-concat` for
+single-line calls. The shared rule also reviews SQL assignments.
+
 ### Declaration status and resource ownership
+
+`shell-unquoted-expansion` recognizes a standalone ShellCheck disable list
+containing `SC2086` for the next simple logical command. Blank lines and other
+comments do not consume the directive. Keep compound commands with visible
+`;`, `&` or `|` eligible. A fixed optional flag such as `${verbose:+--verbose}`
+is exempt only as a whole word before any unquoted `IFS` reference. Dynamic
+replacements, multiple words and globs still need review. Neither exception
+affects recursive deletion checks or consumes the first reportable expansion.
 
 `shell-declaration-masks-status` reports direct command substitutions in variable
 declarations, not literal or arithmetic-only assignments. It groups repeated
