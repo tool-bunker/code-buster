@@ -180,29 +180,28 @@ fn csharp_method_name(signature: &str) -> Option<String> {
             index += 1;
         }
         let name = &signature[start..index];
-        if is_csharp_non_method_name(name) {
-            continue;
-        }
-        let mut cursor = skip_ascii_whitespace(bytes, index, body);
-        if bytes.get(cursor) == Some(&b'<') {
-            let Some(generic_end) = matching_delimiter(signature, cursor, b'<', b'>') else {
-                continue;
-            };
-            cursor = skip_ascii_whitespace(bytes, generic_end + 1, body);
-        }
-        if bytes.get(cursor) != Some(&b'(') {
-            continue;
-        }
-        let Some(parameters_end) = matching_delimiter(signature, cursor, b'(', b')') else {
-            continue;
-        };
-        if parameters_end < body
-            && is_csharp_declaration_suffix(&signature[parameters_end + 1..body])
+        if !is_csharp_non_method_name(name)
+            && csharp_parameters_end(signature, index, body).is_some_and(|end| {
+                end < body && is_csharp_declaration_suffix(&signature[end + 1..body])
+            })
         {
             return Some(name.to_owned());
         }
     }
     None
+}
+
+fn csharp_parameters_end(signature: &str, index: usize, body: usize) -> Option<usize> {
+    let bytes = signature.as_bytes();
+    let mut cursor = skip_ascii_whitespace(bytes, index, body);
+    if bytes.get(cursor) == Some(&b'<') {
+        let generic_end = matching_delimiter(signature, cursor, b'<', b'>')?;
+        cursor = skip_ascii_whitespace(bytes, generic_end + 1, body);
+    }
+    if bytes.get(cursor) != Some(&b'(') {
+        return None;
+    }
+    matching_delimiter(signature, cursor, b'(', b')')
 }
 
 fn skip_ascii_whitespace(bytes: &[u8], mut index: usize, end: usize) -> usize {

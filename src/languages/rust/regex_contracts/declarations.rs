@@ -6,69 +6,16 @@ use std::sync::Arc;
 impl Analyzer<'_> {
     pub(super) fn collect_value_declarations(&mut self) {
         for (declaration, token) in self.parsed.tokens.iter().enumerate() {
-            if token.is_ident("let") {
-                self.collect_let_declaration(declaration);
-            } else if token.is_ident("static") || token.is_ident("const") {
-                self.collect_item_declaration(declaration);
+            if token.is_ident("let") || token.is_ident("static") || token.is_ident("const") {
+                self.collect_value_declaration(declaration);
             }
         }
     }
 
-    fn collect_let_declaration(&mut self, declaration: usize) {
+    fn collect_value_declaration(&mut self, declaration: usize) {
         let tokens = &self.parsed.tokens;
-        if declaration > 0
-            && !(tokens[declaration - 1].is_symbol(b'{')
-                || tokens[declaration - 1].is_symbol(b';')
-                || tokens[declaration - 1].is_symbol(b'}'))
-        {
-            return;
-        }
-
-        let mut name_index = declaration + 1;
-        if tokens
-            .get(name_index)
-            .is_some_and(|token| token.is_ident("mut"))
-        {
-            name_index += 1;
-        }
-        let Some(name) = tokens
-            .get(name_index)
-            .and_then(Token::identifier)
-            .map(ToOwned::to_owned)
-        else {
-            return;
-        };
-        if !tokens
-            .get(name_index + 1)
-            .is_some_and(|token| token.is_symbol(b':') || token.is_symbol(b'='))
-        {
-            return;
-        }
-        let Some(semicolon) = self.find_statement_semicolon(name_index + 1) else {
-            return;
-        };
-        let Some(equals) = self.find_top_level_symbol(name_index + 1, semicolon, b'=') else {
-            return;
-        };
-        let scope_id = self.parsed.scope_at(tokens[declaration].start);
-        let value = self.regex_value_from_initializer(equals + 1, semicolon);
-        self.add_binding(&name, tokens[semicolon].end, scope_id, value);
-    }
-
-    fn collect_item_declaration(&mut self, declaration: usize) {
-        let tokens = &self.parsed.tokens;
-        let mut name_index = declaration + 1;
-        if tokens
-            .get(name_index)
-            .is_some_and(|token| token.is_ident("mut"))
-        {
-            name_index += 1;
-        }
-        let Some(name) = tokens
-            .get(name_index)
-            .and_then(Token::identifier)
-            .map(ToOwned::to_owned)
-        else {
+        let local = tokens[declaration].is_ident("let");
+        let Some((name_index, name)) = declaration_name(tokens, declaration, local) else {
             return;
         };
         let Some(semicolon) = self.find_statement_semicolon(name_index + 1) else {
@@ -79,8 +26,13 @@ impl Analyzer<'_> {
         };
         let scope_id = self.parsed.scope_at(tokens[declaration].start);
         let value = self.regex_value_from_initializer(equals + 1, semicolon);
-        let start = self.parsed.scopes[scope_id].open;
-        self.add_binding(&name, start, scope_id, value);
+        // Local bindings become visible after initialization. Items cover the entire scope.
+        let start = if local {
+            tokens[semicolon].end
+        } else {
+            self.parsed.scopes[scope_id].open
+        };
+        self.add_binding(name, start, scope_id, value);
     }
 
     fn regex_value_from_initializer(&self, start: usize, end: usize) -> BindingValue {
@@ -281,4 +233,26 @@ impl Analyzer<'_> {
                 .is_some_and(|token| token.is_symbol(b'(')))
         .then_some(start + 3)
     }
+}
+
+fn declaration_name<'a>(
+    tokens: &'a [Token<'_>],
+    declaration: usize,
+    local: bool,
+) -> Option<(usize, &'a str)> {
+    if local
+        && declaration > 0
+        && !matches!(tokens[declaration - 1].symbol(), Some(b'{' | b';' | b'}'))
+    {
+        return None;
+    }
+    let mut index = declaration + 1;
+    if tokens.get(index)?.is_ident("mut") {
+        index += 1;
+    }
+    let name = tokens.get(index)?.identifier()?;
+    if local && !matches!(tokens.get(index + 1)?.symbol(), Some(b':' | b'=')) {
+        return None;
+    }
+    Some((index, name))
 }

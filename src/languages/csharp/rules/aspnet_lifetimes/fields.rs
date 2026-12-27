@@ -17,7 +17,7 @@ pub(super) fn request_field_origins<'a>(
         .map(|method| (method, method.name == class.name))
         .filter(|&(_, constructor)| constructor || controller)
     {
-        let mut parameter_types = None;
+        let parameter_types = std::cell::LazyCell::new(|| parameters(method.parameters));
         let body_start = method.open + 1;
         let body = &source.code[body_start..method.close];
         let scope = FieldWriteScope {
@@ -28,21 +28,14 @@ pub(super) fn request_field_origins<'a>(
         };
         let writes = FIELD_ASSIGNMENT
             .captures_iter(body)
-            .filter_map(|capture| FieldWrite::own_field(capture, body, fields));
+            .filter_map(|capture| FieldWrite::own_field(capture, body, fields))
+            .filter(|write| {
+                write.has_request_origin(source, scope, fields, &parameter_types)
+                    && write.resolves_here(body, &parameter_types)
+            });
         for write in writes {
-            let parameters = parameter_types.get_or_insert_with(|| parameters(method.parameters));
-            if !write.has_request_origin(source, scope, fields, parameters)
-                || !write.resolves_here(body, parameters)
-            {
-                continue;
-            }
             if constructor && write.via_accessor {
-                state.add(
-                    "aspnet-cached-http-context",
-                    line_at(source.code, body_start + write.span.start()),
-                    &format!("Constructor caches {}.HttpContext in field {}; retain IHttpContextAccessor and read HttpContext only during the request.", write.root, write.field),
-                    false,
-                );
+                write.report_cached_context(state, source.code, body_start);
             }
             if controller {
                 request_scoped.insert(write.field);
@@ -88,6 +81,15 @@ impl<'a> FieldWrite<'a> {
             explicit_this: capture.get(1).is_some(),
             via_accessor: capture.get(4).is_some(),
         })
+    }
+
+    fn report_cached_context(&self, state: &mut State<'_>, code: &str, body_start: usize) {
+        state.add(
+            "aspnet-cached-http-context",
+            line_at(code, body_start + self.span.start()),
+            &format!("Constructor caches {}.HttpContext in field {}; retain IHttpContextAccessor and read HttpContext only during the request.", self.root, self.field),
+            false,
+        );
     }
 
     fn has_request_origin(

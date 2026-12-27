@@ -42,7 +42,7 @@ use performance::{
 use regex::Regex;
 use secrets::analyze_hardcoded_secrets;
 use simple::analyze_simple_rules;
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -100,22 +100,13 @@ pub fn analyze_profiled(
     selected: Option<&str>,
 ) -> RustAnalysisOutput {
     let sources = context.sources();
-    let mut findings = Vec::new();
+    let mut rules = RuleRun {
+        selected,
+        collect_timings,
+        findings: Vec::new(),
+        durations: BTreeMap::new(),
+    };
     let mut shared_durations = BTreeMap::new();
-    let mut rule_durations = BTreeMap::new();
-    macro_rules! run {
-        ($name:literal, $ids:pat, $analysis:expr) => {
-            if matches!(selected, None | Some($ids)) {
-                if collect_timings {
-                    let started = Instant::now();
-                    $analysis;
-                    record_duration(&mut rule_durations, $name, started);
-                } else {
-                    $analysis;
-                }
-            }
-        };
-    }
     let started = collect_timings.then(Instant::now);
     let scope_index = RustScopeIndex::new(functions);
     let inherited_unsafe_policy = matches!(selected, None | Some("rust-undocumented-unsafe-block"))
@@ -123,10 +114,10 @@ pub fn analyze_profiled(
     if let Some(started) = started {
         record_duration(&mut shared_durations, "rust-scope-index", started);
     }
-    run!(
+    rules.run(
         "rust-object-soup",
-        "rust-object-soup" | "rust-repeated-dynamic-map-shape",
-        { findings.extend(object_soup_rules::rust(functions)) }
+        &["rust-object-soup", "rust-repeated-dynamic-map-shape"],
+        |findings| findings.extend(object_soup_rules::rust(functions)),
     );
     let mut test_modules = BTreeMap::new();
     for (path, source) in sources.iter().filter(|(path, _)| path.ends_with(".rs")) {
@@ -141,114 +132,172 @@ pub fn analyze_profiled(
         if let Some(started) = started {
             record_duration(&mut shared_durations, "rust-file-index", started);
         }
-        analyze_simple_rules(
+        analyze_file_rules(
+            &mut rules,
             path,
             &file,
-            &mut findings,
-            collect_timings,
-            &mut rule_durations,
-            selected,
+            inherited_unsafe_policy
+                .as_ref()
+                .is_some_and(|paths| paths.contains(path)),
         );
-        run!("rust-hardcoded-secrets", "rust-hardcoded-secret", {
-            analyze_hardcoded_secrets(path, &file, &mut findings)
-        });
-        run!("rust-unsafe-blocks", "rust-undocumented-unsafe-block", {
-            analyze_unsafe_blocks(
-                path,
-                &file,
-                inherited_unsafe_policy
-                    .as_ref()
-                    .is_some_and(|paths| paths.contains(path)),
-                &mut findings,
-            )
-        });
-        run!("rust-static-mut", "rust-static-mut", {
-            analyze_static_mut(path, &file, &mut findings)
-        });
-        run!("rust-raw-ownership", "rust-raw-ownership-reconstruction", {
-            analyze_raw_ownership(path, &file, &mut findings)
-        });
-        run!("rust-impl-into", "rust-impl-into-instead-of-from", {
-            analyze_impl_into(path, &file, &mut findings)
-        });
-        run!("rust-manual-send-sync", "rust-manual-send-sync-impl", {
-            analyze_manual_send_sync(path, &file, &mut findings)
-        });
-        run!("rust-shell-command", "rust-command-shell", {
-            analyze_shell_commands(path, &file, &mut findings)
-        });
-        run!("rust-ffi-panic", "rust-panic-across-ffi-boundary", {
-            analyze_ffi_panics(path, &file, &mut findings)
-        });
-        run!("rust-async-blocking", "rust-blocking-call-in-async", {
-            analyze_async_blocking(path, &file, &mut findings)
-        });
-        run!("rust-lock-across-await", "rust-sync-lock-across-await", {
-            analyze_sync_lock_across_await(path, &file, &mut findings)
-        });
-        let loops = OnceCell::new();
-        run!("rust-loop-performance", "rust-regex-created-in-loop", {
-            let loops = loops.get_or_init(|| rust_loops(&file));
-            analyze_loop_regex(path, &file, loops, &mut findings)
-        });
-        run!("rust-loop-performance", "rust-linear-membership-in-loop", {
-            let loops = loops.get_or_init(|| rust_loops(&file));
-            analyze_loop_membership(path, &file, loops, scope_index.linear(path), &mut findings)
-        });
-        run!("rust-loop-performance", "rust-vec-front-removal-in-loop", {
-            let loops = loops.get_or_init(|| rust_loops(&file));
-            analyze_loop_front_removal(path, &file, loops, scope_index.linear(path), &mut findings)
-        });
-        run!(
-            "rust-loop-performance",
-            "rust-vec-front-insertion-in-loop",
-            {
-                let loops = loops.get_or_init(|| rust_loops(&file));
-                analyze_loop_front_insertion(
-                    path,
-                    &file,
-                    loops,
-                    scope_index.linear(path),
-                    &mut findings,
-                )
-            }
-        );
-        run!("rust-loop-performance", "rust-chars-nth-in-loop", {
-            let loops = loops.get_or_init(|| rust_loops(&file));
-            analyze_loop_chars_nth(path, &file, loops, &mut findings)
-        });
-        run!(
-            "rust-loop-performance",
-            "rust-unbuffered-file-write-in-loop",
-            {
-                let loops = loops.get_or_init(|| rust_loops(&file));
-                file_buffering::analyze(path, &file, loops, &mut findings)
-            }
-        );
-        run!("rust-map-double-lookup", "rust-map-double-lookup", {
-            analyze_map_double_lookup(path, &file, scope_index.maps(path), &mut findings)
-        });
-        run!("rust-format-allocation", "rust-format-append", {
-            analyze_format_append(path, &file, scope_index.strings(path), &mut findings)
-        });
-        run!("rust-format-allocation", "rust-format-collect", {
-            analyze_format_collect(path, &file, &mut findings)
-        });
-        run!("rust-unbounded-channel", "rust-unbounded-channel", {
-            analyze_unbounded_channels(path, &file, &mut findings)
-        });
+        analyze_performance_rules(&mut rules, path, &file, &scope_index);
     }
-    findings.retain(|finding| {
+    rules.findings.retain(|finding| {
         !matches!(
             finding.code.as_str(),
             "rust-panic-macro" | "rust-expect" | "rust-unwrap"
         ) || test_modules.get(&finding.path) != Some(&true)
     });
     RustAnalysisOutput {
-        findings,
+        findings: rules.findings,
         shared_durations_microseconds: shared_durations,
-        rule_durations_microseconds: rule_durations,
+        rule_durations_microseconds: rules.durations,
     }
+}
+
+struct RuleRun<'a> {
+    selected: Option<&'a str>,
+    collect_timings: bool,
+    findings: Vec<Finding>,
+    durations: BTreeMap<String, u128>,
+}
+
+impl RuleRun<'_> {
+    fn run(&mut self, label: &str, ids: &[&str], analyze: impl FnOnce(&mut Vec<Finding>)) {
+        if self.selected.is_some_and(|id| !ids.contains(&id)) {
+            return;
+        }
+        let started = self.collect_timings.then(Instant::now);
+        analyze(&mut self.findings);
+        if let Some(started) = started {
+            record_duration(&mut self.durations, label, started);
+        }
+    }
+}
+
+fn analyze_file_rules(
+    rules: &mut RuleRun<'_>,
+    path: &str,
+    file: &RustFile<'_>,
+    inherited_unsafe_policy: bool,
+) {
+    analyze_simple_rules(
+        path,
+        file,
+        &mut rules.findings,
+        rules.collect_timings,
+        &mut rules.durations,
+        rules.selected,
+    );
+    rules.run(
+        "rust-hardcoded-secrets",
+        &["rust-hardcoded-secret"],
+        |findings| analyze_hardcoded_secrets(path, file, findings),
+    );
+    rules.run(
+        "rust-unsafe-blocks",
+        &["rust-undocumented-unsafe-block"],
+        |findings| analyze_unsafe_blocks(path, file, inherited_unsafe_policy, findings),
+    );
+    rules.run("rust-static-mut", &["rust-static-mut"], |findings| {
+        analyze_static_mut(path, file, findings)
+    });
+    rules.run(
+        "rust-raw-ownership",
+        &["rust-raw-ownership-reconstruction"],
+        |findings| analyze_raw_ownership(path, file, findings),
+    );
+    rules.run(
+        "rust-impl-into",
+        &["rust-impl-into-instead-of-from"],
+        |findings| analyze_impl_into(path, file, findings),
+    );
+    rules.run(
+        "rust-manual-send-sync",
+        &["rust-manual-send-sync-impl"],
+        |findings| analyze_manual_send_sync(path, file, findings),
+    );
+    rules.run("rust-shell-command", &["rust-command-shell"], |findings| {
+        analyze_shell_commands(path, file, findings)
+    });
+    rules.run(
+        "rust-ffi-panic",
+        &["rust-panic-across-ffi-boundary"],
+        |findings| analyze_ffi_panics(path, file, findings),
+    );
+    rules.run(
+        "rust-async-blocking",
+        &["rust-blocking-call-in-async"],
+        |findings| analyze_async_blocking(path, file, findings),
+    );
+    rules.run(
+        "rust-lock-across-await",
+        &["rust-sync-lock-across-await"],
+        |findings| analyze_sync_lock_across_await(path, file, findings),
+    );
+}
+
+fn analyze_performance_rules(
+    rules: &mut RuleRun<'_>,
+    path: &str,
+    file: &RustFile<'_>,
+    scope_index: &RustScopeIndex<'_>,
+) {
+    let loops = LazyCell::new(|| rust_loops(file));
+    rules.run(
+        "rust-loop-performance",
+        &["rust-regex-created-in-loop"],
+        |findings| analyze_loop_regex(path, file, &loops, findings),
+    );
+    rules.run(
+        "rust-loop-performance",
+        &["rust-linear-membership-in-loop"],
+        |findings| analyze_loop_membership(path, file, &loops, scope_index.linear(path), findings),
+    );
+    rules.run(
+        "rust-loop-performance",
+        &["rust-vec-front-removal-in-loop"],
+        |findings| {
+            analyze_loop_front_removal(path, file, &loops, scope_index.linear(path), findings)
+        },
+    );
+    rules.run(
+        "rust-loop-performance",
+        &["rust-vec-front-insertion-in-loop"],
+        |findings| {
+            analyze_loop_front_insertion(path, file, &loops, scope_index.linear(path), findings)
+        },
+    );
+    rules.run(
+        "rust-loop-performance",
+        &["rust-chars-nth-in-loop"],
+        |findings| analyze_loop_chars_nth(path, file, &loops, findings),
+    );
+    rules.run(
+        "rust-loop-performance",
+        &["rust-unbuffered-file-write-in-loop"],
+        |findings| file_buffering::analyze(path, file, &loops, findings),
+    );
+    rules.run(
+        "rust-map-double-lookup",
+        &["rust-map-double-lookup"],
+        |findings| analyze_map_double_lookup(path, file, scope_index.maps(path), findings),
+    );
+    rules.run(
+        "rust-format-allocation",
+        &["rust-format-append"],
+        |findings| analyze_format_append(path, file, scope_index.strings(path), findings),
+    );
+    rules.run(
+        "rust-format-allocation",
+        &["rust-format-collect"],
+        |findings| analyze_format_collect(path, file, findings),
+    );
+    rules.run(
+        "rust-unbounded-channel",
+        &["rust-unbounded-channel"],
+        |findings| analyze_unbounded_channels(path, file, findings),
+    );
 }
 
 fn record_duration(durations: &mut BTreeMap<String, u128>, name: &str, started: Instant) {

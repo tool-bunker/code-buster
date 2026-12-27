@@ -172,17 +172,15 @@ pub(crate) fn python_body_lines<'a>(
         }
         depth = update_delimiter_depth(line, depth);
         if body.is_none() && depth == 0 {
-            // An inline suite belongs to the helper too. Include its line
-            // so the enclosing function cannot inherit its boundary calls.
-            body = Some(if trimmed.ends_with(':') {
-                index + 1
-            } else if trimmed.contains(':') {
-                index
-            } else {
-                return None;
-            });
+            body = Some(python_suite_start(trimmed, index)?);
         }
         end = index + 1;
     }
     Some((name, body?..end))
+}
+
+// Include an inline suite so the enclosing function cannot inherit its calls.
+fn python_suite_start(header_end: &str, index: usize) -> Option<usize> {
+    let (_, suite) = header_end.rsplit_once(':')?;
+    Some(if suite.is_empty() { index + 1 } else { index })
 }

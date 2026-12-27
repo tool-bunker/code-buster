@@ -182,115 +182,159 @@ fn source_findings(
     package_script_entrypoint: bool,
     html_helpers: &mut jsx_inner_html::Helpers<'_>,
 ) -> Vec<Finding> {
-    let tooling = is_tooling_source(path);
-    let command_line = package_script_entrypoint || is_node_command_line(source);
-    let typescript = is_typescript(path);
-    let raw_lines = source.split('\n').collect::<Vec<_>>();
-    let uncommented_source = without_comments(source);
-    let uncommented_lines = uncommented_source.split('\n').collect::<Vec<_>>();
-    let code_source = without_template_literals(&uncommented_source);
-    let code_lines = code_source.split('\n').collect::<Vec<_>>();
-    let sink_source = without_string_literal_text(&uncommented_source);
-    let sink_lines = sink_source.split('\n').collect::<Vec<_>>();
-    let syntax_source = mask_javascript_strings_and_comments(source);
-    let syntax_lines = syntax_source.split('\n').collect::<Vec<_>>();
-    // Type assertions can execute inside template expressions. Keep their
-    // positions without exposing template prose or changing loop scope.
-    let interpolated = (typescript && source.contains("${"))
-        .then(|| mask_javascript_strings_and_comments_with_interpolations(source));
-    let type_lines = interpolated
-        .as_ref()
-        .map(|code| code.split('\n').collect::<Vec<_>>());
-    let type_lines = type_lines.as_deref().unwrap_or(&syntax_lines);
-    let runtime_source = mask_javascript_strings_and_comments(&sink_source);
-    let runtime_lines = runtime_source.split('\n').collect::<Vec<_>>();
-    let comment_source = source_comments(source, &uncommented_source);
-    let comment_lines = comment_source.split('\n').collect::<Vec<_>>();
-    let console_suppressions = eslint_no_console_suppressions(&comment_source, &comment_lines);
-    let deno_suppressions = deno_lint_suppressions(&comment_lines, &syntax_lines);
+    let text = SourceText::new(path, source, package_script_entrypoint);
+    let syntax_lines = text.syntax.split('\n').collect::<Vec<_>>();
     let scopes = scopes_by_line(&syntax_lines);
-    let performance = PerformanceFacts::from_source(
-        source,
-        &uncommented_source,
-        &syntax_source,
-        &scopes.inside_loop,
-    );
-    let event_waits = imported_event_waits(&uncommented_source, &syntax_source);
-    let sequential_awaits = loop_waits::sequential_await_lines(source, &syntax_source);
-    let json_recovery_required =
-        !tooling && !is_test_harness_source(path, &uncommented_source, &syntax_source);
-    let json = json_parsing::parse_lines(
-        &runtime_source,
-        &runtime_lines,
-        json_recovery_required,
-        &uncommented_source,
-        &syntax_source,
-    );
+    let performance =
+        PerformanceFacts::from_source(source, &text.uncommented, &text.syntax, &scopes.inside_loop);
     let mut findings = Vec::new();
     jsx_inner_html::analyze(
         path,
-        &uncommented_source,
-        &sink_source,
+        &text.uncommented,
+        &text.sink,
         html_helpers,
         &mut findings,
     );
-    findings.extend(async_foreach_findings(path, &sink_source));
-    findings.extend(child_process_shell_findings(path, &uncommented_source));
+    findings.extend(async_foreach_findings(path, &text.sink));
+    findings.extend(child_process_shell_findings(path, &text.uncommented));
     performance.collect_source_findings(
         path,
-        &sink_source,
-        &uncommented_source,
+        &text.sink,
+        &text.uncommented,
         &scopes.inside_loop,
         &mut findings,
     );
-
-    for index in 0..raw_lines.len() {
-        let stripped_code = strip_literals(code_lines[index]);
-        let stripped_sink = strip_literals(sink_lines[index]);
-        let mut line_policy = style_policy;
-        line_policy.merge(deno_suppressions[index]);
-        line_policy.suppress_console |= console_suppressions[index];
-        let line = SourceLine {
-            path,
-            raw: raw_lines[index],
-            line: stripped_code.trim(),
-            syntax_line: syntax_lines[index].trim(),
-            syntax_source: &syntax_source,
-            runtime_line: runtime_lines[index].trim(),
-            sink_line: stripped_sink.trim(),
-            uncommented_line: uncommented_lines[index],
-            code_line: code_lines[index],
-            uncommented_lines: &uncommented_lines,
-            code_lines: &code_lines,
-            sink_lines: &sink_lines,
-            index,
-            inside_loop: scopes.inside_loop[index],
-            iteration_item: scopes.iteration_item[index],
-            sequential_loop: scopes.sequential_loop[index],
-            event_wait: syntax_lines[index]
-                .trim()
-                .strip_prefix("await ")
-                .and_then(|expression| CALL_EXPRESSION.captures(expression))
-                .is_some_and(|call| {
-                    call.get(0).is_some_and(|whole| whole.start() == 0)
-                        && call.get(2).is_none()
-                        && event_waits.contains_key(&call[1])
-                }),
-            sequential_await: sequential_awaits.contains(&index),
-            inside_async: scopes.inside_async[index],
-            tooling,
-            json: &json,
-            command_line,
-            typescript,
-        };
-        analyze_style(&line, type_lines, line_policy, &mut findings);
-        analyze_execution_sinks(&line, &mut findings);
-        analyze_async_usage(&line, &mut findings);
-        analyze_hardcoded_secret(&line, &mut findings);
-        analyze_json_parsing(&line, &mut findings);
-        analyze_performance(&line, &performance, &mut findings);
-    }
+    text.analyze_lines(
+        &syntax_lines,
+        &scopes,
+        &performance,
+        style_policy,
+        &mut findings,
+    );
     findings
+}
+
+struct SourceText<'a> {
+    path: &'a str,
+    raw: &'a str,
+    uncommented: String,
+    sink: String,
+    syntax: String,
+    tooling: bool,
+    command_line: bool,
+    typescript: bool,
+}
+
+impl<'a> SourceText<'a> {
+    fn new(path: &'a str, raw: &'a str, package_script_entrypoint: bool) -> Self {
+        let uncommented = without_comments(raw);
+        Self {
+            path,
+            raw,
+            sink: without_string_literal_text(&uncommented),
+            syntax: mask_javascript_strings_and_comments(raw),
+            uncommented,
+            tooling: is_tooling_source(path),
+            command_line: package_script_entrypoint || is_node_command_line(raw),
+            typescript: is_typescript(path),
+        }
+    }
+
+    fn line_policies(
+        &self,
+        syntax_lines: &[&str],
+        base: TypeScriptStylePolicy,
+    ) -> Vec<TypeScriptStylePolicy> {
+        let comments = source_comments(self.raw, &self.uncommented);
+        let lines = comments.split('\n').collect::<Vec<_>>();
+        let console = eslint_no_console_suppressions(&comments, &lines);
+        let mut policies = deno_lint_suppressions(&lines, syntax_lines);
+        for (policy, suppress_console) in policies.iter_mut().zip(console) {
+            policy.merge(base);
+            policy.suppress_console |= suppress_console;
+        }
+        policies
+    }
+
+    fn analyze_lines(
+        &self,
+        syntax_lines: &[&str],
+        scopes: &scopes::LineScopes<'_>,
+        performance: &PerformanceFacts,
+        style_policy: TypeScriptStylePolicy,
+        findings: &mut Vec<Finding>,
+    ) {
+        let uncommented_lines = self.uncommented.split('\n').collect::<Vec<_>>();
+        let code = without_template_literals(&self.uncommented);
+        let code_lines = code.split('\n').collect::<Vec<_>>();
+        let sink_lines = self.sink.split('\n').collect::<Vec<_>>();
+        // Type assertions can execute inside template expressions. Keep their
+        // positions without exposing template prose or changing loop scope.
+        let interpolated = (self.typescript && self.raw.contains("${"))
+            .then(|| mask_javascript_strings_and_comments_with_interpolations(self.raw));
+        let type_lines = interpolated
+            .as_ref()
+            .map(|code| code.split('\n').collect::<Vec<_>>());
+        let type_lines = type_lines.as_deref().unwrap_or(syntax_lines);
+        let runtime = mask_javascript_strings_and_comments(&self.sink);
+        let runtime_lines = runtime.split('\n').collect::<Vec<_>>();
+        let policies = self.line_policies(syntax_lines, style_policy);
+        let event_waits = imported_event_waits(&self.uncommented, &self.syntax);
+        let sequential_awaits = loop_waits::sequential_await_lines(self.raw, &self.syntax);
+        let json = json_parsing::parse_lines(
+            &runtime,
+            &runtime_lines,
+            !self.tooling && !is_test_harness_source(self.path, &self.uncommented, &self.syntax),
+            &self.uncommented,
+            &self.syntax,
+        );
+        for (index, raw) in self.raw.split('\n').enumerate() {
+            let stripped_code = strip_literals(code_lines[index]);
+            let stripped_sink = strip_literals(sink_lines[index]);
+            let line = SourceLine {
+                path: self.path,
+                raw,
+                line: stripped_code.trim(),
+                syntax_line: syntax_lines[index].trim(),
+                syntax_source: &self.syntax,
+                runtime_line: runtime_lines[index].trim(),
+                sink_line: stripped_sink.trim(),
+                uncommented_line: uncommented_lines[index],
+                code_line: code_lines[index],
+                uncommented_lines: &uncommented_lines,
+                code_lines: &code_lines,
+                sink_lines: &sink_lines,
+                index,
+                inside_loop: scopes.inside_loop[index],
+                iteration_item: scopes.iteration_item[index],
+                sequential_loop: scopes.sequential_loop[index],
+                event_wait: is_event_wait(syntax_lines[index], &event_waits),
+                sequential_await: sequential_awaits.contains(&index),
+                inside_async: scopes.inside_async[index],
+                tooling: self.tooling,
+                json: &json,
+                command_line: self.command_line,
+                typescript: self.typescript,
+            };
+            analyze_style(&line, type_lines, policies[index], findings);
+            analyze_execution_sinks(&line, findings);
+            analyze_async_usage(&line, findings);
+            analyze_hardcoded_secret(&line, findings);
+            analyze_json_parsing(&line, findings);
+            analyze_performance(&line, performance, findings);
+        }
+    }
+}
+
+fn is_event_wait(line: &str, imports: &BTreeMap<String, std::ops::Range<usize>>) -> bool {
+    line.trim()
+        .strip_prefix("await ")
+        .and_then(|expression| CALL_EXPRESSION.captures(expression))
+        .is_some_and(|call| {
+            call.get(0).is_some_and(|whole| whole.start() == 0)
+                && call.get(2).is_none()
+                && imports.contains_key(&call[1])
+        })
 }
 
 fn finding(

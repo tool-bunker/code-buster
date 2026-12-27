@@ -1,107 +1,11 @@
 fn dart_functions(path: &str, source: &str) -> Vec<FunctionSource> {
     let masked = mask_comments_and_strings(source);
-    let mut candidates = DART_CALLABLE_PREFIX
-        .captures_iter(&masked)
-        .filter_map(|captures| {
-            let complete = captures.get(0)?;
-            let name = captures.name("name")?;
-            Some((
-                complete.start(),
-                complete.end(),
-                name.as_str().to_owned(),
-                Some(complete.end() - 1),
-            ))
-        })
-        .chain(
-            DART_OPERATOR_PREFIX
-                .captures_iter(&masked)
-                .filter_map(|captures| {
-                    let complete = captures.get(0)?;
-                    let name = captures.name("name")?;
-                    Some((
-                        complete.start(),
-                        complete.end(),
-                        name.as_str().to_owned(),
-                        Some(complete.end() - 1),
-                    ))
-                }),
-        )
-        .chain(
-            DART_RECORD_RETURN_PREFIX
-                .captures_iter(&masked)
-                .filter_map(|captures| {
-                    let complete = captures.get(0)?;
-                    let name = captures.name("name")?;
-                    Some((
-                        complete.start(),
-                        complete.end(),
-                        name.as_str().to_owned(),
-                        Some(complete.end() - 1),
-                    ))
-                }),
-        )
-        .chain(
-            DART_POSITIONAL_RECORD_RETURN_PREFIX
-                .captures_iter(&masked)
-                .filter_map(|captures| {
-                    let complete = captures.get(0)?;
-                    let name = captures.name("name")?;
-                    Some((
-                        complete.start(),
-                        complete.end(),
-                        name.as_str().to_owned(),
-                        Some(complete.end() - 1),
-                    ))
-                }),
-        )
-        .chain(DART_GETTER_PREFIX.captures_iter(&masked).filter_map(
-            |captures| {
-                let complete = captures.get(0)?;
-                let name = captures.name("name")?;
-                Some((
-                    complete.start(),
-                    complete.end(),
-                    name.as_str().to_owned(),
-                    None,
-                ))
-            },
-        ))
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|candidate| candidate.0);
-
+    let candidates = dart_callable_candidates(&masked);
     let mut functions = Vec::new();
     let mut bodies = BTreeSet::new();
-    for (start, end, name, open) in candidates {
-        let header = masked[start..end].trim_start();
-        let first = header
-            .split(|character: char| character.is_whitespace() || character == '(')
-            .next()
-            .unwrap_or_default();
-        if is_control_keyword(&name)
-            || matches!(
-                first,
-                "return"
-                    | "await"
-                    | "new"
-                    | "case"
-                    | "class"
-                    | "enum"
-                    | "mixin"
-                    | "extension"
-                    | "typedef"
-                    | "for"
-                    | "if"
-                    | "while"
-                    | "switch"
-                    | "catch"
-                    | "assert"
-                    | "throw"
-            )
-            || header.contains('=') && !header.contains("operator")
-        {
-            continue;
-        }
-        let body_search = if let Some(open) = open {
+    for (start, end, name) in candidates {
+        let body_search = if masked.as_bytes()[end - 1] == b'(' {
+            let open = end - 1;
             let Some(close) = matching_delimiter(&masked, open, b'(', b')') else {
                 continue;
             };
@@ -118,7 +22,7 @@ fn dart_functions(path: &str, source: &str) -> Vec<FunctionSource> {
         let declaration_line = line_at(source, start);
         functions.push(FunctionSource {
             path: path.to_owned(),
-            name,
+            name: name.to_owned(),
             line: attached_declaration_line(source, declaration_line),
             end_line: line_at(source, body_end),
             contract_signature: false,
@@ -126,6 +30,55 @@ fn dart_functions(path: &str, source: &str) -> Vec<FunctionSource> {
         });
     }
     functions
+}
+
+fn reject_dart_callable_header(header: &str, name: &str) -> bool {
+    let first = header
+        .split(|character: char| character.is_whitespace() || character == '(')
+        .next()
+        .unwrap_or_default();
+    is_control_keyword(name)
+        || matches!(
+            first,
+            "return"
+                | "await"
+                | "new"
+                | "case"
+                | "class"
+                | "enum"
+                | "mixin"
+                | "extension"
+                | "typedef"
+                | "for"
+                | "if"
+                | "while"
+                | "switch"
+                | "catch"
+                | "assert"
+                | "throw"
+        )
+        || header.contains('=') && !header.contains("operator")
+}
+
+fn dart_callable_candidates(masked: &str) -> Vec<(usize, usize, &str)> {
+    let mut candidates = Vec::new();
+    for prefix in [
+        &DART_CALLABLE_PREFIX,
+        &DART_OPERATOR_PREFIX,
+        &DART_RECORD_RETURN_PREFIX,
+        &DART_POSITIONAL_RECORD_RETURN_PREFIX,
+        &DART_GETTER_PREFIX,
+    ] {
+        for captures in prefix.captures_iter(masked) {
+            if let (Some(whole), Some(name)) = (captures.get(0), captures.name("name"))
+                && !reject_dart_callable_header(whole.as_str().trim_start(), name.as_str())
+            {
+                candidates.push((whole.start(), whole.end(), name.as_str()));
+            }
+        }
+    }
+    candidates.sort_by_key(|candidate| candidate.0);
+    candidates
 }
 
 struct DartCallableBody<'a> {
@@ -230,6 +183,10 @@ fn normalize_dart_function_source(source: &str) -> String {
             index += 1;
             continue;
         }
+        if pending_space {
+            normalized.push(b' ');
+            pending_space = false;
+        }
         let (literal_start, raw) = if matches!(bytes[index], b'r' | b'R')
             && bytes
                 .get(index + 1)
@@ -239,23 +196,12 @@ fn normalize_dart_function_source(source: &str) -> String {
         } else if matches!(bytes[index], b'\'' | b'"') {
             (index, false)
         } else {
-            if pending_space {
-                normalized.push(b' ');
-                pending_space = false;
-            }
             normalized.push(bytes[index]);
             index += 1;
             continue;
         };
-        if pending_space {
-            normalized.push(b' ');
-            pending_space = false;
-        }
-        if literal_start > index {
-            normalized.extend_from_slice(&bytes[index..literal_start]);
-        }
         let end = dart_string_end(bytes, literal_start, raw);
-        normalized.extend_from_slice(&bytes[literal_start..end]);
+        normalized.extend_from_slice(&bytes[index..end]);
         index = end;
     }
     String::from_utf8(normalized).expect("normalized Dart function must remain UTF-8")
