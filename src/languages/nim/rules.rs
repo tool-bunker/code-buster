@@ -173,9 +173,9 @@ fn scan_file(path: &str, source: &str) -> Vec<Finding> {
             mentions_websocket,
         };
         analyze_file_basics(&context, &mut facts, &mut findings);
-        analyze_runtime(&context, &file_lower, &mut state, &mut findings);
-        analyze_advanced(&context, &mut state, &mut findings);
-        analyze_simple(&context, &mut findings);
+        runtime::analyze_runtime(&context, &file_lower, &mut state, &mut findings);
+        advanced::analyze_advanced(&context, &mut state, &mut findings);
+        simple::analyze_simple(&context, &mut findings);
     }
     analyze_aggregate(
         path,
@@ -704,7 +704,7 @@ impl CachedRegex {
 macro_rules! regexes {
     ($($name:ident = $pattern:literal;)+) => {$(
         static $name: CachedRegex = CachedRegex {
-            compiled: LazyLock::new(|| Regex::new($pattern).ok()),
+            compiled: std::sync::LazyLock::new(|| regex::Regex::new($pattern).ok()),
         };
     )+};
 }
@@ -718,89 +718,21 @@ regexes! {
     PUBLIC_VAR_SCALAR = r"\)\s*:\s*var\s+(?:int|bool|float|string|char)\b";
     CONSTRUCTOR = r"^(?:proc|func)\s+(?:init|new)([A-Z][A-Za-z0-9_]*)\*?\s*\(";
     RETURN_TYPE = r"^\s*:\s*(?:ref\s+)?([A-Za-z_]\w*)\b";
-    UPDATE_WORD = r"update|render|draw|tick|fixedupdate";
-    DT_USE = r"\bdt\b|delta";
-    FLOAT_API = r"float|pow|sqrt|ln\(|exp\(";
-    FLOAT_EDGE = r"nan|inf|epsilon|-0\.0|underflow|overflow";
-    HOT_PROC = r"forward|backward|infer|predict|update|render|draw|tick|process";
-    LAYOUT_TYPE = r"tensor|matrix|ndarray";
-    LAYOUT_WORD = r"layout|stride|batch|channel|feature";
-    LAYOUT_DOC = r"shape|layout|stride|batch|channel";
-    CAPTURE_START = r"^(?:captureStdout|captureStderr|captureOutput|redirectStdout)";
-    TAINTED_ASSIGNMENT = r"(?i)^(?:let|var)\s+([A-Za-z_]\w*)\s*=.*(?:readLine|paramStr|getEnv)";
-    TABLE_DECLARATION = r"^(?:let|var)\s+([A-Za-z_]\w*)\s*=.*initTable\[";
-    EXEC_CALL = r"execCmd|execShellCmd|startProcess";
-    LOOP_COLLECTION = r"\bin\s+([A-Za-z_]\w*)";
-    HOT_ALLOCATION = r"newseq|newstring|newtensor|zeros\(|ones\(|inittable|initorderedtable|=\s*@\[\]|\.clone";
-    GAME_ALLOCATION = r"newseq|newstring|inittable|initorderedtable|parsejson|=\s*@\[\]";
-    BLOCKING_IO = r"readfile|writefile|execprocess|execcmd|request\(|downloadfile";
-    ENTITY_WORD = r"entity|entities|particle|projectile|sprite|object";
-    GROWTH_LIMIT = r"setlen|delete|del\(|remove|max|limit|cap";
-    ASSET_LOAD_CALL = r"loadtexture|loadimage|loadsound|loadmusic|loadfont|loadasset";
-    RANDOM_CALL = r"\brand(?:om)?\s*\(";
-    SAVE_PROC = r"save|serialize|persist|writestate|writedata";
-    SAVE_WRITE = r"writefile\(|encode\(|marshal\(|tojson|dump\(";
-    ENTITY_LIFECYCLE = r"\.(?:alive\s*=\s*false|dead\s*=\s*true|destroyed\s*=\s*true|active\s*=\s*false)";
-    ENTITY_RECEIVER = r"([A-Za-z_]\w*)\.";
-    COMPONENT_LOOKUP = r"obtain\(|getcomponent\(|findcomponent\(|lookup\(|getentity\(|findentity\(|getbyid\(|acquire\(";
-    ASSIGNED_VALUE = r"(?:let|var)\s+([A-Za-z_]\w*)\s*=";
-    COLLISION_CALL = r"dist\(|distance\(|intersect\(|collide\(|overlap\(|aabb\(|hitbox\(";
-    BROAD_PHASE = r"grid|spatial|hash|quadtree|broad|bvh|partition|bucket";
-    CAMERA_MUTATION = r"(?:cam|camera)\.(?:x|y|zoom)\s*(?:\+?=)|(?:cam|camera)\.(?:translate|rotate|scale|setpos|move)\(";
-    CAMERA_RESTORE = r"(?:cam|camera)\.(?:reset|restore|identity|pop)\(|resettransform";
-    ASSET_WORD = r"texture|image|sound|audio|font|mesh|model|shader|sprite|music|asset";
-    ASSET_FREE = r"unload|free|release\(|destroy\(|dispose\(";
-    ASSET_FREE_WORD = r"texture|image|sound|audio|font|mesh|model|shader|sprite|music|asset|all";
-    DRAW_PRIMITIVE = r"drawtext\(|drawrect\(|drawcircle\(|drawline\(|drawtexture\(";
-    DEBUG_WORD = r"fps|debug|trace|prof|memory|alloc";
-    SCREEN_DIMENSION = r"screenwidth|screenheight|windowwidth|windowheight";
-    SCREEN_NUMBER = r"\b(?:320|360|480|540|640|720|768|1080|1280|1440|1920)\b";
-    CONFIG_WORD = r"config|cfg";
-    PHYSICS_WORD = r"velocity|accel|force|gravity|physics|integrate|simulate";
-    DRAW_IN_UPDATE = r"drawtext\(|drawrect\(|drawcircle\(|drawline\(|drawtexture\(|render\(";
-    PHYSICS_FLOAT = r"\d\.\d|\.x\b|\.y\b|pos\.|vel\.|speed|gravity|\.mass|\.force";
-    DISTANCE_CALL = r"\b(?:dist|distance)\(";
-    RAND_SIMULATION = r"\b(?:rand|random)\(";
-    WALL_CLOCK = r"gettime\(|\bnow\(|epochtime\(|getmonotonic";
-    INPUT_CALL = r"keydown\(|keyup\(|keypressed\(";
-    SOUND_CALL = r"playsound\(|playmusic\(|playsfx\(";
-    SAVE_CALL = r"writefile\(|savefile\(|\.save\(|savestate\(";
-    RENDER_BEGIN = r"beginscissor|beginclip|begincanvas|beginblend";
-    RENDER_END = r"endscissor|endclip|endcanvas|finishcanvas";
-    IDENTIFIER = r"^[A-Za-z_]\w*$";
-    MUTABLE_CONTAINER_FIELD = r":\s*(?:seq|Table|OrderedTable|HashSet)\[";
-    SERIALIZE_NAME = r"(?i)tojson|dump|serialize|encode";
-    HOOK_KIND = r"hook|runat|stage|kind";
-    CONTEXT_INDEX = r"(?:context|plugincontext|ctx|config|defaults)\[";
-    SAVE_RENDER_PLUGIN = r"save|render|plugin|default";
-    SAFE_CONTEXT_WRITE = r"haskey|mgetorput|contains";
-    JSON_API_TYPE = r"JsonNode|JsonValue|:\s*(?:var\s+)?Value\b|seq\[Value\]|Table\[string,\s*Value\]";
-    DISTINCT_TYPE = r"^(?:type\s+)?([A-Za-z_]\w*)\*?\s*=\s*distinct\s+";
-    LEN_GUARD = r"len\s*(?:==|!=|>)\s*0";
-    FLOAT_LITERAL = r"(?:\d\.\d|\bnan\b|\binf\b)";
-    SOURCE_TEXT_WORD = r"(?i)source|content|text|raw|file";
-    POINTER_SIZE = r"\b(?:len|size|count)?\w*\s*:\s*int";
-    LITERAL_LET = r#"=\s*(?:-?\d[\d_]*(?:\.\d[\d_]*)?|true|false|"[^"]*")\s*$"#;
-    STD_IMPORT = r"^(?:import|from)\s+(?:os|strutils|sequtils|tables|sets|json|times)(?:\b|,)";
-    CAST_USAGE = r"\bcast\s*\[";
-    STRING_CASE = r#"\bof\s+["']"#;
-    REDUNDANT_INIT = r#"^var\s+\w+\s*:\s*(int|string|float\w*|bool)\s*=\s*(0|""|0\.0|false)$"#;
-    TYPE_PREFIX_PROC = r"^(?:proc|func)\s+([A-Za-z_]\w*)_([A-Za-z_]\w*)\s*\(\s*\w+\s*:\s*(?:var\s+|ref\s+|ptr\s+)?([A-Za-z_]\w*)";
-    WHILE_INDEX = r"^while\s+\w+\s*<\s*\w+\.len";
-    NONREF_INHERITANCE = r"=\s*object\s+of\s+";
-    CALLABLE = r"^(?:proc|func|method)\s+[^\(]+\(([^)]*)\)";
-    EXPORTED_PROC = r"^(?:proc|func)\s+\w+\*";
-    PROCESS_EXEC = r"\b(?:execCmd|execShellCmd|execProcess|startProcess)\s*\(";
-    SLEEP_CALL = r"\bsleep\s*\(";
-    GAME_LOOP_DECLARATION = r"^(?:proc|func)\s+(?:update|draw|tick)";
-    TYPE_NAME = r"(?m)^\s+([A-Za-z_]\w*)\*?\s*=";
     OUTPUT_WRITE = r"(?:^|\.)write(?:line)?\s*\(";
     ESCAPE_CALL = r"\b(?:[a-z_]\w*\.)?(?:(?:xml|html)escape(?:attr)?|escape(?:html|xml|attr)?)\s*\(";
     OPENING_TAG = r#"["']<([A-Za-z][A-Za-z0-9:._-]*)(?:\s[^>]*)?>["']"#;
     IDENTIFIER_ANY = r"\b[A-Za-z_]\w*\b";
 }
 
-include!("runtime.rs");
-include!("advanced.rs");
-include!("aggregate.rs");
+#[path = "advanced.rs"]
+mod advanced;
+#[path = "aggregate.rs"]
+mod aggregate;
+#[path = "runtime.rs"]
+mod runtime;
+#[path = "simple.rs"]
+mod simple;
+#[path = "simulation.rs"]
+mod simulation;
+use aggregate::{analyze_aggregate, split_recursive_types};
 include!("tests.rs");

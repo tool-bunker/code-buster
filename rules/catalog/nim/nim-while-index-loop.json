@@ -21,7 +21,7 @@
   "packs": [
     "nim"
   ],
-  "implementation": "src/languages/nim/advanced.rs",
+  "implementation": "src/languages/nim/simple.rs",
   "languages": [],
   "frameworks": [],
   "languageVersions": [],

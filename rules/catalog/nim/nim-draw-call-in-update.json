@@ -21,7 +21,7 @@
   "packs": [
     "nim"
   ],
-  "implementation": "src/languages/nim/runtime.rs",
+  "implementation": "src/languages/nim/simulation.rs",
   "languages": [],
   "frameworks": [],
   "languageVersions": [],

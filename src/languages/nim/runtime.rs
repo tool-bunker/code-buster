@@ -1,4 +1,11 @@
-fn analyze_runtime(
+use super::CachedRegex;
+use super::simulation::analyze_runtime_simulation;
+use super::{
+    BTreeSet, Finding, LineContext, ScanState, Severity, add_line, has_member, has_member_call,
+    indented_body, nearby_lines, pop_scopes, push_str,
+};
+
+pub(super) fn analyze_runtime(
     context: &LineContext<'_>,
     file_lower: &str,
     state: &mut ScanState,
@@ -111,11 +118,7 @@ fn analyze_float_edge_coverage(
     state.float_edge_finding_added = true;
 }
 
-fn analyze_hot_proc(
-    context: &LineContext<'_>,
-    state: &mut ScanState,
-    findings: &mut Vec<Finding>,
-) {
+fn analyze_hot_proc(context: &LineContext<'_>, state: &mut ScanState, findings: &mut Vec<Finding>) {
     state.hot_proc_indents.push(context.indent);
     if context.lower.contains("draw") || context.lower.contains("render") {
         state.draw_proc_indents.push(context.indent);
@@ -149,7 +152,11 @@ fn analyze_layout_documentation(context: &LineContext<'_>, findings: &mut Vec<Fi
     }
 }
 
-fn track_security_state(context: &LineContext<'_>, state: &mut ScanState, findings: &mut Vec<Finding>) {
+fn track_security_state(
+    context: &LineContext<'_>,
+    state: &mut ScanState,
+    findings: &mut Vec<Finding>,
+) {
     pop_scopes(context.indent, &mut state.capture_indents);
     if CAPTURE_START.is_match(context.line) {
         if !state.capture_indents.is_empty() {
@@ -175,7 +182,7 @@ fn track_security_state(context: &LineContext<'_>, state: &mut ScanState, findin
 }
 
 fn analyze_security(context: &LineContext<'_>, state: &mut ScanState, findings: &mut Vec<Finding>) {
-track_security_state(context,state,findings);
+    track_security_state(context, state, findings);
     if EXEC_CALL.is_match(context.line)
         && (context.line.contains('&') || context.line.contains('$'))
         && state
@@ -518,7 +525,7 @@ fn analyze_nested_collision(
     }
 }
 
-fn track_asset_usage(context:&LineContext<'_>,state:&mut ScanState){
+fn track_asset_usage(context: &LineContext<'_>, state: &mut ScanState) {
     let asset_load = context.lower.contains("load") && ASSET_WORD.is_match(context.lower);
     let asset_free = ASSET_FREE.is_match(context.lower) && ASSET_FREE_WORD.is_match(context.lower);
     state.asset_load_count += usize::from(asset_load);
@@ -538,7 +545,7 @@ fn analyze_runtime_rendering(
     if in_draw && CAMERA_RESTORE.is_match(context.lower) {
         state.camera_restored = true;
     }
-track_asset_usage(context,state);
+    track_asset_usage(context, state);
     if in_draw
         && DRAW_PRIMITIVE.is_match(context.lower)
         && DEBUG_WORD.is_match(&context.raw.to_ascii_lowercase())
@@ -559,229 +566,11 @@ track_asset_usage(context,state);
     }
 }
 
-fn analyze_runtime_simulation(
+fn check_mutation_during_iteration(
     context: &LineContext<'_>,
-    proc_declaration: bool,
     state: &ScanState,
     findings: &mut Vec<Finding>,
 ) {
-    let in_update = !state.hot_proc_indents.is_empty() && state.draw_proc_indents.is_empty();
-    let in_draw = !state.draw_proc_indents.is_empty();
-    analyze_simulation_configuration(context, in_update, in_draw, findings);
-    analyze_update_rendering(context, proc_declaration, in_update, findings);
-    analyze_simulation_comparisons(context, in_update, in_draw, findings);
-    analyze_simulation_determinism(context, in_update, findings);
-    analyze_per_frame_formatting(context, proc_declaration, in_update, in_draw, findings);
-    analyze_input_polling(context, proc_declaration, in_draw, findings);
-    analyze_sound_playback(context, in_update, in_draw, findings);
-    analyze_hot_loop_saves(context, in_update, in_draw, findings);
-}
-
-fn analyze_simulation_configuration(
-    context: &LineContext<'_>,
-    in_update: bool,
-    in_draw: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if (in_update || in_draw)
-        && SCREEN_DIMENSION.is_match(context.lower)
-        && SCREEN_NUMBER.is_match(context.lower)
-        && !CONFIG_WORD.is_match(context.lower)
-    {
-        add_line(
-            findings,
-            context,
-            "nim-hardcoded-screen-size",
-            "screen dimension appears hardcoded instead of using config",
-            "low",
-            Some(Severity::Info),
-        );
-    }
-    if in_update && context.lower.contains("* dt") && PHYSICS_WORD.is_match(context.lower) {
-        let nearby = nearby_lines(context.lines, context.index, 10, 10).to_ascii_lowercase();
-        if !nearby.contains("fixed") {
-            add_line(
-                findings,
-                context,
-                "nim-physics-variable-timestep",
-                "physics integration uses variable dt without fixed timestep",
-                "low",
-                Some(Severity::Info),
-            );
-        }
-    }
-}
-
-fn analyze_update_rendering(
-    context: &LineContext<'_>,
-    proc_declaration: bool,
-    in_update: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if in_update
-        && !proc_declaration
-        && DRAW_IN_UPDATE.is_match(context.lower)
-        && !context.lower.contains("debug")
-    {
-        add_line(
-            findings,
-            context,
-            "nim-draw-call-in-update",
-            "draw/render call appears inside update proc",
-            "medium",
-            Some(Severity::Warn),
-        );
-    }
-}
-
-fn analyze_simulation_comparisons(
-    context: &LineContext<'_>,
-    in_update: bool,
-    in_draw: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if in_update && context.line.contains(" == ") && PHYSICS_FLOAT.is_match(context.lower) {
-        add_line(
-            findings,
-            context,
-            "nim-float-equality-physics",
-            "floating-point equality comparison in update/sim code",
-            "low",
-            Some(Severity::Info),
-        );
-    }
-    if (in_update || in_draw)
-        && DISTANCE_CALL.is_match(context.lower)
-        && context.lower.contains(" == 0")
-    {
-        add_line(
-            findings,
-            context,
-            "nim-missing-epsilon-distance",
-            "distance compared exactly to zero",
-            "low",
-            Some(Severity::Info),
-        );
-    }
-}
-
-fn analyze_simulation_determinism(
-    context: &LineContext<'_>,
-    in_update: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if in_update
-        && RAND_SIMULATION.is_match(context.lower)
-        && !context.lower.contains("rng")
-        && !context.lower.contains("seed")
-    {
-        add_line(
-            findings,
-            context,
-            "nim-random-in-simulation",
-            "unseeded random call in update/sim proc",
-            "low",
-            Some(Severity::Info),
-        );
-    }
-    if in_update && WALL_CLOCK.is_match(context.lower) {
-        add_line(
-            findings,
-            context,
-            "nim-wall-clock-in-update",
-            "wall-clock time used inside update/sim proc",
-            "medium",
-            Some(Severity::Warn),
-        );
-    }
-}
-
-fn analyze_per_frame_formatting(
-    context: &LineContext<'_>,
-    proc_declaration: bool,
-    in_update: bool,
-    in_draw: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if (in_update || in_draw)
-        && !proc_declaration
-        && (context.raw.contains("$\"")
-            || context.raw.contains("$(")
-            || context.lower.contains(".format(")
-            || context.lower.contains("formatstring"))
-    {
-        add_line(
-            findings,
-            context,
-            "nim-per-frame-string-format",
-            "string formatting appears inside update/draw loop",
-            "low",
-            Some(Severity::Info),
-        );
-    }
-}
-
-fn analyze_input_polling(
-    context: &LineContext<'_>,
-    proc_declaration: bool,
-    in_draw: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if in_draw && !proc_declaration && INPUT_CALL.is_match(context.lower) {
-        add_line(
-            findings,
-            context,
-            "nim-input-in-draw",
-            "input polling appears inside draw/render proc",
-            "medium",
-            Some(Severity::Warn),
-        );
-    }
-}
-
-fn analyze_sound_playback(
-    context: &LineContext<'_>,
-    in_update: bool,
-    in_draw: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if !(in_update || in_draw) || !SOUND_CALL.is_match(context.lower) {
-        return;
-    }
-    let nearby = context.lines[context.index.saturating_sub(3)..=context.index]
-        .join("\n")
-        .to_ascii_lowercase();
-    if !nearby.contains("pressed") {
-        add_line(
-            findings,
-            context,
-            "nim-sound-every-frame",
-            "sound played in hot loop without an edge/trigger guard",
-            "medium",
-            Some(Severity::Warn),
-        );
-    }
-}
-
-fn analyze_hot_loop_saves(
-    context: &LineContext<'_>,
-    in_update: bool,
-    in_draw: bool,
-    findings: &mut Vec<Finding>,
-) {
-    if (in_update || in_draw) && SAVE_CALL.is_match(context.lower) {
-        add_line(
-            findings,
-            context,
-            "nim-save-in-update",
-            "save/write appears inside update/draw loop",
-            "medium",
-            Some(Severity::Warn),
-        );
-    }
-}
-
-fn check_mutation_during_iteration(context:&LineContext<'_>,state:&ScanState, findings:&mut Vec<Finding>){
     if !state.loop_collections.is_empty() && !context.line.starts_with("for ") {
         for (collection, _) in &state.loop_collections {
             if has_member_call(
@@ -817,7 +606,7 @@ fn analyze_runtime_tail(
             state.render_end_count += 1;
         }
     }
-check_mutation_during_iteration(context,state,findings);
+    check_mutation_during_iteration(context, state, findings);
     if proc_declaration
         && let (Some(open), Some(close)) = (context.line.find('('), context.line.rfind(')'))
         && close > open
@@ -831,4 +620,45 @@ check_mutation_during_iteration(context,state,findings);
             .collect::<BTreeSet<_>>();
         state.proc_parameters.push((context.index + 1, names));
     }
+}
+
+regexes! {
+    UPDATE_WORD = r"update|render|draw|tick|fixedupdate";
+    DT_USE = r"\bdt\b|delta";
+    FLOAT_API = r"float|pow|sqrt|ln\(|exp\(";
+    FLOAT_EDGE = r"nan|inf|epsilon|-0\.0|underflow|overflow";
+    HOT_PROC = r"forward|backward|infer|predict|update|render|draw|tick|process";
+    LAYOUT_TYPE = r"tensor|matrix|ndarray";
+    LAYOUT_WORD = r"layout|stride|batch|channel|feature";
+    LAYOUT_DOC = r"shape|layout|stride|batch|channel";
+    CAPTURE_START = r"^(?:captureStdout|captureStderr|captureOutput|redirectStdout)";
+    TAINTED_ASSIGNMENT = r"(?i)^(?:let|var)\s+([A-Za-z_]\w*)\s*=.*(?:readLine|paramStr|getEnv)";
+    TABLE_DECLARATION = r"^(?:let|var)\s+([A-Za-z_]\w*)\s*=.*initTable\[";
+    EXEC_CALL = r"execCmd|execShellCmd|startProcess";
+    LOOP_COLLECTION = r"\bin\s+([A-Za-z_]\w*)";
+    HOT_ALLOCATION = r"newseq|newstring|newtensor|zeros\(|ones\(|inittable|initorderedtable|=\s*@\[\]|\.clone";
+    GAME_ALLOCATION = r"newseq|newstring|inittable|initorderedtable|parsejson|=\s*@\[\]";
+    BLOCKING_IO = r"readfile|writefile|execprocess|execcmd|request\(|downloadfile";
+    ENTITY_WORD = r"entity|entities|particle|projectile|sprite|object";
+    GROWTH_LIMIT = r"setlen|delete|del\(|remove|max|limit|cap";
+    ASSET_LOAD_CALL = r"loadtexture|loadimage|loadsound|loadmusic|loadfont|loadasset";
+    RANDOM_CALL = r"\brand(?:om)?\s*\(";
+    SAVE_PROC = r"save|serialize|persist|writestate|writedata";
+    SAVE_WRITE = r"writefile\(|encode\(|marshal\(|tojson|dump\(";
+    ENTITY_LIFECYCLE = r"\.(?:alive\s*=\s*false|dead\s*=\s*true|destroyed\s*=\s*true|active\s*=\s*false)";
+    ENTITY_RECEIVER = r"([A-Za-z_]\w*)\.";
+    COMPONENT_LOOKUP = r"obtain\(|getcomponent\(|findcomponent\(|lookup\(|getentity\(|findentity\(|getbyid\(|acquire\(";
+    ASSIGNED_VALUE = r"(?:let|var)\s+([A-Za-z_]\w*)\s*=";
+    COLLISION_CALL = r"dist\(|distance\(|intersect\(|collide\(|overlap\(|aabb\(|hitbox\(";
+    BROAD_PHASE = r"grid|spatial|hash|quadtree|broad|bvh|partition|bucket";
+    CAMERA_MUTATION = r"(?:cam|camera)\.(?:x|y|zoom)\s*(?:\+?=)|(?:cam|camera)\.(?:translate|rotate|scale|setpos|move)\(";
+    CAMERA_RESTORE = r"(?:cam|camera)\.(?:reset|restore|identity|pop)\(|resettransform";
+    ASSET_WORD = r"texture|image|sound|audio|font|mesh|model|shader|sprite|music|asset";
+    ASSET_FREE = r"unload|free|release\(|destroy\(|dispose\(";
+    ASSET_FREE_WORD = r"texture|image|sound|audio|font|mesh|model|shader|sprite|music|asset|all";
+    DRAW_PRIMITIVE = r"drawtext\(|drawrect\(|drawcircle\(|drawline\(|drawtexture\(";
+    DEBUG_WORD = r"fps|debug|trace|prof|memory|alloc";
+    RENDER_BEGIN = r"beginscissor|beginclip|begincanvas|beginblend";
+    RENDER_END = r"endscissor|endclip|endcanvas|finishcanvas";
+    IDENTIFIER = r"^[A-Za-z_]\w*$";
 }

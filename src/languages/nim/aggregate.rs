@@ -1,5 +1,11 @@
+use super::CachedRegex;
+use super::{
+    BTreeMap, BTreeSet, FileFacts, Finding, ScanState, Severity, file_stem, finding,
+    has_assignment, push, push_str,
+};
+
 #[allow(clippy::too_many_arguments)]
-fn analyze_aggregate(
+pub(super) fn analyze_aggregate(
     path: &str,
     source: &str,
     lines: &[&str],
@@ -170,11 +176,7 @@ fn analyze_websocket_coverage(
     }
 }
 
-fn analyze_distinct_serialization(
-    path: &str,
-    state: &ScanState,
-    findings: &mut Vec<Finding>,
-) {
+fn analyze_distinct_serialization(path: &str, state: &ScanState, findings: &mut Vec<Finding>) {
     for type_name in &state.distinct_types {
         let has_dump = state.dump_types.contains(type_name);
         let has_parse = state.parse_types.contains(type_name);
@@ -237,9 +239,7 @@ fn analyze_parameter_clusters(
     emit_parameter_clusters(path, procedures, &pair_counts, findings);
 }
 
-fn aggregate_parameter_pairs(
-    procedures: &[(usize, BTreeSet<String>)],
-) -> ParameterPairCounts<'_> {
+fn aggregate_parameter_pairs(procedures: &[(usize, BTreeSet<String>)]) -> ParameterPairCounts<'_> {
     let mut pair_counts = ParameterPairCounts::new();
     for (_, names) in procedures {
         for (left_index, left) in names.iter().enumerate() {
@@ -297,7 +297,7 @@ fn emit_parameter_clusters(
     }
 }
 
-fn split_recursive_types(path: &str, lines: &[&str]) -> Vec<Finding> {
+pub(super) fn split_recursive_types(path: &str, lines: &[&str]) -> Vec<Finding> {
     let starts = lines
         .iter()
         .enumerate()
@@ -332,4 +332,8 @@ fn type_names(source: &str) -> BTreeSet<String> {
         .captures_iter(source)
         .map(|captures| captures[1].to_owned())
         .collect()
+}
+
+regexes! {
+    TYPE_NAME = r"(?m)^\s+([A-Za-z_]\w*)\*?\s*=";
 }
