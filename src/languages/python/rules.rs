@@ -9,6 +9,7 @@ mod return_closed_resource;
 mod runtime;
 mod scan;
 mod security;
+mod statement_scopes;
 mod style;
 mod syntax;
 

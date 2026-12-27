@@ -1,4 +1,5 @@
 use super::scan::{is_python_function_header, is_python_loop_header};
+use super::statement_scopes::ScopeIndex;
 use super::syntax::{
     continued_call, indented_block_end, inline_suite, leading_indent, mask_strings,
     parenthesized_body, suffix_after_matching_delimiter,
@@ -28,12 +29,7 @@ pub(super) fn analyze_structured_python_rules(
         findings,
     );
     let scopes = std::cell::LazyCell::new(|| {
-        return_closed_resource::ScopeIndex::new(
-            lines,
-            sanitized,
-            expression_continuations,
-            declarations,
-        )
+        ScopeIndex::new(lines, sanitized, expression_continuations, declarations)
     });
     report_unclosed_resources(path, lines, sanitized, disabled, findings, || &scopes);
     if !declarations.is_empty() {
@@ -103,7 +99,7 @@ fn report_unclosed_resources<'a>(
     sanitized: &[String],
     disabled: &BTreeSet<&'static str>,
     findings: &mut Vec<Finding>,
-    scopes: impl Fn() -> &'a return_closed_resource::ScopeIndex<'a> + Copy,
+    scopes: impl Fn() -> &'a ScopeIndex<'a> + Copy,
 ) {
     if disabled.contains("py-resource-not-closed") {
         return;

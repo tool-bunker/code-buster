@@ -1,4 +1,4 @@
-use super::return_closed_resource::{ScopeIndex, Statement, may_bind_name};
+use super::statement_scopes::{ScopeIndex, Statement, may_bind_name};
 use super::syntax::identifier_token_occurs;
 use regex::Regex;
 use std::sync::LazyLock;
