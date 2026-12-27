@@ -1,4 +1,5 @@
 use super::{LazyLock, Regex, Scope, matching_delimiter};
+use crate::languages::dart::branches::{Branch, IfRegion, if_conditions};
 use crate::languages::dart::{contains, skip_whitespace};
 use std::cell::OnceCell;
 
@@ -22,66 +23,40 @@ impl<'a> AsyncGuards<'a> {
     }
 }
 
-#[derive(Debug)]
-struct IfRegion {
-    start: usize,
-    condition: String,
-    then_range: (usize, usize),
-    else_range: Option<(usize, usize)>,
-    then_exits: bool,
-    else_exits: bool,
-    end: usize,
-}
-
 fn parse_if_regions(source: &str) -> Vec<IfRegion> {
-    let mut regions = Vec::new();
-    for matched in IF_START.find_iter(source) {
-        let open = matched.end() - 1;
-        let Some(close) = matching_delimiter(source, open, b'(', b')') else {
-            continue;
-        };
-        let Some((then_start, then_end, then_exits)) = statement_range(source, close + 1) else {
-            continue;
-        };
-        let after_then = skip_whitespace(source, then_end);
-        let mut else_range = None;
-        let mut else_exits = false;
-        let mut end = then_end;
-        if source[after_then..].starts_with("else")
-            && let Some((start, finish, exits)) = statement_range(source, after_then + 4)
-        {
-            else_range = Some((start, finish));
-            else_exits = exits;
-            end = finish;
-        }
-        regions.push(IfRegion {
-            start: matched.start(),
-            condition: source[open + 1..close].trim().to_owned(),
-            then_range: (then_start, then_end),
-            else_range,
-            then_exits,
-            else_exits,
-            end,
-        });
-    }
-    regions
+    if_conditions(source)
+        .filter_map(|(start, condition, body)| {
+            let then = statement_range(source, body)?;
+            let after = skip_whitespace(source, then.end);
+            let otherwise = if source[after..].starts_with("else") {
+                statement_range(source, after + 4)
+            } else {
+                None
+            };
+            Some(IfRegion::new(start, condition, then, otherwise, None))
+        })
+        .collect()
 }
 
-fn statement_range(source: &str, offset: usize) -> Option<(usize, usize, bool)> {
+fn statement_range(source: &str, offset: usize) -> Option<Branch> {
     let start = skip_whitespace(source, offset);
     if source.as_bytes().get(start) == Some(&b'{') {
         let close = matching_delimiter(source, start, b'{', b'}')?;
         let body = source[start + 1..close].trim_end();
-        return Some((start, close + 1, EXITING_STATEMENT_END.is_match(body)));
+        return Some(Branch {
+            start,
+            end: close + 1,
+            exits: EXITING_STATEMENT_END.is_match(body),
+        });
     }
     let end = source[start..]
         .find(';')
         .map(|relative| start + relative + 1)?;
-    Some((
+    Some(Branch {
         start,
         end,
-        EXITING_STATEMENT_START.is_match(source[start..end].trim_start()),
-    ))
+        exits: EXITING_STATEMENT_START.is_match(source[start..end].trim_start()),
+    })
 }
 
 fn has_reachable_await_before(
@@ -222,7 +197,6 @@ fn top_level_operator(source: &str, operator: &str) -> Option<usize> {
     None
 }
 
-static IF_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bif\s*\(").unwrap());
 static AWAIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bawait\b").unwrap());
 static MOUNTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(?:this|context)\.)?mounted$").unwrap());

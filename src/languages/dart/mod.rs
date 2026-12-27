@@ -1,4 +1,9 @@
+use regex::Regex;
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
 pub(crate) mod analyzer_config;
+mod branches;
 pub(crate) mod comments;
 pub(crate) mod core;
 pub(crate) mod flutter_build;
@@ -18,6 +23,34 @@ pub(crate) mod security;
 mod test_helpers;
 
 pub(crate) use interpolations::dart_source_with_interpolations;
+
+static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").unwrap());
+
+fn contains_identifier(source: &str, name: &str) -> bool {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\w+").expect("word regex must compile"));
+    WORD.find_iter(source).any(|word| word.as_str() == name)
+}
+
+fn parameter_names<'a>(parameters: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    parameters
+        .into_iter()
+        .filter_map(|parameter| {
+            let declaration = parameter.split('=').next()?;
+            IDENTIFIER
+                .find_iter(declaration)
+                .map(|matched| matched.as_str())
+                .filter(|identifier| {
+                    !matches!(
+                        *identifier,
+                        "required" | "final" | "const" | "covariant" | "this" | "super"
+                    )
+                })
+                .last()
+                .map(str::to_owned)
+        })
+        .collect()
+}
 
 pub(crate) fn attached_declaration_line(source: &str, declaration_line: usize) -> usize {
     attached_line(

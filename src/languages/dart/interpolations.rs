@@ -1,7 +1,23 @@
 pub(crate) fn dart_source_with_interpolations(source: &str, masked: &str) -> String {
     let mut output = masked.as_bytes().to_vec();
-    scan_dart_code(source.as_bytes(), &mut output, 0, false, false);
+    scan_dart_code(source.as_bytes(), &mut output, 0, ScanMode::Masked, false);
     String::from_utf8(output).expect("interpolation masking must preserve UTF-8")
+}
+
+// Start with a blank buffer so comments and literal text cannot supply
+// identifiers. Keep delimiters for string concatenation and both forms of
+// interpolation for checks that track values passed to a call.
+pub(super) fn argument_code(source: &str) -> String {
+    let mut output = vec![b' '; source.len()];
+    scan_dart_code(source.as_bytes(), &mut output, 0, ScanMode::Argument, false);
+    String::from_utf8(output).expect("argument masking must preserve UTF-8")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Masked,
+    Interpolation,
+    Argument,
 }
 
 enum DartScanTransition {
@@ -13,7 +29,7 @@ fn scan_dart_code(
     source: &[u8],
     output: &mut [u8],
     mut index: usize,
-    copy: bool,
+    mode: ScanMode,
     stop_at_closing_brace: bool,
 ) -> usize {
     let mut brace_depth = 0usize;
@@ -22,7 +38,7 @@ fn scan_dart_code(
             source,
             output,
             index,
-            copy,
+            mode,
             stop_at_closing_brace,
             &mut brace_depth,
         ) {
@@ -37,7 +53,7 @@ fn dart_code_transition(
     source: &[u8],
     output: &mut [u8],
     index: usize,
-    copy: bool,
+    mode: ScanMode,
     stop_at_closing_brace: bool,
     brace_depth: &mut usize,
 ) -> DartScanTransition {
@@ -48,19 +64,19 @@ fn dart_code_transition(
         return DartScanTransition::ContinueAt(skip_dart_block_comment(source, index + 2));
     }
     if matches!(source[index], b'\'' | b'"') {
-        return DartScanTransition::ContinueAt(scan_dart_string(source, output, index));
+        return DartScanTransition::ContinueAt(scan_dart_string(source, output, index, mode));
     }
     if let Some(transition) = dart_brace_transition(
         source[index],
         output,
         index,
-        copy,
+        mode,
         stop_at_closing_brace,
         brace_depth,
     ) {
         return transition;
     }
-    if copy {
+    if mode != ScanMode::Masked {
         output[index] = source[index];
     }
     DartScanTransition::ContinueAt(index + 1)
@@ -93,7 +109,7 @@ fn dart_brace_transition(
     byte: u8,
     output: &mut [u8],
     index: usize,
-    copy: bool,
+    mode: ScanMode,
     stop_at_closing_brace: bool,
     brace_depth: &mut usize,
 ) -> Option<DartScanTransition> {
@@ -106,7 +122,7 @@ fn dart_brace_transition(
             None
         }
         b'}' => {
-            if copy {
+            if mode != ScanMode::Masked {
                 output[index] = byte;
             }
             if *brace_depth == 0 {
@@ -159,12 +175,16 @@ fn is_raw_dart_string(source: &[u8], quote: usize) -> bool {
         && (quote == 1 || !(source[quote - 2].is_ascii_alphanumeric() || source[quote - 2] == b'_'))
 }
 
-fn scan_dart_string(source: &[u8], output: &mut [u8], quote: usize) -> usize {
+fn scan_dart_string(source: &[u8], output: &mut [u8], quote: usize, mode: ScanMode) -> usize {
     let state = DartStringState::at(source, quote);
-    output[quote..quote + state.delimiter_width].fill(b' ');
+    output[quote..quote + state.delimiter_width].fill(if mode == ScanMode::Argument {
+        state.delimiter
+    } else {
+        b' '
+    });
     let mut index = quote + state.delimiter_width;
     while index < source.len() {
-        match dart_string_transition(source, output, index, state) {
+        match dart_string_transition(source, output, index, state, mode) {
             DartScanTransition::ContinueAt(next) => index = next,
             DartScanTransition::CompleteAt(end) => return end,
         }
@@ -177,6 +197,7 @@ fn dart_string_transition(
     output: &mut [u8],
     index: usize,
     state: DartStringState,
+    mode: ScanMode,
 ) -> DartScanTransition {
     if !state.raw && source[index] == b'\\' {
         let end = (index + 2).min(source.len());
@@ -188,17 +209,51 @@ fn dart_string_transition(
         return DartScanTransition::ContinueAt(end);
     }
     if state.closes_at(source, index) {
-        output[index..index + state.delimiter_width].fill(b' ');
+        output[index..index + state.delimiter_width].fill(if mode == ScanMode::Argument {
+            state.delimiter
+        } else {
+            b' '
+        });
         return DartScanTransition::CompleteAt(index + state.delimiter_width);
     }
-    if !state.raw && source[index..].starts_with(b"${") {
-        output[index] = b'$';
-        output[index + 1] = b'{';
-        let next = scan_dart_code(source, output, index + 2, true, true);
-        return DartScanTransition::ContinueAt(next);
+    if !state.raw && source[index] == b'$' {
+        return scan_interpolation(source, output, index, mode);
     }
     if source[index] != b'\n' {
         output[index] = b' ';
     }
+    DartScanTransition::ContinueAt(index + 1)
+}
+
+fn scan_interpolation(
+    source: &[u8],
+    output: &mut [u8],
+    index: usize,
+    mode: ScanMode,
+) -> DartScanTransition {
+    if source.get(index + 1) == Some(&b'{') {
+        output[index] = b'$';
+        output[index + 1] = b'{';
+        let nested = if mode == ScanMode::Argument {
+            mode
+        } else {
+            ScanMode::Interpolation
+        };
+        let next = scan_dart_code(source, output, index + 2, nested, true);
+        return DartScanTransition::ContinueAt(next);
+    }
+    if mode == ScanMode::Argument {
+        // In "$name.field" only the name is evaluated.
+        let mut end = index + 1;
+        while source
+            .get(end)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || !b.is_ascii())
+        {
+            end += 1;
+        }
+        output[index..end].copy_from_slice(&source[index..end]);
+        return DartScanTransition::ContinueAt(end);
+    }
+    output[index] = b' ';
     DartScanTransition::ContinueAt(index + 1)
 }

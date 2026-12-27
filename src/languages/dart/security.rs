@@ -1,10 +1,13 @@
+use super::interpolations::argument_code;
+use super::{IDENTIFIER, contains_identifier};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::findings::{Finding, Severity};
-use crate::languages::dart::comments::mask_comments;
+use crate::languages::dart::comments::{mask_comments, mask_comments_preserving_strings};
 use crate::languages::line_at;
 use crate::rule_catalog;
 #[cfg(test)]
@@ -66,7 +69,10 @@ fn functions(source: &str) -> Vec<Function> {
                 .find(';')
                 .map_or(source.len(), |relative| marker.end() + relative + 1)
         };
-        let parameters = parameter_names(captures.name("parameters").unwrap().as_str());
+        let parameters = super::parameter_names(split_top_level(
+            captures.name("parameters").unwrap().as_str(),
+            b',',
+        ));
         let locals = LOCAL_DECLARATION
             .captures_iter(&source[marker.end()..end])
             .filter_map(|declaration| declaration.get(1).map(|name| name.as_str().to_owned()))
@@ -79,26 +85,6 @@ fn functions(source: &str) -> Vec<Function> {
         });
     }
     result
-}
-
-fn parameter_names(parameters: &str) -> BTreeSet<String> {
-    split_top_level(parameters, b',')
-        .into_iter()
-        .filter_map(|parameter| {
-            let declaration = parameter.split('=').next().unwrap_or(parameter).trim();
-            IDENTIFIER
-                .find_iter(declaration)
-                .map(|identifier| identifier.as_str())
-                .filter(|identifier| {
-                    !matches!(
-                        *identifier,
-                        "required" | "final" | "const" | "covariant" | "this" | "super"
-                    )
-                })
-                .last()
-                .map(str::to_owned)
-        })
-        .collect()
 }
 
 fn enclosing_function(functions: &[Function], offset: usize) -> Option<&Function> {
@@ -255,11 +241,12 @@ fn qualify_invocation(
     classes: &[Class],
     constants: &SqlConstants,
 ) -> InvocationQualification {
+    let code = LazyCell::new(|| argument_code(arguments));
     let sql_interpolation = SQL_METHODS.contains(&invocation.method)
-        && unsafe_sql(arguments, invocation.start, function, classes, constants);
+        && unsafe_sql(&code, invocation.start, function, classes, constants);
     let process_untrusted_argument = invocation.target == "Process"
         && PROCESS_METHODS.contains(&invocation.method)
-        && references_parameter(arguments, function, &COMMAND_INPUT_NAME);
+        && references_parameter(&code, function, &COMMAND_INPUT_NAME);
     let path_kind = match (invocation.target, invocation.method) {
         ("", "File" | "Directory") => Some(PathInvocationKind::Constructor),
         ("File" | "Directory" | "p" | "path", method) if PATH_METHODS.contains(&method) => {
@@ -268,11 +255,11 @@ fn qualify_invocation(
         _ => None,
     };
     let path_traversal = path_kind.filter(|_| {
-        references_unguarded_path_parameter(arguments, invocation.start, function, original, masked)
+        references_unguarded_path_parameter(&code, invocation.start, function, original, masked)
     });
     let sensitive_data_logging = (LOGGING_METHODS.contains(&invocation.method)
         || invocation.method == "print" && invocation.target.is_empty())
-        && logs_sensitive_data(arguments);
+        && logs_sensitive_data(arguments, &code);
     InvocationQualification {
         sql_interpolation,
         process_untrusted_argument,
@@ -339,19 +326,62 @@ fn unsafe_sql(
     classes: &[Class],
     constants: &SqlConstants,
 ) -> bool {
-    if STRING_CONCATENATION.is_match(arguments) {
-        return true;
-    }
-    INTERPOLATION.captures_iter(arguments).any(|captures| {
-        let Some(expression) = captures
-            .name("braced")
-            .or_else(|| captures.name("simple"))
-            .map(|matched| matched.as_str().trim())
-        else {
-            return true;
-        };
-        !literal_sql_constant(expression, offset, function, classes, constants)
+    sql_text_arguments(arguments).any(|argument| {
+        STRING_CONCATENATION.is_match(argument)
+            || INTERPOLATION.captures_iter(argument).any(|captures| {
+                let Some(expression) = captures.name("braced").or_else(|| captures.name("simple"))
+                else {
+                    return true;
+                };
+                !literal_sql_constant(
+                    expression.as_str().trim(),
+                    offset,
+                    function,
+                    classes,
+                    constants,
+                )
+            })
     })
+}
+
+fn sql_text_arguments(arguments: &str) -> impl Iterator<Item = &str> {
+    split_top_level(arguments, b',')
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, argument)| {
+            let argument = argument.trim();
+            let sql = index == 0 || SQL_FRAGMENT.is_match(argument);
+            (sql && !SQL_BIND_VALUES.is_match(argument) && !callback_argument(argument))
+                .then_some(argument)
+        })
+}
+
+// The shared inline SQL rule also checks assignments and unknown APIs.
+// Narrow its evidence only when we can identify the enclosing SQL call.
+pub(crate) fn has_sql_interpolation(line: &str, statement: usize) -> bool {
+    let code = argument_code(line);
+    if let Some(call) = invocations(&code).into_iter().rev().find(|call| {
+        call.open < statement && statement < call.close && SQL_METHODS.contains(&call.method)
+    }) {
+        // Preserve separate dynamic statements on the same line.
+        return INTERPOLATION.is_match(&code[..call.open])
+            || INTERPOLATION.is_match(&code[call.close..])
+            || sql_text_arguments(&code[call.open + 1..call.close])
+                .any(|argument| INTERPOLATION.is_match(argument));
+    }
+    INTERPOLATION.is_match(&code)
+}
+
+fn callback_argument(argument: &str) -> bool {
+    if !argument.starts_with('(') {
+        return false;
+    }
+    let Some(close) = matching_delimiter(argument, 0, b'(', b')') else {
+        return false;
+    };
+    let tail = argument[close + 1..].trim_start();
+    let body = tail.strip_prefix("async").unwrap_or(tail).trim_start();
+    body.starts_with('{') || body.starts_with("=>")
 }
 
 fn literal_sql_constant(
@@ -474,70 +504,23 @@ fn statement_end(source: &str, offset: usize) -> Option<(usize, bool)> {
     ))
 }
 
-fn logs_sensitive_data(arguments: &str) -> bool {
-    let interpolation_names = INTERPOLATION
-        .captures_iter(arguments)
-        .filter_map(|captures| captures.name("braced").or_else(|| captures.name("simple")))
-        .flat_map(|expression| expression_identifiers(expression.as_str()))
-        .collect::<BTreeSet<_>>();
-    let outside_strings = mask_string_contents(arguments);
-    let mut names = expression_identifiers(&outside_strings);
-    names.extend(interpolation_names);
-    names.iter().any(|name| sensitive_identifier(name))
-        || RESET_PASSWORD_TOKEN.is_match(arguments)
-            && names.iter().any(|name| name.eq_ignore_ascii_case("token"))
-}
-
-fn expression_identifiers(expression: &str) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for identifier in IDENTIFIER.find_iter(expression) {
-        let after = &expression[identifier.end()..];
-        if after.trim_start().starts_with('.') {
+fn logs_sensitive_data(arguments: &str, code: &str) -> bool {
+    let mut token = false;
+    for identifier in IDENTIFIER.find_iter(code) {
+        if code[identifier.end()..].trim_start().starts_with('.') {
             continue;
         }
-        names.insert(identifier.as_str().to_owned());
+        let name = identifier.as_str();
+        if sensitive_identifier(name) {
+            return true;
+        }
+        token |= name.eq_ignore_ascii_case("token");
     }
-    names
+    token && RESET_PASSWORD_TOKEN.is_match(&mask_comments_preserving_strings(arguments))
 }
 
 fn sensitive_identifier(name: &str) -> bool {
     SENSITIVE_NAME.is_match(name) && !SENSITIVE_METADATA_SUFFIX.is_match(name)
-}
-
-fn mask_string_contents(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut masked = bytes.to_vec();
-    let mut quote = None;
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if let Some(delimiter) = quote {
-            if bytes[index] == b'\\' {
-                masked[index] = b' ';
-                if index + 1 < bytes.len() {
-                    masked[index + 1] = b' ';
-                }
-                index += 2;
-            } else if bytes[index] == delimiter {
-                quote = None;
-                index += 1;
-            } else {
-                masked[index] = b' ';
-                index += 1;
-            }
-        } else if matches!(bytes[index], b'\'' | b'"') {
-            quote = Some(bytes[index]);
-            index += 1;
-        } else {
-            index += 1;
-        }
-    }
-    String::from_utf8(masked).expect("ASCII string masking preserves UTF-8")
-}
-
-fn contains_identifier(source: &str, identifier: &str) -> bool {
-    Regex::new(&format!(r"\b{}\b", regex::escape(identifier)))
-        .unwrap()
-        .is_match(source)
 }
 
 fn finding(code: &str, path: &str, line: usize, message: &str) -> Finding {
@@ -589,7 +572,6 @@ static FUNCTION_START: LazyLock<Regex> = LazyLock::new(|| {
 static LOCAL_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?:final|var|const|late(?:\s+final)?|[A-Za-z_]\w*(?:<[^;=]+>)?\??)\s+([A-Za-z_]\w*)\s*(?:=|;)").unwrap()
 });
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").unwrap());
 static CLASS_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bclass\s+([A-Za-z_]\w*)[^\{;]*\{").unwrap());
 static CONST_STRING: LazyLock<Regex> = LazyLock::new(|| {
@@ -606,6 +588,14 @@ static INVOCATION: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:(?P<target>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*)?(?P<method>[A-Za-z_]\w*)\s*\(",
     )
     .unwrap()
+});
+static SQL_BIND_VALUES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:arguments|parameters|whereArgs|substitutionValues)\s*:")
+        .expect("SQL bind argument regex must compile")
+});
+static SQL_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:sql|query|table|where|orderBy|groupBy|having|columns)\s*:")
+        .expect("SQL fragment name regex must compile")
 });
 static INTERPOLATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\$(?:\{(?P<braced>[^}]+)\}|(?P<simple>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?))").unwrap()
@@ -640,124 +630,4 @@ static RESET_PASSWORD_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)reset[\s_-]+password[\s_-]+token").unwrap());
 
 #[cfg(test)]
-mod tests {
-    use crate::languages::dart::test_helpers::Fixture;
-
-    use super::*;
-
-    #[test]
-    fn finds_certificate_sql_process_path_and_logging_risks() {
-        let fixture = Fixture::new([(
-            "lib/advanced.dart",
-            "class Risky {\n  void init() {\n    client.badCertificateCallback = (_, __, ___) => true;\n  }\n  Future<void> load(String command, String userPath, String password) async {\n    Process.run(command, <String>[userPath]);\n    final file = File(userPath);\n    db.rawQuery('SELECT * FROM users WHERE name = $password');\n    logger.info('password=$password');\n  }\n}",
-        )]);
-
-        assert_eq!(
-            code_lines(&fixture),
-            vec![
-                ("dart-bad-certificate-callback".to_owned(), 3),
-                ("dart-path-traversal".to_owned(), 7),
-                ("dart-process-untrusted-argument".to_owned(), 6),
-                ("dart-sensitive-data-logging".to_owned(), 9),
-                ("dart-sql-interpolation".to_owned(), 8),
-            ]
-        );
-    }
-
-    #[test]
-    fn detects_both_unconditional_certificate_callback_names() {
-        let fixture = Fixture::new([(
-            "lib/client.dart",
-            "void configure(dynamic config) {\n  config.onBadCertificate = (_) => true;\n  config.badCertificateCallback = (_) { return true; };\n}",
-        )]);
-
-        assert_eq!(
-            findings_for(&fixture, "dart-bad-certificate-callback")
-                .into_iter()
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>(),
-            vec![2, 3]
-        );
-    }
-
-    #[test]
-    fn allows_literal_sql_constants_but_reports_runtime_and_shadowed_values() {
-        let fixture = Fixture::new([(
-            "lib/queries.dart",
-            "const String logTable = 'logs';\nclass Schema {\n  static const String idColumn = '_id';\n  static const String messageColumn = 'message';\n  void safe() { db.execute('create table $logTable (${Schema.idColumn}, $messageColumn)'); }\n  void query(String column) { db.rawQuery('select $column from $logTable'); }\n  void shadow() { final logTable = runtimeTable(); db.execute('delete from $logTable'); }\n  void concatenate(String suffix) { db.execute('select * from ' + suffix); }\n}",
-        )]);
-
-        assert_eq!(
-            findings_for(&fixture, "dart-sql-interpolation")
-                .into_iter()
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>(),
-            vec![6, 7, 8]
-        );
-    }
-
-    #[test]
-    fn logs_secret_values_but_not_sensitive_metadata_or_plain_text() {
-        let fixture = Fixture::new([(
-            "lib/logging.dart",
-            "void report(validationResponse, passwordReset, config, password, cookieName, String apiKey) {\n  log(validationResponse.passwordHash);\n  log(password);\n  log(passwordReset.userId);\n  log(config.minPasswordLength);\n  log(cookieName);\n  print('No --service-key provided');\n  print('Using $apiKey');\n}\nvoid validate(String email, String token) {\n  Log.info('Validate reset password token: $email, $token');\n}\nvoid parse(String token) {\n  Log.info('Parsed token: $token');\n}",
-        )]);
-
-        assert_eq!(
-            findings_for(&fixture, "dart-sensitive-data-logging")
-                .into_iter()
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>(),
-            vec![2, 3, 8, 11]
-        );
-    }
-
-    #[test]
-    fn requires_untrusted_provenance_and_complete_prior_path_guards() {
-        let fixture = Fixture::new([(
-            "lib/paths.dart",
-            "final windowsAbsolutePath = RegExp(r'^[A-Za-z]:[\\\\/]');\nfinal pathSeparator = RegExp(r'[\\\\/]');\nFile bundled(String fileName) => File(join(root, fileName));\nFile guarded(String root, String relativePath) {\n  if (relativePath.startsWith('/') || relativePath.startsWith(r'\\') || windowsAbsolutePath.hasMatch(relativePath) || relativePath.split(pathSeparator).contains('..')) {\n    return null;\n  }\n  return File('$root/$relativePath');\n}\nFile incomplete(String root, String relativePath) {\n  if (relativePath.startsWith('/') || relativePath.split(pathSeparator).contains('..')) throw ArgumentError.value(relativePath);\n  return File('$root/$relativePath');\n}\nFile late(String root, String relativePath) {\n  final file = File('$root/$relativePath');\n  if (relativePath.startsWith('/') || relativePath.startsWith(r'\\') || windowsAbsolutePath.hasMatch(relativePath) || relativePath.split(pathSeparator).contains('..')) throw ArgumentError.value(relativePath);\n  return file;\n}\nvoid safeProcess(String fileName) { Process.run('cat', <String>[fileName]); }",
-        )]);
-
-        assert_eq!(
-            findings_for(&fixture, "dart-path-traversal")
-                .into_iter()
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>(),
-            vec![12, 15]
-        );
-        assert!(findings_for(&fixture, "dart-process-untrusted-argument").is_empty());
-    }
-
-    #[test]
-    fn malformed_security_syntax_does_not_hide_valid_findings() {
-        let fixture = Fixture::new([(
-            "lib/malformed.dart",
-            "class Broken {\n  void malformed(String password) {\n    final = password;\n    db.rawQuery('SELECT ${');\n    logger.info('password=${');\n  }\n  void valid(String password) {\n    db.rawQuery('SELECT $password');\n    logger.info('password=$password');\n  }",
-        )]);
-
-        assert_eq!(
-            code_lines(&fixture),
-            vec![
-                ("dart-sensitive-data-logging".to_owned(), 9),
-                ("dart-sql-interpolation".to_owned(), 8),
-            ]
-        );
-    }
-
-    fn findings_for(fixture: &Fixture, code: &str) -> Vec<Finding> {
-        analyze(&fixture.context())
-            .into_iter()
-            .filter(|finding| finding.code == code)
-            .collect()
-    }
-
-    fn code_lines(fixture: &Fixture) -> Vec<(String, usize)> {
-        let mut findings = analyze(&fixture.context())
-            .into_iter()
-            .map(|finding| (finding.code, finding.line))
-            .collect::<Vec<_>>();
-        findings.sort();
-        findings
-    }
-}
+mod tests;

@@ -1,3 +1,4 @@
+use super::IDENTIFIER;
 mod async_guards;
 
 use async_guards::AsyncGuards;
@@ -95,7 +96,10 @@ fn scopes(source: &str) -> Vec<Scope> {
             name: name.to_owned(),
             body_start,
             end,
-            parameters: parameter_names(captures.name("parameters").unwrap().as_str()),
+            parameters: super::parameter_names(split_top_level(
+                captures.name("parameters").unwrap().as_str(),
+                b',',
+            )),
             return_type: Some(return_type.to_owned()),
             is_async: captures.name("async").is_some(),
         });
@@ -134,7 +138,10 @@ fn scopes(source: &str) -> Vec<Scope> {
             name: "async callback".to_owned(),
             body_start,
             end,
-            parameters: parameter_names(captures.name("parameters").unwrap().as_str()),
+            parameters: super::parameter_names(split_top_level(
+                captures.name("parameters").unwrap().as_str(),
+                b',',
+            )),
             return_type: None,
             is_async: captures.name("async").is_some(),
         });
@@ -164,25 +171,6 @@ fn expression_end(source: &str, start: usize) -> usize {
         depth.consume(*byte);
     }
     source.len()
-}
-
-fn parameter_names(parameters: &str) -> BTreeSet<String> {
-    split_top_level(parameters, b',')
-        .into_iter()
-        .filter_map(|parameter| {
-            IDENTIFIER
-                .find_iter(parameter.split('=').next().unwrap_or(parameter))
-                .map(|identifier| identifier.as_str())
-                .filter(|identifier| {
-                    !matches!(
-                        *identifier,
-                        "required" | "final" | "const" | "covariant" | "this" | "super"
-                    )
-                })
-                .last()
-                .map(str::to_owned)
-        })
-        .collect()
 }
 
 fn enclosing_scope(scopes: &[Scope], offset: usize) -> Option<&Scope> {
@@ -518,7 +506,6 @@ static CLOSURE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").unwrap());
 static THROW_KEYWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bthrow\b").unwrap());
 static CATCH_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:(?:\bon\s+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^>]+>)?\s+)(?:catch\s*\((?P<typed_parameters>[^)]*)\)\s*)?|\bcatch\s*\((?P<untyped_parameters>[^)]*)\)\s*)\{").unwrap()

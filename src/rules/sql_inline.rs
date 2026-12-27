@@ -17,9 +17,10 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
         if !SUPPORTED_PATH.is_match(path) {
             continue;
         }
+        let dart = path.to_ascii_lowercase().ends_with(".dart");
         let lines = sql_source_lines(path, source);
         for index in 0..lines.len() {
-            if reportable_dynamic_sql(&lines, index, source) {
+            if reportable_dynamic_sql(&lines, index, source, dart) {
                 findings.push(finding(path, index + 1));
             }
         }
@@ -106,7 +107,7 @@ fn sql_source_lines(path: &str, source: &str) -> Vec<String> {
     lines
 }
 
-fn reportable_dynamic_sql(lines: &[String], index: usize, source: &str) -> bool {
+fn reportable_dynamic_sql(lines: &[String], index: usize, source: &str, dart: bool) -> bool {
     let line = &lines[index];
     if ignored_sql_line(line) {
         return false;
@@ -117,7 +118,14 @@ fn reportable_dynamic_sql(lines: &[String], index: usize, source: &str) -> bool 
     if statement_uses_bound_from(line, &statement) || is_management_object_query(lines, index) {
         return false;
     }
-    has_unsafe_dynamic_sql(line, lines, index, source) && is_sql_construction_context(lines, index)
+    is_sql_construction_context(lines, index)
+        && has_unsafe_dynamic_sql(
+            line,
+            lines,
+            index,
+            source,
+            dart.then_some(statement.start()),
+        )
 }
 
 fn ignored_sql_line(line: &str) -> bool {
@@ -130,11 +138,20 @@ fn statement_uses_bound_from(line: &str, statement: &regex::Match<'_>) -> bool {
         && line[statement.end()..].trim_start().starts_with(':')
 }
 
-fn has_unsafe_dynamic_sql(line: &str, lines: &[String], index: usize, source: &str) -> bool {
+fn has_unsafe_dynamic_sql(
+    line: &str,
+    lines: &[String],
+    index: usize,
+    source: &str,
+    dart_statement: Option<usize>,
+) -> bool {
     let concatenated = line.contains('+') && is_concatenated_sql(line);
     let interpolated = JS_INTERPOLATION.is_match(line) || is_csharp_interpolated(line);
     concatenated
         || (interpolated
+            && dart_statement.is_none_or(|offset| {
+                crate::languages::dart::security::has_sql_interpolation(line, offset)
+            })
             && !has_safe_sql_interpolation(line, lines, index, source)
             && !is_ef_core_parameterized_interpolation(lines, index))
 }
@@ -488,6 +505,31 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn dart_sql_rules_distinguish_query_text_from_bound_values() {
+        let fixture = Fixture::new([(
+            "query.dart",
+            r#"void lookup(String id) {
+  db.rawQuery('SELECT id, name FROM users WHERE id = ?', ['${id}']);
+  db.rawQuery(r'SELECT id FROM users WHERE id = ${id}');
+  db.rawQuery('SELECT id FROM users WHERE id = \${id}');
+  db.rawQuery('SELECT id FROM users WHERE id = ${id}', [id]);
+  db.rawQuery('SELECT id FROM users WHERE id = ' + id, ['${id}']);
+  db.rawQuery('SELECT id FROM users'); db.rawQuery('SELECT id FROM users WHERE id = ${id}');
+}"#,
+        )]);
+        let context = fixture.context();
+        for findings in [
+            analyze(&context),
+            crate::languages::dart::security::analyze(&context),
+        ] {
+            assert_eq!(
+                findings.iter().map(|f| f.line).collect::<Vec<_>>(),
+                [5, 6, 7]
+            );
+        }
+    }
 
     #[test]
     fn reports_interpolated_sql_assignments() {

@@ -1,5 +1,7 @@
 mod json_casts;
 
+use super::{IDENTIFIER, contains_identifier};
+
 use json_casts::json_cast_findings;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
@@ -574,22 +576,7 @@ fn add_enum_persistence_finding(
 
 fn parameter_names(parameters: &str) -> BTreeSet<String> {
     let parameters = strip_parameter_delimiters(parameters);
-    quote_aware_split_top_level(parameters, b',')
-        .into_iter()
-        .filter_map(|parameter| {
-            IDENTIFIER
-                .find_iter(parameter.split('=').next().unwrap_or(parameter))
-                .map(|matched| matched.as_str())
-                .filter(|identifier| {
-                    !matches!(
-                        *identifier,
-                        "required" | "final" | "const" | "covariant" | "this" | "super"
-                    )
-                })
-                .last()
-                .map(str::to_owned)
-        })
-        .collect()
+    super::parameter_names(quote_aware_split_top_level(parameters, b','))
 }
 
 fn strip_parameter_delimiters(parameters: &str) -> &str {
@@ -634,12 +621,6 @@ fn compact(value: &str) -> String {
         .chars()
         .filter(|character| !character.is_whitespace())
         .collect()
-}
-
-fn contains_identifier(source: &str, identifier: &str) -> bool {
-    Regex::new(&format!(r"\b{}\b", regex::escape(identifier)))
-        .unwrap()
-        .is_match(source)
 }
 
 fn ordered_captures(pattern: &Regex, source: &str) -> Vec<String> {
@@ -710,7 +691,6 @@ static CLASS_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bclass\s+([A-Za-z_]\w*)[^\{;]*\{").unwrap());
 static ENUM_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\benum\s+([A-Za-z_]\w*)\s*\{").unwrap());
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").unwrap());
 static METHOD_BLOCK_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\)\s*(?:async\s*)?(?:sync\s*\*)?$|\b(?:get|set)\s+\w+$").unwrap()
 });

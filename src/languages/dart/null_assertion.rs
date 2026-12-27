@@ -1,5 +1,7 @@
 mod conditions;
 
+use super::branches::{Branch, IfRegion, if_conditions};
+
 use conditions::{getter_conditions_at, parse_condition};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -265,68 +267,50 @@ fn key_proven_by_iteration(source: &str, assertion: usize, target: &str) -> bool
     nearest.is_some_and(|matched| expected.is_match(matched.as_str()))
 }
 
-#[derive(Debug)]
-struct IfRegion {
-    start: usize,
-    condition: String,
-    then_range: (usize, usize),
-    else_range: Option<(usize, usize)>,
-    then_exits: bool,
-    else_exits: bool,
-    end: usize,
-    parent_block: Option<usize>,
-}
-
 fn parse_if_regions(source: &str) -> Vec<IfRegion> {
-    let mut regions = Vec::new();
-    for matched in IF_START.find_iter(source) {
-        let open = matched.end() - 1;
-        let Some(close) = matching_delimiter(source, open, b'(', b')') else {
-            continue;
-        };
-        let statement_start = skip_whitespace(source, close + 1);
-        if source[statement_start..].starts_with("...") {
-            continue;
-        }
-        let Some((then_start, then_end, then_exits)) = statement_range(source, close + 1) else {
-            continue;
-        };
-        let after_then = skip_whitespace(source, then_end);
-        let mut else_range = None;
-        let mut else_exits = false;
-        let mut end = then_end;
-        if source[after_then..].starts_with("else")
-            && is_keyword_boundary(source, after_then, after_then + 4)
-            && let Some((start, finish, exits)) = statement_range(source, after_then + 4)
-        {
-            else_range = Some((start, finish));
-            else_exits = exits;
-            end = finish;
-        }
-        regions.push(IfRegion {
-            start: matched.start(),
-            condition: source[open + 1..close].trim().to_owned(),
-            then_range: (then_start, then_end),
-            else_range,
-            then_exits,
-            else_exits,
-            end,
-            parent_block: enclosing_braces(source, matched.start()).last().copied(),
-        });
-    }
-    regions
+    if_conditions(source)
+        .filter_map(|(start, condition, body)| {
+            if source[skip_whitespace(source, body)..].starts_with("...") {
+                return None;
+            }
+            let then = statement_range(source, body)?;
+            let after = skip_whitespace(source, then.end);
+            let otherwise = if source[after..].starts_with("else")
+                && is_keyword_boundary(source, after, after + 4)
+            {
+                statement_range(source, after + 4)
+            } else {
+                None
+            };
+            Some(IfRegion::new(
+                start,
+                condition,
+                then,
+                otherwise,
+                enclosing_braces(source, start).last().copied(),
+            ))
+        })
+        .collect()
 }
 
-fn statement_range(source: &str, offset: usize) -> Option<(usize, usize, bool)> {
+fn statement_range(source: &str, offset: usize) -> Option<Branch> {
     let start = skip_whitespace(source, offset);
     if source.as_bytes().get(start) == Some(&b'{') {
         let close = matching_delimiter(source, start, b'{', b'}')?;
         let body = &source[start + 1..close];
-        return Some((start, close + 1, block_always_exits(body)));
+        return Some(Branch {
+            start,
+            end: close + 1,
+            exits: block_always_exits(body),
+        });
     }
     let end = statement_end(source, start)?;
     let statement = source[start..end].trim_start();
-    Some((start, end, statement_always_exits(statement)))
+    Some(Branch {
+        start,
+        end,
+        exits: statement_always_exits(statement),
+    })
 }
 
 fn statement_end(source: &str, start: usize) -> Option<usize> {
@@ -574,17 +558,11 @@ fn last_boolean_operator(prefix: &str) -> Option<(&'static str, usize)> {
         match bytes[index] {
             b'(' | b'[' => depth += 1,
             b')' | b']' => depth = depth.saturating_sub(1),
-            b'&' if bytes[index + 1] == b'&' => {
+            byte @ (b'&' | b'|') if bytes[index + 1] == byte => {
                 if operator_depth.is_none_or(|current| depth <= current) {
                     operator_depth = Some(depth);
-                    result = Some(("&&", index));
-                }
-                index += 1;
-            }
-            b'|' if bytes[index + 1] == b'|' => {
-                if operator_depth.is_none_or(|current| depth <= current) {
-                    operator_depth = Some(depth);
-                    result = Some(("||", index));
+                    let operator = if byte == b'&' { "&&" } else { "||" };
+                    result = Some((operator, index));
                 }
                 index += 1;
             }
@@ -735,7 +713,6 @@ static MAP_LOOKUP: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SIMPLE_TARGET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]]+\])*$").unwrap());
-static IF_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bif\s*\(").unwrap());
 static FOR_HEADER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfor\s*\([^{}]*\)").unwrap());
 static FOR_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfor\s*\(").unwrap());
 static EXITING_STATEMENT_START: LazyLock<Regex> = LazyLock::new(|| {

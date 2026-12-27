@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
   "suggestion": "Redact tokens, passwords, and secrets before writing log or diagnostic messages.",
-  "version": 5,
+  "version": 6,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -28,6 +28,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Checks argument identifiers and live interpolation expressions. It does not resolve logger implementations or prove redaction."
   ]
 }

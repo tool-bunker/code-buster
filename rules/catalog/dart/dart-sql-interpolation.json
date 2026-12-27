@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
   "suggestion": "Use parameterized SQL queries with bound placeholders instead of string interpolation.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -28,6 +28,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Checks the first positional SQL argument and recognized named query fragments. It skips direct callbacks and bind values. Custom database signatures and indirect query construction may require review."
   ]
 }

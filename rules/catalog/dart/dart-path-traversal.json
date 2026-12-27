@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
   "suggestion": "Canonicalize paths and verify they remain inside the intended base directory before accessing the filesystem.",
-  "version": 4,
+  "version": 5,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -28,6 +28,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Checks direct parameter references and recognized guards. It does not resolve paths or follow aliases."
   ]
 }

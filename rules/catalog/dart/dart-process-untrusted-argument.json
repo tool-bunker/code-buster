@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "This Dart construct can weaken static safety, reliability, or security.",
   "suggestion": "Validate and allowlist external inputs before passing them as subprocess arguments.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -28,6 +28,6 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
-    "Uses conservative source-pattern matching after comment/literal masking; verify surrounding control flow and project conventions."
+    "Matches parameter names in executable argument expressions, including interpolations. It does not follow aliases or prove that input is untrusted."
   ]
 }
