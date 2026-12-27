@@ -22,7 +22,7 @@
     "css",
     "svelte"
   ],
-  "implementation": "src/languages/css/rules.rs",
+  "implementation": "src/languages/css/rules/blocks.rs",
   "languages": [
     "css",
     "html"
