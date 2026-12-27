@@ -1,5 +1,6 @@
 use super::{finding, has_unsafe_c_string_call, mask_cpp_source_non_code};
 use crate::findings::Finding;
+use crate::languages::looks_like_credential;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -89,25 +90,12 @@ fn has_non_literal_format_string(code_line: &str) -> bool {
 
 fn is_cpp_secret_value(identifier: &str, literal: &str) -> bool {
     const NON_SECRET_ID_PARTS: &[&str] = &["label", "header", "env", "path", "name"];
-    const PLACEHOLDER_PARTS: &[&str] = &["example", "placeholder", "changeme", "test"];
     let lower_id = identifier.to_ascii_lowercase();
     let lower_val = literal.to_ascii_lowercase();
-    if literal.len() < 12 || literal.contains([' ', '/']) {
-        return false;
-    }
-    if NON_SECRET_ID_PARTS
+    !NON_SECRET_ID_PARTS
         .iter()
         .any(|part| lower_id.contains(part))
-        || PLACEHOLDER_PARTS
-            .iter()
-            .any(|part| lower_val.contains(part))
-    {
-        return false;
-    }
-    let has_symbol_or_digit = literal
-        .bytes()
-        .any(|b| b.is_ascii_digit() || matches!(b, b'-' | b'_'));
-    has_symbol_or_digit && literal.bytes().any(|b| b.is_ascii_alphabetic())
+        && looks_like_credential(&lower_val)
 }
 
 static DIRECT_FORMAT_CALL: LazyLock<Regex> = LazyLock::new(|| {

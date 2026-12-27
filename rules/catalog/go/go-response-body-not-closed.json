@@ -21,7 +21,7 @@
   "packs": [
     "go"
   ],
-  "implementation": "src/languages/go/rules.rs",
+  "implementation": "src/languages/go/rules/resources.rs",
   "languages": [
     "go"
   ],

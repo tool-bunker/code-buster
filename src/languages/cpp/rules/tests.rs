@@ -480,3 +480,21 @@ fn reports_c_and_cpp_format_strings_command_execution_and_secrets_while_preservi
         ]
     );
 }
+
+#[test]
+fn credential_checks_preserve_cpp_identifier_exclusions() {
+    let sources = BTreeMap::from([(
+        "config.cpp".to_owned(),
+        r#"const char* apiSecretLabel = "synthetic-value-123";
+const char* apiSecretUrl = "synthetic-value-123";
+const char* templateSecretKey = "template-secret-key";
+const char* apiSecret = "Example-value-123";"#
+            .to_owned(),
+    )]);
+    let lines = analyze(&SourceAnalysisContext::unchanged(&sources))
+        .into_iter()
+        .filter(|f| f.code == "cpp-hardcoded-secret")
+        .map(|f| f.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [2, 3]);
+}

@@ -29,6 +29,18 @@ fn line_at(source: &str, offset: usize) -> usize {
         + 1
 }
 
+// C-family and Go checks share literal criteria, but filter identifiers separately.
+fn looks_like_credential(lower_literal: &str) -> bool {
+    const PLACEHOLDERS: &[&str] = &["example", "placeholder", "changeme", "test"];
+    lower_literal.len() >= 12
+        && !lower_literal.contains([' ', '/'])
+        && !PLACEHOLDERS.iter().any(|part| lower_literal.contains(part))
+        && lower_literal
+            .bytes()
+            .any(|byte| byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && lower_literal.bytes().any(|byte| byte.is_ascii_alphabetic())
+}
+
 pub(crate) fn strip_quoted_literals(line: &str) -> String {
     let mut result = String::with_capacity(line.len());
     let mut quote = None;

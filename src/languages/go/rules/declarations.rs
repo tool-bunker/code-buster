@@ -1,4 +1,4 @@
-use super::{GoStructureState, go_structure};
+use super::lexical::{GoStructureState, go_structure};
 use crate::trivial_wrappers::matching_delimiter;
 use regex::Regex;
 use std::sync::LazyLock;
