@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.1
+
 - Dart logging, process and path checks distinguish actual argument values
   from comments, raw strings, escaped dollar signs and literal examples.
   They still check both simple and braced string interpolation.
