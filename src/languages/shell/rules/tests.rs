@@ -316,3 +316,79 @@ fn joins_continuations_and_groups_repeated_advice_per_file() {
         ]
     );
 }
+
+fn expansion_lines(source: &str) -> Vec<usize> {
+    analyze(&BTreeMap::from([("run.sh".to_owned(), source.to_owned())]))
+        .into_iter()
+        .filter(|finding| finding.code == "shell-unquoted-expansion")
+        .map(|finding| finding.line)
+        .collect()
+}
+
+#[test]
+fn fixed_optional_flags_do_not_hide_other_splitting_risks() {
+    for flag in ["${verbose:+--verbose}", "${v+-v}", "${flag2:+--dry-run}"] {
+        assert!(expansion_lines(&format!("run {flag} \"$file\"")).is_empty());
+        assert_eq!(
+            expansion_lines(&format!("run {flag} $file\nrun $again")),
+            [1]
+        );
+    }
+    for value in [
+        "${v:---verbose}",
+        "${v:+--verbose -n}",
+        "${v:+--*}",
+        "${v:+$opts}",
+        "${v:+${opts}}",
+        "prefix${v:+--verbose}",
+        "${v:+--verbose}suffix",
+    ] {
+        assert_eq!(expansion_lines(&format!("run {value}")), [1], "{value}");
+    }
+    assert_eq!(expansion_lines("IFS=-\nrun ${v:+--verbose}"), [2]);
+}
+
+#[test]
+fn splitting_directive_applies_to_one_logical_command_without_consuming_the_file_finding() {
+    let source = r#"local IFS=' '
+  # shellcheck disable=SC2086
+run ${flags}
+# shellcheck disable=SC2006,SC2086,SC2155
+run \
+  $extras
+run $unknown
+run $later"#;
+    assert_eq!(expansion_lines(source), [7]);
+    assert_eq!(expansion_lines(&source.replace('\n', "\r\n")), [7]);
+    assert_eq!(
+        expansion_lines("# shellcheck disable=SC2086\nrun \"$safe\"\nrun $raw"),
+        [3]
+    );
+    let results = analyze(&BTreeMap::from([(
+        "remove.sh".to_owned(),
+        "# shellcheck disable=SC2086\nrm -rf $dir".to_owned(),
+    )]));
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].code, "shell-unguarded-recursive-remove");
+}
+
+#[test]
+fn unrelated_or_embedded_directives_do_not_suppress_splitting() {
+    for prefix in [
+        "echo ok # shellcheck disable=SC2086",
+        "# shellcheck disable=SC20860",
+        "# shellcheck disable=SC2155",
+        "echo 'begin\n# shellcheck disable=SC2086\nend'",
+        "cat <<'DOC'\n# shellcheck disable=SC2086\nDOC",
+    ] {
+        assert_eq!(
+            expansion_lines(&format!("{prefix}\nrun $raw")),
+            [prefix.lines().count() + 1],
+            "{prefix}"
+        );
+    }
+    assert_eq!(
+        expansion_lines("# shellcheck disable=SC2086\ntrue; run $raw"),
+        [2]
+    );
+}

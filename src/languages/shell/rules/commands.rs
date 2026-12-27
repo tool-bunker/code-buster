@@ -5,15 +5,17 @@ pub(super) struct LogicalCommand {
     pub(super) line: usize,
     pub(super) code: String,
     pub(super) outside_quotes: String,
+    pub(super) suppress_splitting: bool,
 }
 
 impl LogicalCommand {
-    fn new(line: usize, code: String) -> Self {
+    fn new(line: usize, code: String, suppress_splitting: bool) -> Self {
         let outside_quotes = mask_quoted_content(code.trim());
         Self {
             line,
             code,
             outside_quotes,
+            suppress_splitting,
         }
     }
 }
@@ -24,11 +26,12 @@ struct LogicalCommandBuilder {
     start_line: usize,
     heredoc: Option<(String, bool)>,
     lexer: ShellLexer,
+    suppress_splitting: bool,
 }
 
 impl LogicalCommandBuilder {
     fn push_line(&mut self, index: usize, raw: &str) -> Option<LogicalCommand> {
-        if self.consume_heredoc_line(raw) {
+        if self.consume_heredoc_line(raw) || self.consume_comment(raw) {
             return None;
         }
         let mut code = strip_shell_comment(raw, &mut self.lexer);
@@ -55,7 +58,16 @@ impl LogicalCommandBuilder {
         Some(LogicalCommand::new(
             self.start_line,
             std::mem::take(&mut self.current),
+            std::mem::take(&mut self.suppress_splitting),
         ))
+    }
+
+    fn consume_comment(&mut self, raw: &str) -> bool {
+        if !self.current.is_empty() || self.lexer.in_quote() || !raw.trim_start().starts_with('#') {
+            return false;
+        }
+        self.suppress_splitting |= DISABLE_SPLITTING.is_match(raw.trim());
+        true
     }
 
     fn consume_heredoc_line(&mut self, raw: &str) -> bool {
@@ -75,7 +87,7 @@ impl LogicalCommandBuilder {
 
     fn finish(self) -> Option<LogicalCommand> {
         (!self.current.trim().is_empty())
-            .then(|| LogicalCommand::new(self.start_line, self.current))
+            .then(|| LogicalCommand::new(self.start_line, self.current, self.suppress_splitting))
     }
 }
 
@@ -222,4 +234,9 @@ fn mask_quoted_content(line: &str) -> String {
 static HEREDOC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"<<(?P<strip>-)?[ \t]*["']?(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)["']?"#)
         .expect("heredoc regex must compile")
+});
+
+static DISABLE_SPLITTING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^#[ \t]*shellcheck[ \t]+disable=(?:SC[0-9]{4},)*SC2086(?:,SC[0-9]{4})*$")
+        .expect("ShellCheck directive regex must compile")
 });

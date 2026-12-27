@@ -18,6 +18,7 @@ use commands::{LogicalCommand, logical_commands};
 #[derive(Default)]
 struct ShellScanState {
     unquoted_expansion_reported: bool,
+    custom_ifs: bool,
     ignored_failure_reported: bool,
     declaration_mask_reported: bool,
 }
@@ -127,6 +128,14 @@ fn report_security_findings(
     dangerous_rm
 }
 
+fn splitting_advisory(command: &LogicalCommand, state: &ShellScanState) -> bool {
+    if command.suppress_splitting && !command.outside_quotes.contains([';', '|', '&']) {
+        return false;
+    }
+    command_argument_region(command.code.trim())
+        .is_some_and(|args| has_splitting_risk(args, !state.custom_ifs))
+}
+
 fn report_general_findings(
     path: &str,
     command: &LogicalCommand,
@@ -136,10 +145,8 @@ fn report_general_findings(
     state: &mut ShellScanState,
     findings: &mut Vec<Finding>,
 ) {
-    if !dangerous_rm
-        && !state.unquoted_expansion_reported
-        && command_argument_region(code).is_some_and(contains_unquoted_parameter_expansion)
-    {
+    state.custom_ifs |= IFS_REFERENCE.is_match(outside_quotes);
+    if !dangerous_rm && !state.unquoted_expansion_reported && splitting_advisory(command, state) {
         findings.push(finding(
             "shell-unquoted-expansion",
             path,
@@ -296,10 +303,14 @@ fn is_standalone_assignment(command: &str) -> bool {
 enum ParameterExpansion {
     Absent,
     Safe(usize),
-    Risk,
+    Risk(usize),
 }
 
 fn contains_unquoted_parameter_expansion(line: &str) -> bool {
+    has_splitting_risk(line, false)
+}
+
+fn has_splitting_risk(line: &str, allow_fixed_flags: bool) -> bool {
     let mut cursor = WordCursor::new(line);
     while let Some(token) = cursor.next_argument_byte() {
         if let Some(end) = non_splitting_region_end(cursor.bytes, token.index) {
@@ -307,12 +318,26 @@ fn contains_unquoted_parameter_expansion(line: &str) -> bool {
             continue;
         }
         match classify_parameter_expansion(cursor.bytes, token.index) {
-            ParameterExpansion::Risk => return true,
+            ParameterExpansion::Risk(end)
+                if allow_fixed_flags && fixed_optional_flag(line, token.index, end) =>
+            {
+                cursor.index = end
+            }
+            ParameterExpansion::Risk(_) => return true,
             ParameterExpansion::Safe(end) => cursor.index = end,
             ParameterExpansion::Absent => {}
         }
     }
     false
+}
+
+// Only an entire argument can disappear or become one literal flag.
+// Dynamic replacements and attached prefixes or suffixes still need review.
+fn fixed_optional_flag(line: &str, start: usize, end: usize) -> bool {
+    let bytes = line.as_bytes();
+    (start == 0 || bytes[start - 1].is_ascii_whitespace())
+        && bytes.get(end).is_none_or(u8::is_ascii_whitespace)
+        && FIXED_FLAG.is_match(&line[start..end])
 }
 
 fn classify_parameter_expansion(bytes: &[u8], index: usize) -> ParameterExpansion {
@@ -327,7 +352,7 @@ fn classify_parameter_expansion(bytes: &[u8], index: usize) -> ParameterExpansio
     {
         ParameterExpansion::Safe(end)
     } else {
-        ParameterExpansion::Risk
+        ParameterExpansion::Risk(end)
     }
 }
 
@@ -633,6 +658,13 @@ static IGNORED_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
 static NON_SPLITTING_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:case|for|select|let|typeset|declare|local|readonly|export|unset|alias|trap)\b")
         .expect("non-splitting shell context regex must compile")
+});
+
+static IFS_REFERENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bIFS\b").expect("IFS regex must compile"));
+static FIXED_FLAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:?\+--?[A-Za-z0-9][A-Za-z0-9_-]*\}$")
+        .expect("fixed shell flag regex must compile")
 });
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "An unquoted parameter expansion can split one value into multiple arguments and expand wildcard characters into filesystem paths.",
   "suggestion": "Quote scalar expansions, forward positional arguments with \"$@\", or use an array when intentional argument splitting is required.",
-  "version": 3,
+  "version": 4,
   "semanticMaturity": "text",
   "securityKind": "none",
   "taxonomy": [
@@ -32,6 +32,6 @@
     "Named parameters and the exact forwarding forms $@, $*, ${@}, and ${*} are recognized; individual positional parameters such as $1 and operators on special parameters are not resolved.",
     "At most one representative finding is reported per file and it is advisory by default.",
     "Variable values, arithmetic assignment success, and earlier validation are not resolved, so numeric-looking parameters are not assumed safe.",
-    "Intentional splitting through legacy scalar variables cannot be distinguished from accidental splitting."
+    "A standalone ShellCheck disable list containing SC2086 applies to the next simple logical command only. Fixed optional flags are excluded unless the scan has encountered an unquoted IFS reference. Shell environment state is not resolved."
   ]
 }
