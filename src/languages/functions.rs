@@ -279,7 +279,17 @@ include!("function_sources/cpp.rs");
 include!("function_sources/dart.rs");
 include!("function_sources/go.rs");
 include!("function_sources/indentation.rs");
+#[path = "function_sources/javascript_scanner.rs"]
+mod javascript_scanner;
+use javascript_scanner::is_javascript_identifier_byte;
+pub(crate) use javascript_scanner::{
+    JSX_NAME, javascript_braced_expression_end, javascript_function_syntax,
+    javascript_regex_literal_end, mask_javascript_strings_and_comments,
+    mask_javascript_strings_and_comments_with_interpolations, visit_javascript_comments,
+};
 include!("function_sources/javascript.rs");
+#[path = "function_sources/rust_quote.rs"]
+mod rust_quote;
 include!("function_sources/rust.rs");
 
 include!("function_sources/tests.rs");
