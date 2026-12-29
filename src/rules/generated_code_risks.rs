@@ -448,16 +448,31 @@ struct CommentFile<'a> {
     first: usize,
 }
 
+impl<'a> CommentFile<'a> {
+    // All zeroes represent a file that did not contribute to the median.
+    fn from_counts(
+        path: &'a str,
+        [code, comments, baseline_comments, first]: [usize; 4],
+    ) -> Option<Self> {
+        (code != 0 || baseline_comments != 0).then_some(Self {
+            path,
+            code,
+            comments,
+            baseline_comments,
+            first,
+        })
+    }
+}
+
 fn comment_findings(
     context: &SourceAnalysisContext<'_>,
     enabled: impl Fn(&str) -> bool,
 ) -> Vec<Finding> {
-    let density = enabled(DENSITY);
-    let narrate = enabled(NARRATION_RULE);
-    let restate = enabled(RESTATEMENT);
-    if !(density || narrate || restate) {
+    let checks = [DENSITY, NARRATION_RULE, RESTATEMENT].map(enabled);
+    if !checks.contains(&true) {
         return Vec::new();
     }
+    let mut cache = crate::analysis_cache::CommentCache::load(context.file_cache.as_ref(), checks);
     let mut files = Vec::new();
     let mut narration = Vec::new();
     let mut restatements = Vec::new();
@@ -465,7 +480,10 @@ fn comment_findings(
         if excluded_comment_path(path) {
             continue;
         }
-        // Only clean-code candidates need to retain their scan across packs.
+        if let Some(counts) = cache.lookup(path, source) {
+            files.extend(CommentFile::from_counts(path, counts));
+            continue;
+        }
         let local;
         let facts = match context.comment_cache(path).get() {
             Some(cached) => cached,
@@ -474,21 +492,51 @@ fn comment_findings(
                 &local
             }
         };
-        let informative = std::cell::LazyCell::new(|| informative_comment_lines(facts));
-        if density {
-            files.extend(summarize_comment_file(path, source, facts, &informative));
+        let before = (narration.len(), restatements.len());
+        let summary = analyze_comments(
+            path,
+            source,
+            facts,
+            checks,
+            &mut narration,
+            &mut restatements,
+        );
+        if before == (narration.len(), restatements.len()) {
+            let counts = summary.as_ref().map_or([0; 4], |file| {
+                [file.code, file.comments, file.baseline_comments, file.first]
+            });
+            cache.record(path, source, counts);
         }
-        if narrate {
-            append_narration(&mut narration, path, facts, &informative);
-        }
-        if restate {
-            restatements.extend(qualified_restatements(path, facts).map(emit_restatement_finding));
-        }
+        files.extend(summary);
     }
+    cache.save();
     let mut findings = excessive_comment_density(&files);
     findings.extend(narration);
     findings.extend(restatements);
     findings
+}
+
+fn analyze_comments<'a>(
+    path: &'a str,
+    source: &str,
+    facts: &[LineFacts],
+    [density, narrate, restate]: [bool; 3],
+    narration: &mut Vec<Finding>,
+    restatements: &mut Vec<Finding>,
+) -> Option<CommentFile<'a>> {
+    let informative = std::cell::LazyCell::new(|| informative_comment_lines(facts));
+    let summary = if density {
+        summarize_comment_file(path, source, facts, &informative)
+    } else {
+        None
+    };
+    if narrate {
+        append_narration(narration, path, facts, &informative);
+    }
+    if restate {
+        restatements.extend(qualified_restatements(path, facts).map(emit_restatement_finding));
+    }
+    summary
 }
 
 fn excessive_comment_density(files: &[CommentFile<'_>]) -> Vec<Finding> {

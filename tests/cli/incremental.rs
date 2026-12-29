@@ -182,3 +182,32 @@ fn edits_invalidate_clean_regex_and_ai_files_and_keep_positive_evidence() {
     assert!(!has(&fixed, "regex-invalid"));
     assert!(has(&fixed, "ai-prompt-injection-instruction"));
 }
+
+#[test]
+fn unchanged_comment_counts_follow_the_project_median_after_edits() {
+    let root = TempDirectory::new("incremental-density");
+    let cache = TempDirectory::new("incremental-density-cache");
+    let plain = (0..24)
+        .map(|i| format!("final value{i} = {i};\n"))
+        .collect::<String>();
+    let noisy = (0..16)
+        .map(|i| format!("// explanation number {i}\n"))
+        .collect::<String>()
+        + &plain;
+    for name in ["a", "b", "c", "d"] {
+        root.write(&format!("lib/{name}.dart"), plain.as_bytes());
+    }
+    root.write("lib/noisy.dart", noisy.as_bytes());
+    let rule = "excessive-comment-density";
+    assert!(has(&scan(&root, &cache), rule));
+    root.write("lib/a.dart", noisy.as_bytes());
+    root.write("lib/b.dart", noisy.as_bytes());
+    assert!(!has(&scan(&root, &cache), rule));
+    root.write("lib/a.dart", plain.as_bytes());
+    let low = scan(&root, &cache);
+    assert!(has(&low, rule));
+    cache.write("comment-counts-v1.json", b"truncated");
+    root.write("lib/b.dart", b"final value = 5;\n");
+    root.write("lib/e.dart", plain.as_bytes());
+    assert!(has(&scan(&root, &cache), rule));
+}

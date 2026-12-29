@@ -1,7 +1,7 @@
 mod clean_files;
 mod pruning;
 
-pub(crate) use clean_files::{CleanFiles, FileCache};
+pub(crate) use clean_files::{CleanFiles, CommentCache, FileCache};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;

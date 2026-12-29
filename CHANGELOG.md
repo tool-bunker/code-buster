@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Exact duplication checks skip unique windows before comparing repeated
+  blocks. Comment checks reuse counts for unchanged files and recompute
+  the repository median after edits.
+
 - Cached reviews reuse clean results for unchanged files in the generic,
   Rust, complexity, clean-code, local dead-code, regex, and AI security
   packs. Cross-file checks still run after edits.

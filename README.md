@@ -604,7 +604,10 @@ in an unchanged file. This applies to the generic, Rust, complexity,
 clean-code, local dead-code, regex, and AI security packs. CB still checks
 project-wide relationships and reruns files with findings.
 
-Each pack stores up to 100,000 fingerprints in one snapshot.
+Each pack stores up to 100,000 fingerprints in one snapshot. Comment checks
+also cache file paths and counts for up to 100,000 files in a separate
+snapshot capped at 16 MiB. CB recalculates the comment-density median for
+the current project and compares duplicate blocks across all selected files.
 
 A report's `findingsHit` indicates reuse of the complete result, so it stays false
 for partial reuse. Focused `--only` reviews and uncached scans bypass

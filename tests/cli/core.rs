@@ -474,7 +474,8 @@ fn summary_reuses_and_invalidates_the_persistent_analysis_cache() {
     for pack in ["generic", "complexity", "clean-code", "regex", "ai-security", "local-dead-code"] {
         assert!(cache_files.contains(&format!("clean-{pack}-v1.bin")));
     }
-    assert_eq!(cache_files.len(), 10);
+    assert!(cache_files.contains(&"comment-counts-v1.json".to_owned()));
+    assert_eq!(cache_files.len(), 11);
     assert_eq!(
         first_report["sourceMetrics"],
         second_report["sourceMetrics"]

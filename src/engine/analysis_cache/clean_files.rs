@@ -1,5 +1,8 @@
-//! One replaceable snapshot per pack. Only negative results are reusable.
-//! Files with evidence must run again, even if later policy hides the evidence.
+//! One replaceable snapshot per pack. CleanFiles only reuses negative results.
+//! Comment counts are cached separately to recompute the project median.
+mod comments;
+pub(crate) use comments::CommentCache;
+
 use super::{AnalysisCache, cache_material, hash_bytes, hash_entry};
 use crate::config::Config;
 use sha2::{Digest, Sha256};
@@ -98,7 +101,8 @@ impl<'a> CleanFiles<'a> {
         for path in flagged {
             self.current.remove(path);
         }
-        let _ = write_snapshot(&path, self.current.into_values());
+        let bytes: Vec<u8> = self.current.into_values().flatten().collect();
+        let _ = write_snapshot(&path, &bytes);
     }
 }
 
@@ -119,17 +123,13 @@ fn read_snapshot(path: &std::path::Path) -> std::io::Result<BTreeSet<Fingerprint
         .collect())
 }
 
-fn write_snapshot(
-    path: &std::path::Path,
-    keys: impl Iterator<Item = Fingerprint>,
-) -> std::io::Result<()> {
+fn write_snapshot(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let Some(directory) = path.parent() else {
         return Ok(());
     };
     std::fs::create_dir_all(directory)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    let bytes: Vec<u8> = keys.flatten().collect();
-    temporary.write_all(&bytes)?;
+    temporary.write_all(bytes)?;
     temporary.persist(path)?;
     Ok(())
 }
