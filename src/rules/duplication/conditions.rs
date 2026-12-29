@@ -190,7 +190,7 @@ fn mechanical_scanner_condition(condition: &str) -> bool {
             || condition.contains("*byte"))
 }
 
-fn condition_source(value: &str) -> String {
+pub(crate) fn condition_source(value: &str) -> String {
     let mut result = value;
     for prefix in ["else if ", "elseif ", "elif ", "if ", "while "] {
         if let Some(rest) = result.strip_prefix(prefix) {

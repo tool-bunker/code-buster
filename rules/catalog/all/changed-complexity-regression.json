@@ -9,7 +9,7 @@
   "legacyGroup": "maintainability",
   "why": "A changed function added several decision points and crossed a high-complexity threshold.",
   "suggestion": "Split independent decisions or simplify the changed control flow before it becomes harder to test.",
-  "version": 8,
+  "version": 9,
   "semanticMaturity": "project",
   "securityKind": "none",
   "taxonomy": [
@@ -26,6 +26,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Changed reviews use the extracted function range, so edits inside the body can match even when the declaration is unchanged.",
     "JavaScript and TypeScript block arrows use balanced parameter lists. Anonymous arrows with defaults can start at the parameter list. Complex return annotations and destructured variable bindings may not be recognized.",
     "TypeScript function and method headers use balanced parameter lists and skip object and generic return types before the body. Header scanning is limited to 64 KiB. Complex conditional or literal types and computed method names may remain unresolved.",
     "JavaScript and TypeScript if, for, while, switch and catch require a control header, including for await and optional catch bindings. Case labels require a recognized switch body and a colon. JSX text that resembles a full header or a label inside a switch can still contribute.",

@@ -1,14 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
 use super::{AnalysisRun, preparation::Scan};
 use crate::app::{CliError, CommandResult, Outcome};
-use crate::discovery::deleted_workflows;
 use crate::finding_controls;
 use crate::findings::Finding;
 use crate::github_actions_rules::{is_github_workflow, local_targets, verification};
-use crate::model::analysis::PreparedPreview;
 use crate::options::PreviewOptions;
 use crate::report::{FindingReport, render, write_report};
 use crate::repository_defaults::skill_directory;
@@ -27,7 +25,7 @@ pub(super) fn assemble(
     findings.extend(ingestion.findings);
     stages.insert("sarifIngestion".to_owned(), started.elapsed().as_millis());
     if let Some(base) = scan.selected.changed_base_revision.as_deref() {
-        retain_review_scope(&mut findings, &scan.selected, base)?;
+        super::scope::retain_review_scope(&mut findings, &scan, base)?;
     }
     let started = Instant::now();
     let project = scan.project();
@@ -84,96 +82,6 @@ pub(super) fn write(
     )?;
     write_report(options, |writer| writeln!(writer, "{output}"))?;
     Ok(outcome)
-}
-
-fn retain_review_scope(
-    findings: &mut Vec<Finding>,
-    prepared: &PreparedPreview,
-    base: &str,
-) -> Result<(), String> {
-    let deleted = if findings
-        .iter()
-        .any(|finding| finding.code == local_targets::RULE)
-    {
-        deleted_workflows(Path::new(&prepared.root), base)?
-    } else {
-        Vec::new()
-    };
-    let deleted = deleted
-        .split(|byte| *byte == 0)
-        .filter_map(|path| std::str::from_utf8(path).ok())
-        .filter(|path| !path.is_empty())
-        .collect::<BTreeSet<_>>();
-    findings.retain_mut(|finding| {
-        if finding.code == local_targets::RULE
-            && finding
-                .related_files
-                .iter()
-                .any(|target| deleted.contains(target.as_str()))
-        {
-            return true;
-        }
-        in_review_scope(&finding.path, finding.line, finding.end_line, prepared)
-            || (finding.code == "near-duplicate-function"
-                && select_changed_match(finding, prepared))
-    });
-    Ok(())
-}
-
-// The cached group is project-wide. A changed-line review should point to
-// a changed member even when the reference function is outside the diff.
-fn select_changed_match(finding: &mut Finding, prepared: &PreparedPreview) -> bool {
-    for related in &mut finding.related_files {
-        let Some((path, start, end)) = function_location(related) else {
-            continue;
-        };
-        if !in_review_scope(path, start, end, prepared) {
-            continue;
-        }
-        let original = format!("{}:{}-{}", finding.path, finding.line, finding.end_line);
-        finding.snippet = prepared
-            .sources
-            .get(path)
-            .map(|source| {
-                source
-                    .lines()
-                    .skip(start - 1)
-                    .take((end - start + 1).min(3))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        finding.path = path.to_owned();
-        finding.line = start;
-        finding.end_line = end;
-        *related = original;
-        return true;
-    }
-    false
-}
-
-fn function_location(location: &str) -> Option<(&str, usize, usize)> {
-    let (path, range) = location.rsplit_once(':')?;
-    let (start, end) = range.split_once('-')?;
-    let (start, end) = (start.parse().ok()?, end.parse().ok()?);
-    (start > 0 && start <= end).then_some((path, start, end))
-}
-
-fn in_review_scope(path: &str, start: usize, end: usize, prepared: &PreparedPreview) -> bool {
-    if !prepared.changed_paths.contains(path) {
-        return false;
-    }
-    if !prepared.config.changed_lines {
-        return true;
-    }
-    prepared
-        .changed_line_ranges
-        .get(path)
-        .is_some_and(|ranges| {
-            ranges
-                .iter()
-                .any(|range| start <= range.end && end.max(start) >= range.start)
-        })
 }
 
 fn report_outcome(run: &AnalysisRun, options: &PreviewOptions) -> CommandResult {

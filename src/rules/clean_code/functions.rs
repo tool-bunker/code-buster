@@ -182,7 +182,7 @@ pub(super) fn changed_complexity_regressions(context: &SourceAnalysisContext<'_>
             let current_complexity = complexity(&current.body, script);
             let old_complexity = complexity(&old.body, script);
             if current_complexity >= 10 && current_complexity - old_complexity >= 4 {
-                findings.push(finding(
+                let mut regression = finding(
                     "changed-complexity-regression",
                     path,
                     current.line,
@@ -192,7 +192,9 @@ pub(super) fn changed_complexity_regressions(context: &SourceAnalysisContext<'_>
                     ),
                     "high",
                     Vec::new(),
-                ));
+                );
+                regression.end_line = current.line + current.lines - 1;
+                findings.push(regression);
             }
         }
     }
@@ -237,7 +239,7 @@ fn function_blocks(masked_lines: &[String], multiline: bool) -> Vec<FunctionBloc
                 name: declaration.name("name").unwrap().as_str().to_owned(),
                 body,
                 line: index + 1,
-                lines: end - index + 1,
+                lines: end.min(lines.len() - 1) - index + 1,
             });
         }
         index = end + 1;

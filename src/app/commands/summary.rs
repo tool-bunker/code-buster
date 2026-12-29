@@ -2,6 +2,7 @@ mod execution;
 mod metadata;
 mod preparation;
 mod report;
+mod scope;
 
 use std::collections::BTreeMap;
 use std::time::Instant;

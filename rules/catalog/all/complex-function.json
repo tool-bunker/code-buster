@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "A function exceeds configured complexity thresholds.",
   "suggestion": "Split or simplify the function, or document a local suppression when one cohesive parser or traversal must retain shared state.",
-  "version": 27,
+  "version": 28,
   "semanticMaturity": "token",
   "securityKind": "none",
   "taxonomy": [
@@ -27,6 +27,7 @@
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Changed reviews use the extracted function range, so edits inside the body can match even when the declaration is unchanged.",
     "Go extraction includes named generic functions and methods with bodies. Unusual line breaks in result types may prevent recognition.",
     "Python counts conditions in f-string replacement fields, including nested format fields up to 32 levels. Only case statements at the first indentation level of a recognized match suite count as arms. Multiline match headers and incomplete syntax can remain approximate.",
     "JavaScript and TypeScript block arrows use balanced parameter lists. Anonymous arrows with defaults can start at the parameter list. Complex return annotations and destructured variable bindings may not be recognized.",

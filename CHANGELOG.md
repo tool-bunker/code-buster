@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Changed reviews check the function body as well as the declaration
+  for `complex-function` and `changed-complexity-regression`. The report
+  includes the function’s end line.
+- Changed-line reviews catch files that cross the configured size limit
+  when lines are added away from the top of the file.
+- Reviews show an edited duplicate block, repeated condition or C# `goto`
+  statement even when the first occurrence is outside the diff. Each
+  group still produces one finding.
+
 ## 1.2.1
 
 - Dart logging, process and path checks distinguish actual argument values

@@ -101,7 +101,7 @@ fn reports_all_clean_code_rules_in_repository_order() {
                 "info",
                 "lib/decision.dart",
                 1,
-                0,
+                11,
                 "high",
             ),
         ]

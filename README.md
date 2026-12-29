@@ -122,6 +122,21 @@ checks target functions with `#[test]`, `#[tokio::test]` or
 
 ### Size and dependency advisories
 
+Use `cb review --changed --advisory` to catch a file that grows past
+the configured limit, even when the edit is at the bottom. The finding
+stays on line 1. CB compares the base file with the same limit, so an
+unrelated edit below line 1 in an already oversized file stays quiet.
+The same comparison applies to `--changed-base` and `--pr`.
+
+Changed reviews use the extracted function range for complexity findings.
+An edit inside an already complex function can surface `complex-function`.
+Use `--only changed-complexity-regression` to focus on named functions
+whose measured complexity increased by at least four points to ten or more.
+
+For duplicate blocks, near-duplicate functions, repeated conditions and
+C# `goto` statements, a changed occurrence can represent the group.
+The other locations remain available in `related_files` in JSON reports.
+
 Run `cb review --advisory` to see files over 2,000 lines and functions over
 200 lines. Counts include comments and blank lines. A final LF or CRLF
 terminates the last line without adding another. To change either threshold,

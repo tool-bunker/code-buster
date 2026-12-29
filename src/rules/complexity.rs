@@ -30,6 +30,7 @@ pub fn analyze(
         sources,
         config,
         RustComplexityContext::for_sources(sources),
+        false,
     )
 }
 
@@ -48,6 +49,7 @@ pub(crate) fn analyze_in_context(
         context.sources(),
         config,
         RustComplexityContext::for_masks(masks),
+        context.has_changed_base(),
     )
 }
 
@@ -56,6 +58,7 @@ fn analyze_with_contexts(
     sources: &BTreeMap<String, String>,
     config: &Config,
     rust_contexts: BTreeMap<String, RustComplexityContext>,
+    changed_review: bool,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut localization = None;
@@ -69,7 +72,13 @@ fn analyze_with_contexts(
             && (metrics.cyclomatic as i64 > config.complexity_threshold
                 || metrics.cognitive as i64 > config.cognitive_threshold)
         {
-            record_complexity(&mut findings, &mut localization, function, metrics);
+            record_complexity(
+                &mut findings,
+                &mut localization,
+                function,
+                metrics,
+                changed_review,
+            );
         }
         if config.max_function_lines > 0 && metrics.length as i64 > config.max_function_lines {
             let metadata =
@@ -112,6 +121,7 @@ fn record_complexity(
     localization: &mut Option<Finding>,
     function: &FunctionSource,
     metrics: FunctionMetrics,
+    changed_review: bool,
 ) {
     let is_localization = is_localization_path(&function.path);
     if is_localization && let Some(representative) = localization {
@@ -126,7 +136,13 @@ fn record_complexity(
         severity: Severity::Warn,
         path: function.path.clone(),
         line: function.line,
-        end_line: function.line,
+        // A body edit need not touch the declaration. Keep the existing
+        // declaration-only location for full repository reports.
+        end_line: if changed_review {
+            function.end_line.max(function.line)
+        } else {
+            function.line
+        },
         message: format!(
             "{} complexity={} cognitive={}",
             function.name, metrics.cyclomatic, metrics.cognitive
