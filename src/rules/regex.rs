@@ -10,13 +10,18 @@ use crate::function_sources::mask_javascript_strings_and_comments;
 use crate::languages::go::rules::go_structure;
 use crate::rule_catalog;
 use crate::rust_rules::source_lexical_mask;
+use crate::source_analysis_context::SourceAnalysisContext;
 use crate::trivial_wrappers::mask_comments_and_strings;
 
-pub fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+    let clean = crate::analysis_cache::CleanFiles::for_sources(context, "regex");
     let mut findings = Vec::new();
-    for (path, source) in sources {
-        analyze_file(path, source, &mut findings);
+    for (path, source) in context.sources() {
+        if !clean.contains(path) {
+            analyze_file(path, source, &mut findings);
+        }
     }
+    clean.save(findings.iter().map(|finding| finding.path.as_str()));
     findings
 }
 
@@ -952,6 +957,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    fn analyze(sources: &BTreeMap<String, String>) -> Vec<Finding> {
+        super::analyze(&SourceAnalysisContext::unmasked(sources))
+    }
 
     #[test]
     fn reports_complete_regex_rule_family() {

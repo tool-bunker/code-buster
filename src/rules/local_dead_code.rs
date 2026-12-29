@@ -21,9 +21,14 @@ pub(crate) fn analyze(
     functions: &[FunctionSource],
     only: Option<&str>,
 ) -> Vec<Finding> {
+    let included = native::included_files(context, functions, only);
+    let clean = reusable_files(context, &included);
     let by_path = private_declarations(context, functions, only);
-    let mut findings = native::unused(context, functions, only);
+    let mut findings = native::unused(context, functions, only, &included, &clean);
     for (path, source) in context.sources() {
+        if clean.contains(path) {
+            continue;
+        }
         let declarations = by_path.get(path.as_str());
         let checks = Checks::for_source(path, source, only);
         if declarations.is_none() && checks == Checks::default() {
@@ -45,7 +50,29 @@ pub(crate) fn analyze(
             branches::check(path, &masked, &mut findings);
         }
     }
+    clean.save(findings.iter().map(|finding| finding.path.as_str()));
     findings
+}
+
+fn reusable_files<'a>(
+    context: &'a SourceAnalysisContext<'_>,
+    included: &std::collections::BTreeSet<String>,
+) -> crate::analysis_cache::CleanFiles<'a> {
+    // Rust test references depend on raw text. Includes, C-family headers
+    // and Go package references can change without an edit to this file.
+    crate::analysis_cache::CleanFiles::load(
+        context.file_cache.as_ref(),
+        "local-dead-code",
+        context
+            .raw_sources()
+            .iter()
+            .filter(|(path, _)| {
+                !included.contains(*path)
+                    && !crate::function_sources::extraction_depends_on_project(path)
+                    && !path.ends_with(".go")
+            })
+            .map(|(path, source)| (path.as_str(), source.as_str(), false)),
+    )
 }
 
 fn masked_source<'a>(

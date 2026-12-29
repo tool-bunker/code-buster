@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Cached reviews reuse clean results for unchanged files in the generic,
-  Rust, complexity, and clean-code packs. Cross-file checks still run
-  after edits.
+  Rust, complexity, clean-code, local dead-code, regex, and AI security
+  packs. Cross-file checks still run after edits.
 
 - Focused generic and YAGNI reviews skip unrelated checks. Changed reviews
   skip unchanged files for the seven file-local generic checks. Rust generic

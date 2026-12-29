@@ -43,6 +43,20 @@ pub(crate) struct CleanFiles<'a> {
 }
 
 impl<'a> CleanFiles<'a> {
+    pub(crate) fn for_sources(
+        context: &'a crate::source_analysis_context::SourceAnalysisContext<'_>,
+        pack: &str,
+    ) -> Self {
+        Self::load(
+            context.file_cache.as_ref(),
+            pack,
+            context
+                .sources()
+                .iter()
+                .map(|(path, source)| (path.as_str(), source.as_str(), false)),
+        )
+    }
+
     pub(crate) fn load(
         cache: Option<&FileCache>,
         pack: &str,

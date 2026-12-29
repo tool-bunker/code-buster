@@ -1,6 +1,6 @@
 use super::{Finding, FunctionSource, SourceAnalysisContext, finding};
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
@@ -19,6 +19,8 @@ pub(super) fn unused(
     context: &SourceAnalysisContext<'_>,
     functions: &[FunctionSource],
     only: Option<&str>,
+    included: &BTreeSet<String>,
+    clean: &crate::analysis_cache::CleanFiles<'_>,
 ) -> Vec<Finding> {
     if only.is_some_and(|id| !matches!(id, FUNCTION | METHOD | TEST_ONLY)) {
         return Vec::new();
@@ -32,9 +34,7 @@ pub(super) fn unused(
             files.entry(f.path.as_str()).or_default().push(f);
         }
     }
-    if files.keys().any(|path| path.ends_with(".rs")) {
-        remove_included_files(context, &mut files);
-    }
+    files.retain(|path, _| !included.contains(*path) && !clean.contains(path));
     let mut findings = Vec::new();
     for (path, methods) in files {
         if let Some(source) = context.sources().get(path) {
@@ -49,10 +49,18 @@ pub(super) fn unused(
 }
 
 // An include fragment shares its caller's namespace and cannot be checked in isolation.
-fn remove_included_files(
+pub(super) fn included_files(
     context: &SourceAnalysisContext<'_>,
-    files: &mut BTreeMap<&str, Vec<&FunctionSource>>,
-) {
+    functions: &[FunctionSource],
+    only: Option<&str>,
+) -> BTreeSet<String> {
+    if !functions
+        .iter()
+        .any(|f| f.path.ends_with(".rs") && file_candidate(f, only))
+    {
+        return BTreeSet::new();
+    }
+    let mut files = BTreeSet::new();
     static INCLUDE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"\binclude\s*!\s*\(\s*"([^"]+)"\s*\)"#).unwrap());
     for (path, source) in context.sources() {
@@ -65,10 +73,11 @@ fn remove_included_files(
                 && code[call.start()..].starts_with("include")
             {
                 let target = include_path(directory(path), &captures[1]);
-                files.remove(target.as_str());
+                files.insert(target);
             }
         }
     }
+    files
 }
 
 pub(super) fn include_path(parent: &str, relative: &str) -> String {

@@ -36,14 +36,7 @@ pub(crate) fn analyze_selected(
     selected: Option<&str>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let clean = CleanFiles::load(
-        context.file_cache.as_ref(),
-        "clean-code",
-        context
-            .sources()
-            .iter()
-            .map(|(path, source)| (path.as_str(), source.as_str(), false)),
-    );
+    let clean = CleanFiles::for_sources(context, "clean-code");
     let mut local =
         |ids: &[&str], analyze: fn(&SourceAnalysisContext<'_>, &CleanFiles<'_>) -> Vec<Finding>| {
             if selected.is_none_or(|id| ids.contains(&id)) {
