@@ -188,21 +188,32 @@ fn collect_duplicate_windows<'a>(
     window: usize,
 ) -> DuplicateOccurrences<'a> {
     let mut occurrences = HashMap::new();
-    for (&path, lines) in normalized_by_path {
+    let mut hashes = Vec::new();
+    let files = normalized_by_path
+        .iter()
+        .filter(|(_, lines)| lines.len() >= window);
+    for (_, lines) in files.clone() {
+        let line_hashes = lines
+            .iter()
+            .map(|line| occurrences.hasher().hash_one(&line.text))
+            .collect::<Vec<_>>();
+        hashes.extend(window_hashes(&line_hashes, window));
+    }
+    let counts = window_counts(&hashes);
+    let mut remaining = hashes.as_slice();
+    for (&path, lines) in files {
+        let (file_hashes, rest) = remaining.split_at(lines.len() - window + 1);
+        remaining = rest;
         let language_key = duplicate_language_key(path);
         let scope = if is_localization_path(path) {
             path
         } else {
             standalone_template_scope(path)
         };
-        if lines.len() < window {
-            continue;
-        }
-        let hashes = lines
-            .iter()
-            .map(|line| occurrences.hasher().hash_one(&line.text))
-            .collect::<Vec<_>>();
-        for (start, content_hash) in window_hashes(&hashes, window).enumerate() {
+        for (start, &content_hash) in file_hashes.iter().enumerate() {
+            if counts[content_hash as usize & (counts.len() - 1)] == 1 {
+                continue;
+            }
             let lines = &lines[start..start + window];
             let key = DuplicateWindow {
                 language_key,
@@ -210,30 +221,51 @@ fn collect_duplicate_windows<'a>(
                 lines,
                 content_hash,
             };
-            let insertion_order = occurrences.len();
-            let location = Location {
-                path,
-                line: lines[0].number,
-                index: start,
-            };
-            match occurrences.entry(key) {
-                Entry::Vacant(entry) => {
-                    entry.insert(DuplicateOccurrence {
-                        insertion_order,
-                        first: location,
-                        additional_locations: Vec::new(),
-                    });
-                }
-                Entry::Occupied(mut entry) => {
-                    let occurrence = entry.get_mut();
-                    if occurrence.additional_locations.len() < MAX_OCCURRENCES_PER_GROUP - 1 {
-                        occurrence.additional_locations.push(location);
-                    }
-                }
-            }
+            record_window(&mut occurrences, key, path, start);
         }
     }
     occurrences
+}
+
+fn record_window<'a>(
+    occurrences: &mut DuplicateOccurrences<'a>,
+    key: DuplicateWindow<'a>,
+    path: &'a str,
+    index: usize,
+) {
+    let insertion_order = occurrences.len();
+    let location = Location {
+        path,
+        line: key.lines[0].number,
+        index,
+    };
+    match occurrences.entry(key) {
+        Entry::Vacant(entry) => {
+            entry.insert(DuplicateOccurrence {
+                insertion_order,
+                first: location,
+                additional_locations: Vec::new(),
+            });
+        }
+        Entry::Occupied(mut entry) => {
+            let occurrence = entry.get_mut();
+            if occurrence.additional_locations.len() < MAX_OCCURRENCES_PER_GROUP - 1 {
+                occurrence.additional_locations.push(location);
+            }
+        }
+    }
+}
+
+// A singleton bucket cannot contain a duplicate. Collisions only send more
+// windows to the exact comparison. Cap scratch space on large scans.
+fn window_counts(hashes: &[u64]) -> Vec<u8> {
+    let size = hashes.len().min(1 << 20).next_power_of_two() * 4;
+    let mut counts = vec![0u8; size];
+    for &hash in hashes {
+        let slot = &mut counts[hash as usize & (size - 1)];
+        *slot = slot.saturating_add(1);
+    }
+    counts
 }
 
 // Hash each normalized line once. Sliding the polynomial removes the outgoing

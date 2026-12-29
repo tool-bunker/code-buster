@@ -952,10 +952,11 @@ fn retains_duplicate_group_and_location_caps() {
         assert_eq!(finding.related_files, [format!("{index:02}_b.rs:1-3")]);
     }
 
-    let sources = (0..40)
+    // A wrapping byte counter would mistake 257 copies for a singleton.
+    let sources = (0..257)
         .map(|index| {
             (
-                format!("{index:02}.rs"),
+                format!("{index:03}.rs"),
                 "prepare();\nvalidate();\npersist();\n".to_owned(),
             )
         })
@@ -966,7 +967,7 @@ fn retains_duplicate_group_and_location_caps() {
     assert_eq!(
         findings[0].related_files,
         (1..32)
-            .map(|index| format!("{index:02}.rs:1-3"))
+            .map(|index| format!("{index:03}.rs:1-3"))
             .collect::<Vec<_>>()
     );
 }
