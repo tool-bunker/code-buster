@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Focused clean-code and Rust reviews skip unrelated checks. Selecting
+  `large-file` or `goto-statement` skips function extraction. Rust performance
+  and complexity checks reuse the same masked source for each function.
 - Changed reviews check the function body as well as the declaration
   for `complex-function` and `changed-complexity-regression`. The report
   includes the function’s end line.

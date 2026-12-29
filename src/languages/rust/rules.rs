@@ -81,16 +81,8 @@ pub fn analyze_with_functions(
 pub(crate) fn needs_functions(selected: Option<&str>) -> bool {
     matches!(
         selected,
-        None | Some(
-            "rust-object-soup"
-                | "rust-repeated-dynamic-map-shape"
-                | "rust-linear-membership-in-loop"
-                | "rust-vec-front-removal-in-loop"
-                | "rust-vec-front-insertion-in-loop"
-                | "rust-map-double-lookup"
-                | "rust-format-append"
-        )
-    )
+        Some("rust-object-soup" | "rust-repeated-dynamic-map-shape")
+    ) || performance::required_scopes(selected).is_some()
 }
 
 pub fn analyze_profiled(
@@ -108,7 +100,7 @@ pub fn analyze_profiled(
     };
     let mut shared_durations = BTreeMap::new();
     let started = collect_timings.then(Instant::now);
-    let scope_index = RustScopeIndex::new(functions);
+    let scope_index = RustScopeIndex::new(context, functions, selected);
     let inherited_unsafe_policy = matches!(selected, None | Some("rust-undocumented-unsafe-block"))
         .then(|| inherited_unsafe_policy_files(sources));
     if let Some(started) = started {
@@ -122,7 +114,7 @@ pub fn analyze_profiled(
     let mut test_modules = BTreeMap::new();
     for (path, source) in sources.iter().filter(|(path, _)| path.ends_with(".rs")) {
         let started = collect_timings.then(Instant::now);
-        let file = RustFile::new(source);
+        let file = RustFile::new(source, context.rust_line_starts(path));
         if matches!(
             selected,
             None | Some("rust-panic-macro" | "rust-expect" | "rust-unwrap")
@@ -321,24 +313,16 @@ struct RustFile<'a> {
     masked: String,
     comments_masked: String,
     comments: Vec<CommentRange>,
-    line_starts: Vec<usize>,
+    line_starts: &'a [usize],
     test_lines: BTreeSet<usize>,
     regex_contracts: OnceCell<RegexContracts>,
     panic_contracts: OnceCell<Vec<(usize, usize, bool)>>,
 }
 
 impl<'a> RustFile<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(source: &'a str, line_starts: &'a [usize]) -> Self {
         let (masked, comments_masked, comments) = scan_rust(source);
         let test_lines = test_scopes::test_lines(source, &masked);
-        let line_starts = std::iter::once(0)
-            .chain(
-                source
-                    .bytes()
-                    .enumerate()
-                    .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset + 1)),
-            )
-            .collect();
         Self {
             source,
             masked,

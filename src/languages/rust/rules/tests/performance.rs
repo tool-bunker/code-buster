@@ -143,9 +143,28 @@ fn render(values: Vec<u8>, mut queue: Vec<u8>, key: String, mut labels: HashMap<
     (0..4).map(|value| format!("{value:x}")).collect::<String>()
 }"#;
 
+    let sources = BTreeMap::from([("src/lib.rs".to_owned(), source.to_owned())]);
+    let context = SourceAnalysisContext::unchanged(&sources);
+    let functions = function_sources::extract_in_context(&context);
+    let all = findings(source);
+    for expected in &all {
+        let selected = Some(expected.code.as_str());
+        let inputs = if needs_functions(selected) {
+            functions.as_slice()
+        } else {
+            &[]
+        };
+        let focused = analyze_profiled(&context, inputs, false, selected);
+        assert_eq!(
+            focused.findings,
+            std::slice::from_ref(expected),
+            "{}",
+            expected.code
+        );
+    }
+
     assert_eq!(
-        findings(source)
-            .into_iter()
+        all.into_iter()
             .filter(|finding| {
                 matches!(
                     finding.code.as_str(),

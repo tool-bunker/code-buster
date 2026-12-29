@@ -1,6 +1,6 @@
-use super::lexical::{rust_literal_end, rust_string_body, scan_rust};
+use super::lexical::{rust_literal_end, rust_string_body};
 use super::syntax::skip_ascii_whitespace;
-use super::{RustFile, RustLoop, finding};
+use super::{RustFile, RustLoop, SourceAnalysisContext, finding};
 use crate::findings::Finding;
 use crate::function_sources::FunctionSource;
 use regex::Regex;
@@ -13,6 +13,28 @@ pub(super) struct NamedScope {
     names: BTreeSet<String>,
 }
 
+pub(super) struct RequiredScopes {
+    linear: bool,
+    maps: bool,
+    strings: bool,
+}
+
+pub(super) fn required_scopes(selected: Option<&str>) -> Option<RequiredScopes> {
+    let scopes = RequiredScopes {
+        linear: matches!(
+            selected,
+            None | Some(
+                "rust-linear-membership-in-loop"
+                    | "rust-vec-front-removal-in-loop"
+                    | "rust-vec-front-insertion-in-loop"
+            )
+        ),
+        maps: matches!(selected, None | Some("rust-map-double-lookup")),
+        strings: matches!(selected, None | Some("rust-format-append")),
+    };
+    (scopes.linear || scopes.maps || scopes.strings).then_some(scopes)
+}
+
 pub(super) struct RustScopeIndex<'a> {
     linear: BTreeMap<&'a str, Vec<NamedScope>>,
     maps: BTreeMap<&'a str, Vec<NamedScope>>,
@@ -20,25 +42,38 @@ pub(super) struct RustScopeIndex<'a> {
 }
 
 impl<'a> RustScopeIndex<'a> {
-    pub(super) fn new(functions: &'a [FunctionSource]) -> Self {
+    pub(super) fn new(
+        context: &SourceAnalysisContext<'_>,
+        functions: &'a [FunctionSource],
+        selected: Option<&str>,
+    ) -> Self {
         let mut result = Self {
             linear: BTreeMap::new(),
             maps: BTreeMap::new(),
             strings: BTreeMap::new(),
         };
+        let Some(scopes) = required_scopes(selected) else {
+            return result;
+        };
         for function in functions
             .iter()
             .filter(|function| function.path.ends_with(".rs"))
         {
-            let (masked, _, _) = scan_rust(&function.source);
-            collect_named_scope(
-                &mut result.linear,
-                function,
-                &masked,
-                &LINEAR_COLLECTION_DECLARATION,
-            );
-            collect_named_scope(&mut result.maps, function, &masked, &MAP_DECLARATION);
-            collect_named_scope(&mut result.strings, function, &masked, &STRING_DECLARATION);
+            let masked = context.rust_function_mask(function);
+            if scopes.linear {
+                collect_named_scope(
+                    &mut result.linear,
+                    function,
+                    &masked,
+                    &LINEAR_COLLECTION_DECLARATION,
+                );
+            }
+            if scopes.maps {
+                collect_named_scope(&mut result.maps, function, &masked, &MAP_DECLARATION);
+            }
+            if scopes.strings {
+                collect_named_scope(&mut result.strings, function, &masked, &STRING_DECLARATION);
+            }
         }
         result
     }

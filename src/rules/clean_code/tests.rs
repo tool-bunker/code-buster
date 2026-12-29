@@ -34,6 +34,15 @@ fn reports_all_clean_code_rules_in_repository_order() {
     let context = SourceAnalysisContext::new(&sources, &base, &changed, true);
     let findings = analyze(&context);
 
+    for expected in &findings {
+        assert_eq!(
+            analyze_selected(&context, Some(&expected.code)),
+            std::slice::from_ref(expected),
+            "{}",
+            expected.code
+        );
+    }
+
     assert_eq!(
         findings
             .iter()
@@ -271,7 +280,7 @@ fn two_substantial_boundary_groups_need_four_distinct_functions_each() {
         sources(&[("src/worker.rs", &code)])
     };
     let positive = files(4, "readFile(path)");
-    let findings = mixed_boundary_responsibilities(&unchanged(&positive));
+    let findings = analyze_selected(&unchanged(&positive), Some("mixed-file-responsibilities"));
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].code, "mixed-file-responsibilities");
     assert_eq!(findings[0].line, 1);

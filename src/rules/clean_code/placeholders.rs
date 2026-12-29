@@ -18,6 +18,9 @@ pub(super) fn placeholder_identifiers(context: &SourceAnalysisContext<'_>) -> Ve
         .keys()
         .filter(|path| is_production_source(path))
     {
+        if !PLACEHOLDER_NAME.is_match(&context.sources()[path]) {
+            continue;
+        }
         let lines = context.masked_lines(path);
         let candidates = placeholder_identifier_candidates(path, lines);
         findings.extend(

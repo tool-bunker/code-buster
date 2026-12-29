@@ -25,16 +25,44 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::LazyLock;
 
-pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+#[cfg(test)]
+fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+    analyze_selected(context, None)
+}
+
+pub(crate) fn analyze_selected(
+    context: &SourceAnalysisContext<'_>,
+    selected: Option<&str>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
-    findings.extend(public_mutable_state(context));
-    findings.extend(commented_out_code(context));
-    findings.extend(placeholder_identifiers(context));
-    findings.extend(mixed_boundary_responsibilities(context));
-    findings.extend(repeated_policy_literals(context));
-    findings.extend(inconsistent_peer_file_naming(context));
-    findings.extend(changed_public_api_without_test(context));
-    findings.extend(changed_complexity_regressions(context));
+    let mut run = |ids: &[&str], analyze: fn(&SourceAnalysisContext<'_>) -> Vec<Finding>| {
+        if selected.is_none_or(|id| ids.contains(&id)) {
+            findings.extend(analyze(context));
+        }
+    };
+    run(&["public-mutable-state"], public_mutable_state);
+    run(&["commented-out-code"], commented_out_code);
+    run(&["placeholder-identifier"], placeholder_identifiers);
+    run(
+        &[
+            "mixed-boundary-responsibility",
+            "mixed-file-responsibilities",
+        ],
+        mixed_boundary_responsibilities,
+    );
+    run(&["repeated-policy-literal"], repeated_policy_literals);
+    run(
+        &["inconsistent-peer-file-naming"],
+        inconsistent_peer_file_naming,
+    );
+    run(
+        &["changed-public-api-without-test"],
+        changed_public_api_without_test,
+    );
+    run(
+        &["changed-complexity-regression"],
+        changed_complexity_regressions,
+    );
     findings
 }
 

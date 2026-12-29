@@ -8,6 +8,7 @@ use crate::generic_rules::{mask_generic_rule_strings, mask_rust_test_regions};
 
 #[derive(Default)]
 struct FileLexicalFacts {
+    rust_line_starts: OnceLock<Vec<usize>>,
     rust: OnceLock<(String, BTreeSet<usize>)>,
     masked: OnceLock<Vec<String>>,
     comments: OnceLock<Vec<LineFacts>>,
@@ -147,6 +148,32 @@ impl<'a> SourceAnalysisContext<'a> {
         self.lexical_facts[path]
             .rust
             .get_or_init(|| crate::rust_rules::function_lexical_facts(&self.sources[path]))
+    }
+
+    pub(crate) fn rust_line_starts(&self, path: &str) -> &[usize] {
+        self.lexical_facts[path].rust_line_starts.get_or_init(|| {
+            std::iter::once(0)
+                .chain(self.sources[path].match_indices('\n').map(|(i, _)| i + 1))
+                .collect()
+        })
+    }
+
+    // Rust extraction starts at a physical line boundary. Only borrow the
+    // file mask when the function is an exact slice of this analysis input.
+    pub(crate) fn rust_function_mask(
+        &self,
+        function: &crate::function_sources::FunctionSource,
+    ) -> Cow<'_, str> {
+        let path = function.path.as_str();
+        if let Some(source) = self.sources.get(path)
+            && let Some(line) = function.line.checked_sub(1)
+            && let Some(&start) = self.rust_line_starts(path).get(line)
+            && let Some(text) = source.get(start..start + function.source.len())
+            && text == function.source
+        {
+            return Cow::Borrowed(&self.rust_facts(path).0[start..start + text.len()]);
+        }
+        Cow::Owned(crate::rust_rules::source_lexical_mask(&function.source))
     }
 
     pub fn masked_lines(&self, path: &str) -> &[String] {
@@ -338,6 +365,20 @@ fn after() {}\n";
             );
             assert_eq!(functions.len(), 1);
             assert_eq!(functions[0].line, 3);
+            let mut function = functions[0].clone();
+            let mask = context.rust_function_mask(&function);
+            assert!(matches!(mask, Cow::Borrowed(_)));
+            assert_eq!(
+                mask,
+                crate::rust_rules::source_lexical_mask(&function.source)
+            );
+
+            // A transformed function can have the same location and byte length.
+            function.source = function.source.replace("show", "hide");
+            assert_eq!(
+                context.rust_function_mask(&function),
+                crate::rust_rules::source_lexical_mask(&function.source)
+            );
         }
     }
 

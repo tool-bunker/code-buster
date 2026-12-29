@@ -218,7 +218,7 @@ impl RustComplexityContext {
 
 struct RustQuoteFile<'a> {
     masked: &'a str,
-    scopes: Vec<(usize, usize)>,
+    scopes: std::cell::OnceCell<Vec<(usize, usize)>>,
     imports: Vec<(usize, String, String)>,
     definitions: Vec<(usize, String, Option<RustQuoteWrapper>)>,
     namespaces: Vec<(usize, String)>,
@@ -232,7 +232,7 @@ struct RustVisibleBinding<'a, T> {
 
 impl<'source> RustQuoteFile<'source> {
     fn new(masked: &'source str) -> Self {
-        let scopes = rust_quote_scopes(masked);
+        let scopes = std::cell::OnceCell::new();
         let imports = rust_macro_imports(masked);
         let definitions = RUST_MACRO_DEFINITION
             .captures_iter(masked)
@@ -277,6 +277,7 @@ impl<'source> RustQuoteFile<'source> {
 
     fn scope(&self, offset: usize) -> (usize, usize) {
         self.scopes
+            .get_or_init(|| rust_quote_scopes(self.masked))
             .iter()
             .copied()
             .filter(|&(start, end)| start < offset && offset < end)
@@ -475,10 +476,10 @@ fn rust_imported_quote_wrapper<'a>(
 
 pub(crate) fn rust_complexity_source(
     source: &str,
+    masked: String,
     context: Option<&RustComplexityContext>,
     line: usize,
 ) -> String {
-    let masked = crate::rust_rules::source_lexical_mask(source);
     let templates = if let Some(context) = context {
         let offset = context
             .line_offsets

@@ -11,6 +11,7 @@ use super::is_localization_path;
 use crate::config::Config;
 use crate::findings::{Finding, Severity};
 use crate::function_sources::{FunctionSource, RustComplexityContext, rust_complexity_source};
+use crate::source_analysis_context::SourceAnalysisContext;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FunctionMetrics {
@@ -30,15 +31,23 @@ pub fn analyze(
         sources,
         config,
         RustComplexityContext::for_sources(sources),
-        false,
+        None,
     )
+}
+
+pub(crate) fn needs_functions(selected: Option<&str>) -> bool {
+    !matches!(selected, Some("large-file" | "goto-statement"))
 }
 
 pub(crate) fn analyze_in_context(
     functions: &[FunctionSource],
-    context: &crate::source_analysis_context::SourceAnalysisContext<'_>,
+    context: &SourceAnalysisContext<'_>,
     config: &Config,
+    selected: Option<&str>,
 ) -> Vec<Finding> {
+    if !needs_functions(selected) {
+        return file_findings(context.sources(), config, selected);
+    }
     let masks = context
         .sources()
         .keys()
@@ -49,7 +58,7 @@ pub(crate) fn analyze_in_context(
         context.sources(),
         config,
         RustComplexityContext::for_masks(masks),
-        context.has_changed_base(),
+        Some(context),
     )
 }
 
@@ -58,15 +67,16 @@ fn analyze_with_contexts(
     sources: &BTreeMap<String, String>,
     config: &Config,
     rust_contexts: BTreeMap<String, RustComplexityContext>,
-    changed_review: bool,
+    context: Option<&SourceAnalysisContext<'_>>,
 ) -> Vec<Finding> {
+    let changed_review = context.is_some_and(SourceAnalysisContext::has_changed_base);
     let mut findings = Vec::new();
     let mut localization = None;
     for (index, function) in functions.iter().enumerate() {
         let rust_context = rust_contexts.get(&function.path);
         let in_quote_template =
             rust_context.is_some_and(|context| context.contains_template_function(function.line));
-        let metrics = measure(function, rust_context, &functions[index + 1..]);
+        let metrics = measure(function, rust_context, &functions[index + 1..], context);
         if !in_quote_template
             && !metrics.declarative_map
             && (metrics.cyclomatic as i64 > config.complexity_threshold
@@ -112,7 +122,7 @@ fn analyze_with_contexts(
         }
         findings.push(representative);
     }
-    findings.extend(file_findings(sources, config));
+    findings.extend(file_findings(sources, config, None));
     findings
 }
 
@@ -190,6 +200,7 @@ fn measure(
     function: &FunctionSource,
     rust_context: Option<&RustComplexityContext>,
     following: &[FunctionSource],
+    context: Option<&SourceAnalysisContext<'_>>,
 ) -> FunctionMetrics {
     let extension = function
         .path
@@ -199,7 +210,11 @@ fn measure(
         return python::measure(function, following);
     }
     if extension == "rs" {
-        return measure_rust(function, rust_context);
+        let masked = match context {
+            Some(context) => context.rust_function_mask(function).into_owned(),
+            None => crate::rust_rules::source_lexical_mask(&function.source),
+        };
+        return measure_rust(function, rust_context, masked);
     }
     let script = scripts::is_script(&function.path);
     let source = match extension {
@@ -383,8 +398,9 @@ impl RustComplexityNesting {
 fn measure_rust(
     function: &FunctionSource,
     context: Option<&RustComplexityContext>,
+    masked: String,
 ) -> FunctionMetrics {
-    let source = rust_complexity_source(&function.source, context, function.line);
+    let source = rust_complexity_source(&function.source, masked, context, function.line);
     let mut metrics = FunctionMetrics {
         cyclomatic: 1,
         cognitive: 0,
@@ -532,11 +548,18 @@ fn logical_operator_sequences(code: &str, word_operators: bool) -> usize {
     sequences
 }
 
-fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
+fn file_findings(
+    sources: &BTreeMap<String, String>,
+    config: &Config,
+    selected: Option<&str>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (path, source) in sources {
-        let line_count = source.lines().count();
-        if config.max_file_lines > 0 && line_count as i64 > config.max_file_lines {
+        if selected != Some("goto-statement")
+            && config.max_file_lines > 0
+            && let line_count = source.lines().count()
+            && line_count as i64 > config.max_file_lines
+        {
             let metadata =
                 crate::rule_catalog::metadata("large-file").expect("complexity rule metadata");
             findings.push(Finding {
@@ -554,11 +577,11 @@ fn file_findings(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Fin
                 code_flow: Vec::new(),
             });
         }
-        let extension = path
-            .rsplit_once('.')
-            .map(|(_, extension)| extension.to_ascii_lowercase())
-            .unwrap_or_default();
-        if extension != "cs" {
+        if selected == Some("large-file")
+            || !path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cs"))
+        {
             continue;
         }
         let mut lexical = LexicalState::default();
@@ -824,7 +847,7 @@ mod tests {
         function: &FunctionSource,
         context: Option<&RustComplexityContext>,
     ) -> FunctionMetrics {
-        super::measure(function, context, &[])
+        super::measure(function, context, &[], None)
     }
 
     #[test]

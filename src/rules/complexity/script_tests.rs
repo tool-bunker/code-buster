@@ -122,7 +122,7 @@ fn template_text_and_patterns_do_not_count_as_script_decisions() {
     for path in ["view.ts", "view.js"] {
         let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
         let functions = extract(&sources);
-        let metrics = measure(&functions[0], None, &[]);
+        let metrics = measure(&functions[0], None, &[], None);
         assert_eq!((metrics.cyclomatic, metrics.cognitive), (3, 2));
         assert_eq!(metrics.length, 4);
     }
@@ -140,7 +140,7 @@ fn generic_callback_controls_belong_to_the_callback() {
     let functions = extract(&sources);
     let scores = functions
         .iter()
-        .map(|f| (f.line, measure(f, None, &[]).cyclomatic))
+        .map(|f| (f.line, measure(f, None, &[], None).cyclomatic))
         .collect::<Vec<_>>();
     assert_eq!(scores, [(1, 1), (2, 4)]);
 }
@@ -159,7 +159,7 @@ fn object_methods_with_destructured_defaults_own_their_decisions() {
     let functions = extract(&sources);
     let scores = functions
         .iter()
-        .map(|f| (f.name.as_str(), measure(f, None, &[]).cyclomatic))
+        .map(|f| (f.name.as_str(), measure(f, None, &[], None).cyclomatic))
         .collect::<Vec<_>>();
     assert_eq!(scores, [("createView", 1), ("render", 3)]);
 }
@@ -180,7 +180,7 @@ fn jsx_prose_is_not_control_flow_but_expressions_and_split_headers_are() {
     for path in ["view.tsx", "view.jsx"] {
         let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
         let functions = extract(&sources);
-        assert_eq!(measure(&functions[0], None, &[]).cyclomatic, 5);
+        assert_eq!(measure(&functions[0], None, &[], None).cyclomatic, 5);
     }
 }
 
@@ -214,7 +214,7 @@ fn typed_generators_and_object_methods_own_their_decisions() {
                     f.name.as_str(),
                     f.line,
                     f.end_line,
-                    measure(f, None, &[]).cyclomatic,
+                    measure(f, None, &[], None).cyclomatic,
                 )
             })
             .collect::<Vec<_>>();
@@ -245,7 +245,13 @@ fn parenthesized_jsx_keeps_decisions_before_block_callbacks() {
         let functions = extract(&sources);
         let scores = functions
             .iter()
-            .map(|f| (f.name.as_str(), f.line, measure(f, None, &[]).cyclomatic))
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    f.line,
+                    measure(f, None, &[], None).cyclomatic,
+                )
+            })
             .collect::<Vec<_>>();
         assert_eq!(scores, [("render", 1, 3), ("<anonymous>", 3, 2)]);
     }
@@ -269,7 +275,7 @@ fn callback_defaults_belong_to_the_callback_not_the_caller() {
         let functions = extract(&sources);
         let scores = functions
             .iter()
-            .map(|f| (f.name.as_str(), measure(f, None, &[]).cyclomatic))
+            .map(|f| (f.name.as_str(), measure(f, None, &[], None).cyclomatic))
             .collect::<Vec<_>>();
         assert_eq!(scores, [("register", 2), ("<anonymous>", 3), ("submit", 3)]);
     }
@@ -288,7 +294,7 @@ fn jsx_case_prose_does_not_count_as_a_switch_label() {
 }"#;
     let sources = BTreeMap::from([("view.tsx".to_owned(), source.to_owned())]);
     let functions = extract(&sources);
-    assert_eq!(measure(&functions[0], None, &[]).cyclomatic, 5);
+    assert_eq!(measure(&functions[0], None, &[], None).cyclomatic, 5);
 }
 
 #[test]
@@ -306,7 +312,7 @@ fn python_counts_match_arms_but_not_soft_keywords_or_foreign_controls() {
     return case"#;
     let sources = BTreeMap::from([("app.py".to_owned(), source.to_owned())]);
     let functions = extract(&sources);
-    let metrics = measure(&functions[0], None, &[]);
+    let metrics = measure(&functions[0], None, &[], None);
     assert_eq!(metrics.cyclomatic, 7);
     assert_eq!(metrics.cognitive, 8);
 }
@@ -322,7 +328,7 @@ fn python_interpolations_count_expressions_and_skip_literal_text() {
     for text in [source.to_owned(), source.replace('\n', "\r\n")] {
         let sources = BTreeMap::from([("render.py".to_owned(), text)]);
         let functions = extract(&sources);
-        let metrics = measure(&functions[0], None, &[]);
+        let metrics = measure(&functions[0], None, &[], None);
         assert_eq!(metrics.cyclomatic, 7);
         assert_eq!(metrics.length, 6);
     }
@@ -334,7 +340,7 @@ fn python_continuations_and_comments_preserve_the_body_but_not_separator_lines()
     for text in [source.to_owned(), source.replace('\n', "\r\n")] {
         let sources = BTreeMap::from([("app.py".to_owned(), text)]);
         let functions = extract(&sources);
-        let metrics = measure(&functions[0], None, &[]);
+        let metrics = measure(&functions[0], None, &[], None);
         assert_eq!(metrics.cyclomatic, 3);
         assert_eq!(metrics.length, 6);
         assert_eq!(functions[1].line, 9);
