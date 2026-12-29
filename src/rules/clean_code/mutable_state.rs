@@ -1,6 +1,5 @@
 use super::{
-    SlashCommentMasker, contains_identifier, count_byte, finding, is_production_source,
-    is_script_path, starts_keyword,
+    SlashCommentMasker, contains_identifier, count_byte, finding, is_script_path, starts_keyword,
 };
 use crate::findings::Finding;
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -8,13 +7,12 @@ use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-pub(super) fn public_mutable_state(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+pub(super) fn public_mutable_state(
+    context: &SourceAnalysisContext<'_>,
+    clean: &super::CleanFiles<'_>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for path in context
-        .sources()
-        .keys()
-        .filter(|path| is_production_source(path))
-    {
+    for (path, _) in super::pending_production_files(context, clean) {
         let syntax = MutableStateSyntax::for_path(path);
         let lines = context.masked_lines(path);
         if !syntax.may_have_mutable_fields(lines) {

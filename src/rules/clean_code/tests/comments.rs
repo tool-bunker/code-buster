@@ -18,7 +18,10 @@ fn sharing_comment_scans_preserves_narration_and_skips_literal_examples() {
     assert_eq!(expected[0].code, "narrating-implementation-comment");
     assert_eq!(expected[0].line, 2);
     assert!(context.comment_cache("lib/service.dart").get().is_none());
-    assert_eq!(commented_out_code(&context).len(), 1);
+    assert_eq!(
+        commented_out_code(&context, &CleanFiles::default()).len(),
+        1
+    );
     assert!(context.comment_cache("lib/service.dart").get().is_some());
     assert_eq!(
         crate::generated_code_risks::analyze(&context, |_| true),
@@ -64,7 +67,7 @@ fallback) run();",
         ),
     ]);
     let context = unchanged(&sources);
-    let findings = commented_out_code(&context);
+    let findings = commented_out_code(&context, &CleanFiles::default());
 
     assert_eq!(
         findings
@@ -87,7 +90,7 @@ fn groups_commented_code_per_file() {
     let context = unchanged(&sources);
 
     assert_eq!(
-        commented_out_code(&context)
+        commented_out_code(&context, &CleanFiles::default())
             .into_iter()
             .map(|finding| finding.line)
             .collect::<Vec<_>>(),
@@ -110,7 +113,7 @@ fn finds_disabled_code_after_literal_and_documentation_candidates() {
     let context = unchanged(&sources);
 
     assert_eq!(
-        commented_out_code(&context)
+        commented_out_code(&context, &CleanFiles::default())
             .into_iter()
             .map(|finding| (finding.path, finding.line))
             .collect::<Vec<_>>(),
@@ -139,7 +142,7 @@ function broad() {\n\
 }",
     )]);
     let context = unchanged(&sources);
-    let findings = placeholder_identifiers(&context);
+    let findings = placeholder_identifiers(&context, &CleanFiles::default());
 
     assert_eq!(
         findings
@@ -163,7 +166,7 @@ const DUMMY2Model = input;\r\n// const baz = input;\r\n\
 const text = 'const stuff = input;';\r\n",
     )]);
     let context = unchanged(&sources);
-    let findings = placeholder_identifiers(&context);
+    let findings = placeholder_identifiers(&context, &CleanFiles::default());
     assert_eq!(
         findings
             .iter()
@@ -242,7 +245,7 @@ if __name__ == "__main__":
     let context = unchanged(&sources);
 
     assert_eq!(
-        placeholder_identifiers(&context)
+        placeholder_identifiers(&context, &CleanFiles::default())
             .iter()
             .map(|finding| (finding.path.as_str(), finding.line))
             .collect::<Vec<_>>(),
@@ -293,7 +296,7 @@ fn recognizes_documented_samples_and_prose_without_hiding_disabled_calls() {
         ),
     ]);
     let context = unchanged(&sources);
-    let findings = commented_out_code(&context);
+    let findings = commented_out_code(&context, &CleanFiles::default());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].code, "commented-out-code");
     assert_eq!(findings[0].path, "src/live.rs");
@@ -332,7 +335,7 @@ fn distinguishes_formula_and_annotation_prose_from_disabled_implementations() {
         ("tests/disabled.rs", "// fallback(nested(value));"),
     ]);
     let context = unchanged(&sources);
-    let findings = commented_out_code(&context);
+    let findings = commented_out_code(&context, &CleanFiles::default());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].code, "commented-out-code");
     assert_eq!(findings[0].path, "src/disabled.rs");

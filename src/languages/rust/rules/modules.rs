@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 pub(super) fn record_test_modules(
     context: &super::SourceAnalysisContext<'_>,
     path: &str,
-    file: &super::RustFile<'_>,
     test_modules: &mut BTreeMap<String, bool>,
 ) {
     // Production masks can blank an entire test-only module declaration.
@@ -15,8 +14,8 @@ pub(super) fn record_test_modules(
         return;
     }
     let original;
-    let masked = if raw == file.source {
-        &file.masked
+    let masked = if raw == &context.sources()[path] {
+        &context.rust_facts(path).0
     } else {
         original = super::source_lexical_mask(raw);
         &original

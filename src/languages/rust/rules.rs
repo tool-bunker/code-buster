@@ -100,9 +100,22 @@ pub fn analyze_profiled(
     };
     let mut shared_durations = BTreeMap::new();
     let started = collect_timings.then(Instant::now);
-    let scope_index = RustScopeIndex::new(context, functions, selected);
     let inherited_unsafe_policy = matches!(selected, None | Some("rust-undocumented-unsafe-block"))
         .then(|| inherited_unsafe_policy_files(sources));
+    let inherited = |path: &str| {
+        inherited_unsafe_policy
+            .as_ref()
+            .is_some_and(|paths| paths.contains(path))
+    };
+    let files = sources.iter().filter(|(path, _)| path.ends_with(".rs"));
+    let clean = crate::analysis_cache::CleanFiles::load(
+        context.file_cache.as_ref(),
+        "rust",
+        files
+            .clone()
+            .map(|(path, source)| (path.as_str(), source.as_str(), inherited(path))),
+    );
+    let scope_index = RustScopeIndex::new(context, functions, selected, &clean);
     if let Some(started) = started {
         record_duration(&mut shared_durations, "rust-scope-index", started);
     }
@@ -111,29 +124,32 @@ pub fn analyze_profiled(
         &["rust-object-soup", "rust-repeated-dynamic-map-shape"],
         |findings| findings.extend(object_soup_rules::rust(functions)),
     );
+    let first_local = rules.findings.len();
     let mut test_modules = BTreeMap::new();
-    for (path, source) in sources.iter().filter(|(path, _)| path.ends_with(".rs")) {
+    for (path, source) in files {
         let started = collect_timings.then(Instant::now);
-        let file = RustFile::new(source, context.rust_line_starts(path));
         if matches!(
             selected,
             None | Some("rust-panic-macro" | "rust-expect" | "rust-unwrap")
         ) {
-            modules::record_test_modules(context, path, &file, &mut test_modules);
+            modules::record_test_modules(context, path, &mut test_modules);
         }
+        if clean.contains(path) {
+            continue;
+        }
+        let file = RustFile::new(source, context.rust_line_starts(path));
         if let Some(started) = started {
             record_duration(&mut shared_durations, "rust-file-index", started);
         }
-        analyze_file_rules(
-            &mut rules,
-            path,
-            &file,
-            inherited_unsafe_policy
-                .as_ref()
-                .is_some_and(|paths| paths.contains(path)),
-        );
+        analyze_file_rules(&mut rules, path, &file, inherited(path));
         analyze_performance_rules(&mut rules, path, &file, &scope_index);
     }
+    // Module classification can change independently of the child source.
+    clean.save(
+        rules.findings[first_local..]
+            .iter()
+            .map(|finding| finding.path.as_str()),
+    );
     rules.findings.retain(|finding| {
         !matches!(
             finding.code.as_str(),

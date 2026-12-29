@@ -189,6 +189,9 @@ impl TempDirectory {
     }
 }
 
+#[path = "cli/incremental.rs"]
+mod incremental;
+
 #[path = "cli/cache_pruning.rs"]
 mod cache_pruning;
 

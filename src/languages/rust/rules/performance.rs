@@ -46,6 +46,7 @@ impl<'a> RustScopeIndex<'a> {
         context: &SourceAnalysisContext<'_>,
         functions: &'a [FunctionSource],
         selected: Option<&str>,
+        clean: &crate::analysis_cache::CleanFiles<'_>,
     ) -> Self {
         let mut result = Self {
             linear: BTreeMap::new(),
@@ -57,7 +58,7 @@ impl<'a> RustScopeIndex<'a> {
         };
         for function in functions
             .iter()
-            .filter(|function| function.path.ends_with(".rs"))
+            .filter(|function| function.path.ends_with(".rs") && !clean.contains(&function.path))
         {
             let masked = context.rust_function_mask(function);
             if scopes.linear {

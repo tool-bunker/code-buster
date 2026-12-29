@@ -42,9 +42,24 @@ pub fn analyze(
         .sources()
         .iter()
         .filter(|(path, _)| !restrict || context.changed_paths().contains(*path));
+    let clean = crate::analysis_cache::CleanFiles::load(
+        context.file_cache.as_ref(),
+        "generic",
+        files
+            .clone()
+            .map(|(path, source)| (path.as_str(), source.as_str(), false)),
+    );
     for (path, _) in files {
-        append_source_findings(path, context, enabled, &mut buckets);
+        if !clean.contains(path) {
+            append_source_findings(path, context, enabled, &mut buckets);
+        }
     }
+    clean.save(
+        buckets
+            .iter()
+            .flatten()
+            .map(|finding| finding.path.as_str()),
+    );
 
     let mut findings = Vec::with_capacity(buckets.iter().map(Vec::len).sum());
     for bucket in buckets {

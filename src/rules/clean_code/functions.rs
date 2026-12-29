@@ -12,10 +12,13 @@ use std::sync::LazyLock;
 
 const MIN_LINES: usize = 8;
 
-pub(super) fn mixed_boundary_responsibilities(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+pub(super) fn mixed_boundary_responsibilities(
+    context: &SourceAnalysisContext<'_>,
+    clean: &super::CleanFiles<'_>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in context.sources().keys() {
-        if is_test(path) {
+        if clean.contains(path) || is_test(path) {
             continue;
         }
         analyze_boundaries(path, regions::blocks(context, path), &mut findings);

@@ -43,7 +43,7 @@ pub(super) fn run(
     let findings = if let Some(findings) = cache.findings(project, &family) {
         findings
     } else {
-        let output = run_rules(scan, &graph, rust_sources)?;
+        let output = run_rules(scan, &graph, rust_sources, &cache)?;
         cache.store_findings(project, &family, &output.findings);
         scan.selected.rule_family_durations_milliseconds = output.family_durations_milliseconds;
         scan.selected.analysis_profile = output.profile;
@@ -60,9 +60,10 @@ fn run_rules(
     scan: &Scan<'_>,
     graph: &DependencyGraph,
     rust_sources: crate::dependency_graph::RustGraphSources,
+    cache: &AnalysisCache<'_>,
 ) -> Result<AnalysisOutput, String> {
     let project = scan.project();
-    let context = SourceAnalysisContext::with_graph_sources(
+    let mut context = SourceAnalysisContext::with_graph_sources(
         &project.sources,
         &scan.base_sources,
         &scan.selected.changed_paths,
@@ -70,6 +71,9 @@ fn run_rules(
         &scan.auxiliary,
         rust_sources,
     );
+    if scan.plan.selected_rule().is_none() {
+        context.file_cache = cache.file_cache(&project.config);
+    }
     analysis_engine::analyze(
         project,
         &context,

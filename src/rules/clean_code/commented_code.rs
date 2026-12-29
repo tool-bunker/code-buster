@@ -1,16 +1,15 @@
-use super::{extension, finding, is_production_source};
+use super::{extension, finding};
 use crate::findings::Finding;
 use crate::source_analysis_context::SourceAnalysisContext;
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub(super) fn commented_out_code(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+pub(super) fn commented_out_code(
+    context: &SourceAnalysisContext<'_>,
+    clean: &super::CleanFiles<'_>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for (path, source) in context
-        .sources()
-        .iter()
-        .filter(|(path, _)| is_production_source(path))
-    {
+    for (path, source) in super::pending_production_files(context, clean) {
         let lines = source.split('\n').collect::<Vec<_>>();
         let supports_hash = matches!(extension(path).as_str(), ".mojo" | ".nim" | ".php" | ".py");
         let mut candidates = comment_candidates(&lines, supports_hash)

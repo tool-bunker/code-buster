@@ -599,6 +599,14 @@ Two related advisories can help with the same review. Pass either ID to
 
 ### Cache and configuration
 
+After an edit, CB can skip file-local checks in the generic, Rust, complexity,
+and clean-code packs when those checks previously found nothing in an
+unchanged file. CB still checks project-wide relationships and reruns files
+with findings. Each pack stores up to 100,000 fingerprints in one snapshot.
+A report's `findingsHit` indicates reuse of the
+complete result, so it stays false for partial reuse. Focused `--only`
+reviews and uncached scans bypass the snapshots.
+
 CB starts a daily cleanup during cached scans, including when you use a custom
 `--cache-dir`. It removes graphs and findings unused for 30 days. Each scan
 removes up to 32 files and checks a 20 ms budget between files. Validating a

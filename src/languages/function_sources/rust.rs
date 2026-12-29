@@ -209,6 +209,10 @@ impl RustComplexityContext {
         }
     }
 
+    pub(crate) fn has_templates(&self) -> bool {
+        !self.templates.is_empty()
+    }
+
     pub(crate) fn contains_template_function(&self, line: usize) -> bool {
         self.quote_lines
             .iter()

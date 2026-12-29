@@ -158,7 +158,7 @@ export function handler(source: string) {\n\
     )]);
     let context = unchanged(&sources);
 
-    assert!(mixed_boundary_responsibilities(&context).is_empty());
+    assert!(mixed_boundary_responsibilities(&context, &CleanFiles::default()).is_empty());
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn requires_external_apis_for_structural_boundary_advice() {
         ),
     ]);
     let context = unchanged(&sources);
-    let findings = mixed_boundary_responsibilities(&context);
+    let findings = mixed_boundary_responsibilities(&context, &CleanFiles::default());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].code, "mixed-boundary-responsibility");
     assert_eq!(findings[0].path, "src/service.dart");
@@ -244,7 +244,7 @@ fn preserves_explicit_process_boundary_positives() {
         "void publish() {\n  database.save(record);\n  client.post(request);\n  Process.run(command, args);\n  prepare();\n  normalize();\n  notify();\n  finish();\n}",
     )]);
     let context = unchanged(&sources);
-    let findings = mixed_boundary_responsibilities(&context);
+    let findings = mixed_boundary_responsibilities(&context, &CleanFiles::default());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].path, "src/publish.dart");
     assert_eq!(
@@ -290,7 +290,10 @@ fn two_substantial_boundary_groups_need_four_distinct_functions_each() {
         files(4, "Row::File(key)"),
         files(4, "Row::Directory(key)"),
     ] {
-        assert!(mixed_boundary_responsibilities(&unchanged(&negative)).is_empty());
+        assert!(
+            mixed_boundary_responsibilities(&unchanged(&negative), &CleanFiles::default())
+                .is_empty()
+        );
     }
 }
 
@@ -315,7 +318,8 @@ fn responsibility_spans_cover_multiline_declarations_and_named_arrows() {
         ),
     ] {
         let sources = sources(&[(path, &code.replace('\n', "\r\n"))]);
-        let findings = mixed_boundary_responsibilities(&unchanged(&sources));
+        let findings =
+            mixed_boundary_responsibilities(&unchanged(&sources), &CleanFiles::default());
         assert_eq!(findings.len(), 1, "{path} {findings:?}");
         assert_eq!(findings[0].code, "mixed-boundary-responsibility");
         assert_eq!(findings[0].line, if path.ends_with(".py") { 2 } else { 1 });
@@ -342,39 +346,50 @@ fn nested_functions_literals_and_adjacent_declarations_do_not_leak_boundaries() 
             "void dispatch();\nif (check(\n  id)) {\n  db.save(input);\n  fetch(url);\n  writeFile(path);\n  finish();\n  clean();\n}\n",
         ),
     ]);
-    assert!(mixed_boundary_responsibilities(&unchanged(&sources)).is_empty());
+    assert!(
+        mixed_boundary_responsibilities(&unchanged(&sources), &CleanFiles::default()).is_empty()
+    );
 }
 
 #[test]
 fn browser_properties_are_not_navigation_or_telemetry() {
     let code = "function draw() {\n  const connection = navigator.connection;\n  track.style.height = size;\n  fetch(url);\n  start();\n  drawFrame();\n  finish();\n}";
     let files = sources(&[("src/scroll.js", code)]);
-    assert!(mixed_boundary_responsibilities(&unchanged(&files)).is_empty());
+    assert!(mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default()).is_empty());
     let positive = code
         .replace("navigator.connection", "Navigator.of(context)")
         .replace("track.style.height = size", "analytics.track(size)");
     let files = sources(&[("src/route.js", &positive)]);
-    assert_eq!(mixed_boundary_responsibilities(&unchanged(&files)).len(), 1);
+    assert_eq!(
+        mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default()).len(),
+        1
+    );
 }
 
 #[test]
 fn python_continuations_keep_the_body_and_exclude_default_arguments() {
     let code = "def send(\n    client=fetch(url),\n):\n    db.save(value)\n    result = build(\n        value,\n)\n    with open(path) as output:\n        output.write(result)\n    return result";
     let files = sources(&[("src/worker.py", code)]);
-    assert!(mixed_boundary_responsibilities(&unchanged(&files)).is_empty());
+    assert!(mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default()).is_empty());
     let extended = code.replace("return result", "httpx.post(url)\n    return result");
     let files = sources(&[("src/worker.py", &extended)]);
-    assert_eq!(mixed_boundary_responsibilities(&unchanged(&files)).len(), 1);
+    assert_eq!(
+        mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default()).len(),
+        1
+    );
 }
 
 #[test]
 fn diagnostic_logging_is_not_an_independent_external_system() {
     let code = "def convert(path):\n    logger.info(path)\n    with open(path) as output:\n        subprocess.run(args, stdout=output)\n    prepare()\n    clean()\n    finish()\n    return path";
     let files = sources(&[("src/worker.py", code)]);
-    assert!(mixed_boundary_responsibilities(&unchanged(&files)).is_empty());
+    assert!(mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default()).is_empty());
     let positive = code.replace("logger.info(path)", "metrics.increment(counter)");
     let files = sources(&[("src/worker.py", &positive)]);
-    assert_eq!(mixed_boundary_responsibilities(&unchanged(&files)).len(), 1);
+    assert_eq!(
+        mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default()).len(),
+        1
+    );
 }
 
 #[test]
@@ -400,7 +415,7 @@ fn file_groups_include_python_methods_and_block_arrows() {
         ("src/worker.mts", &script),
         ("tests/worker.py", &python),
     ]);
-    let findings = mixed_boundary_responsibilities(&unchanged(&files));
+    let findings = mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default());
     assert_eq!(findings.len(), 2, "{findings:?}");
     assert!(
         findings
@@ -425,7 +440,7 @@ function publish() {
     writeFile(path);
 }"#;
     let files = sources(&[("src/worker.ts", code)]);
-    let findings = mixed_boundary_responsibilities(&unchanged(&files));
+    let findings = mixed_boundary_responsibilities(&unchanged(&files), &CleanFiles::default());
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].line, 2);
     assert_eq!(
@@ -438,10 +453,12 @@ function publish() {
 fn one_line_python_helpers_own_their_boundary_calls() {
     let code = "def prepare(item):\n    db.save(item)\n    fetch(url)\n    async def store(): writeFile(path)\n    def run(): subprocess.run(cmd)\n    schedule(store)\n    schedule(run)\n    return item";
     let inputs = sources(&[("src/task.py", code)]);
-    assert!(mixed_boundary_responsibilities(&unchanged(&inputs)).is_empty());
+    assert!(
+        mixed_boundary_responsibilities(&unchanged(&inputs), &CleanFiles::default()).is_empty()
+    );
     let direct = code.replace("schedule(store)", "writeFile(path)");
     let inputs = sources(&[("src/task.py", &direct)]);
-    let findings = mixed_boundary_responsibilities(&unchanged(&inputs));
+    let findings = mixed_boundary_responsibilities(&unchanged(&inputs), &CleanFiles::default());
     assert_eq!(findings.len(), 1);
     assert_eq!(
         findings[0].message,

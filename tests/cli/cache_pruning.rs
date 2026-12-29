@@ -51,8 +51,10 @@ fn cache_pruning_preserves_hits_and_runs_once_per_day() {
         let path = entry.path();
         age(&path, 31);
         if path != cache.path.join(&stale)
-            && entry.file_name() != MARKER
-            && entry.file_name() != "metrics-v1.json"
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("graph-") || name.starts_with("findings-"))
         {
             active.push(path);
         }

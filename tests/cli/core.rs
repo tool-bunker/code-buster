@@ -471,7 +471,10 @@ fn summary_reuses_and_invalidates_the_persistent_analysis_cache() {
         })
         .collect::<Vec<_>>();
     assert!(cache_files.iter().any(|name| name == ".cb-prune-v1"));
-    assert_eq!(cache_files.len(), 4);
+    assert!(cache_files.iter().any(|name| name == "clean-generic-v1.bin"));
+    assert!(cache_files.iter().any(|name| name == "clean-complexity-v1.bin"));
+    assert!(cache_files.iter().any(|name| name == "clean-clean-code-v1.bin"));
+    assert_eq!(cache_files.len(), 7);
     assert_eq!(
         first_report["sourceMetrics"],
         second_report["sourceMetrics"]

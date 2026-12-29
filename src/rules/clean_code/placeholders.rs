@@ -1,4 +1,4 @@
-use super::{brace_delta, comment_only_lines, extension, finding, is_production_source};
+use super::{brace_delta, comment_only_lines, extension, finding};
 use crate::findings::Finding;
 use crate::source_analysis_context::SourceAnalysisContext;
 use regex::Regex;
@@ -11,13 +11,12 @@ struct PlaceholderIdentifierCandidate<'a> {
     scope_depth: isize,
 }
 
-pub(super) fn placeholder_identifiers(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
+pub(super) fn placeholder_identifiers(
+    context: &SourceAnalysisContext<'_>,
+    clean: &super::CleanFiles<'_>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for path in context
-        .sources()
-        .keys()
-        .filter(|path| is_production_source(path))
-    {
+    for (path, _) in super::pending_production_files(context, clean) {
         if !PLACEHOLDER_NAME.is_match(&context.sources()[path]) {
             continue;
         }

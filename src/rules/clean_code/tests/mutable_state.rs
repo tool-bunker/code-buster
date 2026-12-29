@@ -25,7 +25,7 @@ fn accepts_hidden_final_and_constructor_state() {
         ),
     ]);
     let context = unchanged(&sources);
-    let findings = public_mutable_state(&context);
+    let findings = public_mutable_state(&context, &CleanFiles::default());
 
     assert_eq!(
         findings
@@ -57,7 +57,7 @@ const factory = <T extends typeof Base>(\n\
     )]);
     let context = unchanged(&sources);
 
-    assert!(public_mutable_state(&context).is_empty());
+    assert!(public_mutable_state(&context, &CleanFiles::default()).is_empty());
 }
 
 #[test]
@@ -83,7 +83,7 @@ export enum Kind {\n\
     let context = unchanged(&sources);
 
     assert_eq!(
-        public_mutable_state(&context)
+        public_mutable_state(&context, &CleanFiles::default())
             .into_iter()
             .map(|finding| finding.message)
             .collect::<Vec<_>>(),
@@ -104,7 +104,7 @@ fn accepts_decorator_managed_reactive_script_state() {
     )]);
     let context = unchanged(&sources);
 
-    assert!(public_mutable_state(&context).is_empty());
+    assert!(public_mutable_state(&context, &CleanFiles::default()).is_empty());
 }
 
 #[test]
@@ -124,7 +124,7 @@ export class Account {\n\
     let context = unchanged(&sources);
 
     assert_eq!(
-        public_mutable_state(&context)
+        public_mutable_state(&context, &CleanFiles::default())
             .into_iter()
             .map(|finding| finding.message)
             .collect::<Vec<_>>(),
@@ -158,7 +158,7 @@ exports.FileContext = FileContext;\n",
     let context = unchanged(&sources);
 
     assert_eq!(
-        public_mutable_state(&context)
+        public_mutable_state(&context, &CleanFiles::default())
             .into_iter()
             .map(|finding| finding.message)
             .collect::<Vec<_>>(),
@@ -193,7 +193,7 @@ fn tracks_nested_and_split_generic_headers_before_script_class_fields() {
     let context = unchanged(&sources);
 
     assert_eq!(
-        public_mutable_state(&context)
+        public_mutable_state(&context, &CleanFiles::default())
             .into_iter()
             .map(|finding| (finding.path, finding.line))
             .collect::<Vec<_>>(),
@@ -219,7 +219,7 @@ const predicate = () =>\n\
     )]);
     let context = unchanged(&sources);
 
-    assert!(public_mutable_state(&context).is_empty());
+    assert!(public_mutable_state(&context, &CleanFiles::default()).is_empty());
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn distinguishes_callable_contracts_from_exported_mutable_state() {
         ),
     ]);
     let context = unchanged(&sources);
-    let findings = public_mutable_state(&context);
+    let findings = public_mutable_state(&context, &CleanFiles::default());
     assert_eq!(
         findings
             .iter()

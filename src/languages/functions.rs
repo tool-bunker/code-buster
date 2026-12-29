@@ -75,6 +75,18 @@ fn extract_with_rust(
     result
 }
 
+// C-family extraction uses stringifying macros from other files.
+pub(crate) fn extraction_depends_on_project(path: &str) -> bool {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    matches!(
+        SourceFamily::from_extension(&extension.to_ascii_lowercase()),
+        Some(SourceFamily::Cpp)
+    )
+}
+
 // Declaration order is the legacy sort order across language families.
 #[derive(Clone, Copy)]
 enum SourceFamily {

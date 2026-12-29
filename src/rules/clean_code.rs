@@ -8,6 +8,7 @@ mod policy_literals;
 #[cfg(test)]
 mod tests;
 
+use crate::analysis_cache::CleanFiles;
 use crate::findings::{Finding, Severity};
 use crate::rule_catalog;
 use crate::source_analysis_context::SourceAnalysisContext;
@@ -35,21 +36,38 @@ pub(crate) fn analyze_selected(
     selected: Option<&str>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let mut run = |ids: &[&str], analyze: fn(&SourceAnalysisContext<'_>) -> Vec<Finding>| {
-        if selected.is_none_or(|id| ids.contains(&id)) {
-            findings.extend(analyze(context));
-        }
-    };
-    run(&["public-mutable-state"], public_mutable_state);
-    run(&["commented-out-code"], commented_out_code);
-    run(&["placeholder-identifier"], placeholder_identifiers);
-    run(
+    let clean = CleanFiles::load(
+        context.file_cache.as_ref(),
+        "clean-code",
+        context
+            .sources()
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str(), false)),
+    );
+    let mut local =
+        |ids: &[&str], analyze: fn(&SourceAnalysisContext<'_>, &CleanFiles<'_>) -> Vec<Finding>| {
+            if selected.is_none_or(|id| ids.contains(&id)) {
+                findings.extend(analyze(context, &clean));
+            }
+        };
+    local(&["public-mutable-state"], public_mutable_state);
+    local(&["commented-out-code"], commented_out_code);
+    local(&["placeholder-identifier"], placeholder_identifiers);
+    local(
         &[
             "mixed-boundary-responsibility",
             "mixed-file-responsibilities",
         ],
         mixed_boundary_responsibilities,
     );
+    clean.save(findings.iter().map(|finding| finding.path.as_str()));
+
+    // Peer naming, policy groups and diff checks require the complete project.
+    let mut run = |ids: &[&str], analyze: fn(&SourceAnalysisContext<'_>) -> Vec<Finding>| {
+        if selected.is_none_or(|id| ids.contains(&id)) {
+            findings.extend(analyze(context));
+        }
+    };
     run(&["repeated-policy-literal"], repeated_policy_literals);
     run(
         &["inconsistent-peer-file-naming"],
@@ -146,6 +164,16 @@ fn comment_only_lines(lines: &[String], supports_hash: bool) -> Vec<bool> {
 
 fn brace_delta(source: &str) -> isize {
     count_byte(source, b'{') - count_byte(source, b'}')
+}
+
+fn pending_production_files<'a>(
+    context: &'a SourceAnalysisContext<'_>,
+    clean: &'a CleanFiles<'_>,
+) -> impl Iterator<Item = (&'a String, &'a String)> {
+    context
+        .sources()
+        .iter()
+        .filter(|(path, _)| !clean.contains(path) && is_production_source(path))
 }
 
 fn is_production_source(path: &str) -> bool {

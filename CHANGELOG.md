@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Cached reviews reuse clean results for unchanged files in the generic,
+  Rust, complexity, and clean-code packs. Cross-file checks still run
+  after edits.
+
 - Focused generic and YAGNI reviews skip unrelated checks. Changed reviews
   skip unchanged files for the seven file-local generic checks. Rust generic
   checks reuse masked source while retaining cross-file call evidence.

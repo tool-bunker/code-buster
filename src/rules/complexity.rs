@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::is_localization_path;
+use crate::analysis_cache::CleanFiles;
 use crate::config::Config;
 use crate::findings::{Finding, Severity};
 use crate::function_sources::{FunctionSource, RustComplexityContext, rust_complexity_source};
@@ -31,6 +32,7 @@ pub fn analyze(
         sources,
         config,
         RustComplexityContext::for_sources(sources),
+        CleanFiles::default(),
         None,
     )
 }
@@ -46,18 +48,37 @@ pub(crate) fn analyze_in_context(
     selected: Option<&str>,
 ) -> Vec<Finding> {
     if !needs_functions(selected) {
-        return file_findings(context.sources(), config, selected);
+        return file_findings(context.sources().iter(), config, selected);
     }
     let masks = context
         .sources()
         .keys()
         .filter(|path| path.ends_with(".rs"))
         .map(|path| (path.as_str(), context.rust_facts(path).0.as_str()));
+    let rust_contexts = RustComplexityContext::for_masks(masks);
+    // Rebuild quote resolution first. A macro edit can add or remove templates
+    // in an unchanged caller. Grouped localization evidence also spans files.
+    let clean = CleanFiles::load(
+        context.file_cache.as_ref(),
+        "complexity",
+        context
+            .sources()
+            .iter()
+            .filter(|(path, _)| {
+                !is_localization_path(path)
+                    && !crate::function_sources::extraction_depends_on_project(path)
+                    && !rust_contexts
+                        .get(*path)
+                        .is_some_and(RustComplexityContext::has_templates)
+            })
+            .map(|(path, source)| (path.as_str(), source.as_str(), false)),
+    );
     analyze_with_contexts(
         functions,
         context.sources(),
         config,
-        RustComplexityContext::for_masks(masks),
+        rust_contexts,
+        clean,
         Some(context),
     )
 }
@@ -67,12 +88,16 @@ fn analyze_with_contexts(
     sources: &BTreeMap<String, String>,
     config: &Config,
     rust_contexts: BTreeMap<String, RustComplexityContext>,
+    clean: CleanFiles<'_>,
     context: Option<&SourceAnalysisContext<'_>>,
 ) -> Vec<Finding> {
     let changed_review = context.is_some_and(SourceAnalysisContext::has_changed_base);
     let mut findings = Vec::new();
     let mut localization = None;
     for (index, function) in functions.iter().enumerate() {
+        if clean.contains(&function.path) {
+            continue;
+        }
         let rust_context = rust_contexts.get(&function.path);
         let in_quote_template =
             rust_context.is_some_and(|context| context.contains_template_function(function.line));
@@ -112,7 +137,18 @@ fn analyze_with_contexts(
             });
         }
     }
-    if let Some(mut representative) = localization {
+    findings.extend(group_localization(localization));
+    findings.extend(file_findings(
+        sources.iter().filter(|(path, _)| !clean.contains(path)),
+        config,
+        None,
+    ));
+    clean.save(findings.iter().map(|finding| finding.path.as_str()));
+    findings
+}
+
+fn group_localization(localization: Option<Finding>) -> Option<Finding> {
+    localization.map(|mut representative| {
         if !representative.related_files.is_empty() {
             representative.message = format!(
                 "{}; {} localization implementations grouped",
@@ -120,10 +156,8 @@ fn analyze_with_contexts(
                 representative.related_files.len() + 1
             );
         }
-        findings.push(representative);
-    }
-    findings.extend(file_findings(sources, config, None));
-    findings
+        representative
+    })
 }
 
 fn record_complexity(
@@ -548,8 +582,8 @@ fn logical_operator_sequences(code: &str, word_operators: bool) -> usize {
     sequences
 }
 
-fn file_findings(
-    sources: &BTreeMap<String, String>,
+fn file_findings<'a>(
+    sources: impl Iterator<Item = (&'a String, &'a String)>,
     config: &Config,
     selected: Option<&str>,
 ) -> Vec<Finding> {
