@@ -22,16 +22,27 @@ const RULE_ORDER: [&str; 7] = [
     "needless-bool-branch",
 ];
 
-pub fn analyze(context: &SourceAnalysisContext<'_>, config: &Config) -> Vec<Finding> {
+pub fn analyze(
+    context: &SourceAnalysisContext<'_>,
+    config: &Config,
+    selected: Option<&str>,
+) -> Vec<Finding> {
     let group_enabled = config.rule_groups.contains("suspicious");
-    let enabled =
-        RULE_ORDER.map(|code| group_enabled || config.severity_overrides.contains_key(code));
+    let enabled = RULE_ORDER.map(|code| {
+        selected.is_none_or(|id| id == code)
+            && (group_enabled || config.severity_overrides.contains_key(code))
+    });
     if !enabled.contains(&true) {
         return Vec::new();
     }
     let mut buckets: [Vec<Finding>; 7] = Default::default();
 
-    for path in context.sources().keys() {
+    let restrict = context.has_changed_base() && !context.changed_paths().is_empty();
+    let files = context
+        .sources()
+        .iter()
+        .filter(|(path, _)| !restrict || context.changed_paths().contains(*path));
+    for (path, _) in files {
         append_source_findings(path, context, enabled, &mut buckets);
     }
 
@@ -66,8 +77,9 @@ fn append_source_findings(
         inline_list,
         bool_branch,
     ] = buckets;
-    let lines = GenericLines::new(&context.sources()[path]);
-    if todo_enabled || fixme_enabled {
+    let source = &context.sources()[path];
+    let lines = GenericLines::new(source);
+    if (todo_enabled || fixme_enabled) && COMMENT_MARKER.is_match(source) {
         append_comment_markers(todo, fixme, path, &lines.raw, todo_enabled, fixme_enabled);
     }
     if same_value_enabled && !path.ends_with(".css") {
@@ -76,15 +88,21 @@ fn append_source_findings(
     if command_enabled {
         append_suspicious_command_arguments(command, path, &lines.raw);
     }
-    append_style_findings(
-        path,
-        context,
-        &lines,
-        large_number_enabled,
-        inline_list_enabled,
-        large_number,
-        inline_list,
-    );
+    // Rust masking preserves offsets. Other languages can remove literals
+    // and join previously separated digits.
+    let large_number_enabled =
+        large_number_enabled && (!path.ends_with(".rs") || LARGE_NUMBER.is_match(source));
+    if large_number_enabled || inline_list_enabled {
+        append_style_findings(
+            path,
+            context,
+            &lines,
+            large_number_enabled,
+            inline_list_enabled,
+            large_number,
+            inline_list,
+        );
+    }
     if bool_branch_enabled {
         append_needless_bool_branches(bool_branch, path, &lines);
     }
@@ -760,8 +778,8 @@ fn append_large_inline_lists(
         } else {
             strip_comments(&lines.stripped()[index], &mut in_block_comment)
         };
-        if !is_java_constant_collection(path, &lines.raw, index)
-            && has_large_collection(path, &code)
+        if has_large_collection(path, &code)
+            && !is_java_constant_collection(path, &lines.raw, index)
         {
             findings.push(finding(
                 "large-inline-list",
@@ -1155,6 +1173,7 @@ fn is_identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+static COMMENT_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)todo|fixme").unwrap());
 static TODO_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*\*?\s*todo(?:$|[\s:(])").unwrap());
 static FIXME_MARKER: LazyLock<Regex> =

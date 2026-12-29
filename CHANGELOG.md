@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Focused generic and YAGNI reviews skip unrelated checks. Changed reviews
+  skip unchanged files for the seven file-local generic checks. Rust generic
+  checks reuse masked source while retaining cross-file call evidence.
+
 - Focused clean-code and Rust reviews skip unrelated checks. Selecting
   `large-file` or `goto-statement` skips function extraction. Rust performance
   and complexity checks reuse the same masked source for each function.

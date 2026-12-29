@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,6 +14,7 @@ use crate::findings::{Finding, Severity};
 use crate::function_sources::FunctionSource;
 use crate::rule_catalog;
 use crate::rust_rules::source_lexical_mask;
+use crate::source_analysis_context::SourceAnalysisContext;
 use crate::trivial_wrappers::{
     direct_returned_expression, forwarded_parameter_names, mask_comments_and_strings,
     matching_delimiter, source_language, split_top_level,
@@ -26,30 +28,39 @@ pub(crate) struct YagniAnalysisOutput {
 
 #[cfg(test)]
 pub(crate) fn analyze(index: &YagniCallIndex<'_>) -> Vec<Finding> {
-    analyze_core(index, &BTreeMap::new(), false).findings
+    analyze_profiled(
+        index,
+        &SourceAnalysisContext::unmasked(&BTreeMap::new()),
+        None,
+        false,
+    )
+    .findings
 }
 
-fn analyze_core(
+pub(crate) fn analyze_profiled(
     index: &YagniCallIndex<'_>,
-    sources: &BTreeMap<String, String>,
+    context: &SourceAnalysisContext<'_>,
+    selected: Option<&str>,
     collect_timings: bool,
 ) -> YagniAnalysisOutput {
     let mut findings = Vec::new();
     let mut durations = BTreeMap::new();
     macro_rules! run {
         ($name:literal, $analysis:expr) => {{
-            if collect_timings {
-                let started = Instant::now();
-                findings.extend($analysis);
-                durations.insert($name.to_owned(), started.elapsed().as_micros());
-            } else {
-                findings.extend($analysis);
+            if selected.is_none_or(|id| id == $name || id == "yagni-concentration") {
+                if collect_timings {
+                    let started = Instant::now();
+                    findings.extend($analysis);
+                    durations.insert($name.to_owned(), started.elapsed().as_micros());
+                } else {
+                    findings.extend($analysis);
+                }
             }
         }};
     }
     run!(
         "single-product-factory",
-        single_product_factories(index, sources)
+        single_product_factories(index, context.sources())
     );
     run!(
         "unused-customization-hook",
@@ -64,34 +75,16 @@ fn analyze_core(
         unused_configuration_options(index)
     );
     run!("unused-generic-parameter", unused_generic_parameters(index));
+    run!(
+        "single-concrete-generic",
+        single_concrete_generics(index, context)
+    );
     YagniAnalysisOutput {
         findings,
         rule_durations_microseconds: durations,
     }
 }
 
-pub(crate) fn analyze_profiled(
-    index: &YagniCallIndex<'_>,
-    sources: &BTreeMap<String, String>,
-    collect_timings: bool,
-) -> YagniAnalysisOutput {
-    let mut output = analyze_core(index, sources, collect_timings);
-    if collect_timings {
-        let started = Instant::now();
-        output
-            .findings
-            .extend(single_concrete_generics(index, sources));
-        output.rule_durations_microseconds.insert(
-            "single-concrete-generic".to_owned(),
-            started.elapsed().as_micros(),
-        );
-    } else {
-        output
-            .findings
-            .extend(single_concrete_generics(index, sources));
-    }
-    output
-}
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum GenericLanguage {
     Cpp,
@@ -135,13 +128,13 @@ struct GenericUseIndex<'source, 'candidate> {
 impl<'source, 'candidate> GenericUseIndex<'source, 'candidate> {
     fn new<'function>(
         candidates: &'candidate [GenericCandidate<'function>],
-        masked_sources: &'source BTreeMap<String, String>,
+        masked_sources: &'source BTreeMap<String, Cow<'_, str>>,
     ) -> Self {
         let sources = masked_sources
             .iter()
             .map(|(path, source)| GenericSource {
                 path: path.as_str(),
-                source: source.as_str(),
+                source: source.as_ref(),
                 rust_generic_scopes: OnceCell::new(),
             })
             .collect::<Vec<_>>();
@@ -185,23 +178,23 @@ impl<'source, 'candidate> GenericUseIndex<'source, 'candidate> {
     }
 }
 
-pub(crate) fn single_concrete_generics(
+fn single_concrete_generics(
     index: &YagniCallIndex<'_>,
-    sources: &BTreeMap<String, String>,
+    context: &SourceAnalysisContext<'_>,
 ) -> Vec<Finding> {
-    let masked_sources = sources
+    let mut candidates = rust_generic_candidates(index);
+    let masked_sources = context
+        .sources()
         .iter()
         .filter_map(|(path, source)| {
-            generic_language(path).map(|language| {
-                let masked = match language {
-                    GenericLanguage::Rust => source_lexical_mask(source),
-                    GenericLanguage::Cpp => mask_comments_and_strings(source),
-                };
-                (path.clone(), masked)
-            })
+            let masked = match generic_language(path)? {
+                GenericLanguage::Rust if candidates.is_empty() => return None,
+                GenericLanguage::Rust => Cow::Borrowed(context.rust_facts(path).0.as_str()),
+                GenericLanguage::Cpp => Cow::Owned(mask_comments_and_strings(source)),
+            };
+            Some((path.clone(), masked))
         })
         .collect::<BTreeMap<_, _>>();
-    let mut candidates = rust_generic_candidates(index);
     candidates.extend(cpp_generic_candidates(index, &masked_sources));
 
     let use_index = GenericUseIndex::new(&candidates, &masked_sources);
@@ -265,7 +258,7 @@ fn rust_generic_candidates<'a>(index: &'a YagniCallIndex<'_>) -> Vec<GenericCand
 
 fn cpp_generic_candidates<'a>(
     index: &'a YagniCallIndex<'_>,
-    sources: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, Cow<'_, str>>,
 ) -> Vec<GenericCandidate<'a>> {
     let mut result = Vec::new();
     for (path, source) in sources {
@@ -1306,7 +1299,50 @@ mod tests {
         let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
         let functions = function_sources::extract(&sources);
         let index = YagniCallIndex::new(&functions);
-        single_concrete_generics(&index, &sources)
+        single_concrete_generics(&index, &SourceAnalysisContext::unmasked(&sources))
+    }
+
+    #[test]
+    fn focused_generic_check_keeps_cross_file_calls_and_aggregate_evidence() {
+        let mut sources = BTreeMap::from([
+            (
+                "src/lib.rs".to_owned(),
+                "fn convert<T>(value: T) -> T { value }".to_owned(),
+            ),
+            (
+                "src/calls.rs".to_owned(),
+                "fn caller() { convert:: /* type */ <u32>(1); convert::\r\n<u32>(2); }".to_owned(),
+            ),
+        ]);
+        let functions = function_sources::extract(&sources);
+        let index = YagniCallIndex::new(&functions);
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let rule = "single-concrete-generic";
+        let focused = analyze_profiled(&index, &context, Some(rule), true);
+        assert_eq!(focused.rule_durations_microseconds.len(), 1);
+        assert_eq!(focused.findings.len(), 1);
+        assert_eq!(focused.findings[0].related_files, ["src/calls.rs"]);
+        let aggregate = analyze_profiled(&index, &context, Some("yagni-concentration"), true);
+        assert_eq!(aggregate.rule_durations_microseconds.len(), 6);
+        assert!(
+            aggregate
+                .findings
+                .iter()
+                .any(|finding| finding.code == rule)
+        );
+
+        sources.insert(
+            "src/inferred.rs".to_owned(),
+            "fn other() { convert(1); }".to_owned(),
+        );
+        let context = SourceAnalysisContext::unchanged(&sources);
+        let functions = function_sources::extract(&sources);
+        let index = YagniCallIndex::new(&functions);
+        assert!(
+            analyze_profiled(&index, &context, Some(rule), false)
+                .findings
+                .is_empty()
+        );
     }
 
     #[test]

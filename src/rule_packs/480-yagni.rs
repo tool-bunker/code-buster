@@ -1,14 +1,6 @@
 use super::*;
 
-pub(super) const PACK: RulePack = RulePack::main(
-    "yagni",
-    "yagni",
-    &[],
-    None,
-    true,
-    true,
-    analyze,
-);
+pub(super) const PACK: RulePack = RulePack::main("yagni", "yagni", &[], None, true, true, analyze);
 
 fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, String> {
     let index = context
@@ -16,7 +8,8 @@ fn analyze(context: &RulePackContext<'_, '_, '_>) -> Result<RulePackOutput, Stri
         .ok_or_else(|| "YAGNI index is unavailable".to_owned())?;
     let output = crate::yagni_rules::analyze_profiled(
         index,
-        context.source_context.sources(),
+        context.source_context,
+        context.selected_rule,
         context.collect_timings,
     );
     Ok(RulePackOutput {

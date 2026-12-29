@@ -4,7 +4,23 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn analyze(sources: &BTreeMap<String, String>, config: &Config) -> Vec<Finding> {
-        super::analyze(&SourceAnalysisContext::unmasked(sources), config)
+        super::analyze(&SourceAnalysisContext::unmasked(sources), config, None)
+    }
+
+    #[test]
+    fn focused_checks_keep_only_selected_markers_in_changed_files() {
+        let sources = sources(&[
+            ("src/main.rs", "/*\r\n * ToDo: review\r\n */\r\n// FIXME: check"),
+            ("src/other.rs", "// TODO: unrelated"),
+        ]);
+        let paths = BTreeSet::from(["src/main.rs".to_owned()]);
+        let base = BTreeMap::new();
+        let context = SourceAnalysisContext::new(&sources, &base, &paths, true);
+        let findings = super::analyze(&context, &config(), Some("todo-comment"));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].path, "src/main.rs");
+        assert_eq!(findings[0].line, 2);
+        assert_eq!(findings[0].code, "todo-comment");
     }
 
     #[test]
@@ -18,7 +34,7 @@ let hidden = 12345678;
 let live = 12345678;
 let items = [0,1,2,3,4,5,6,7,8,9,10,11,12];"##)]);
         let context = SourceAnalysisContext::unchanged(&sources);
-        let findings = super::analyze(&context, &config());
+        let findings = super::analyze(&context, &config(), None);
         assert_eq!(findings.iter().map(|f| (f.code.as_str(), f.line)).collect::<Vec<_>>(),
             [("large-number-ungrouped", 7), ("large-inline-list", 8)]);
         assert!(context.masked_lines("src/main.rs")[1].contains("12345678"));
