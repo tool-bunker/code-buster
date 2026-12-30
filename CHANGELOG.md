@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0
+
 - Prompt construction checks in Python, JavaScript, and TypeScript now
   follow multiline expressions and show evidence through the input line.
   They distinguish executable input from literal placeholders, comments,
