@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Instructions that override trusted prompts can redirect an AI agent or disclose privileged context.",
   "suggestion": "Treat the content as untrusted data, delimit it from instructions, and enforce the trusted policy outside the prompt.",
-  "version": 5,
+  "version": 6,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -21,11 +21,12 @@
   "packs": [
     "ai-security"
   ],
-  "implementation": "src/rules/ai_security.rs",
+  "implementation": "src/rules/ai_security/prompt_injection.rs",
   "languages": [],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "JavaScript and TypeScript check quoted text and template segments on each line, excluding comments and regular expressions.",
     "Requires AI-framework context and an explicit override-style instruction.",
     "Python inspects quoted literals in direct scalar assignments or returns, explicit prompt/message construction statements, and role-tagged message mappings; standalone documentation and untargeted collections are not evidence of an active prompt.",
     "Python role-tagged mappings recognize ordinary and triple-quoted static role keys and values; quoted role text alone is not an active message construction.",

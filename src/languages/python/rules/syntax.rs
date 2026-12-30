@@ -1,4 +1,5 @@
 use super::QUOTED_STRING;
+use crate::languages::bracket_delta;
 use std::borrow::Cow;
 
 fn matching_delimiter(source: &str, open: usize) -> Option<usize> {
@@ -106,14 +107,6 @@ pub(super) fn leading_indent(line: &str) -> usize {
     line.chars()
         .take_while(|character| *character == ' ' || *character == '\t')
         .count()
-}
-
-pub(super) fn bracket_delta(line: &str) -> isize {
-    line.chars().fold(0, |depth, character| match character {
-        '(' | '[' | '{' => depth + 1,
-        ')' | ']' | '}' => depth - 1,
-        _ => depth,
-    })
 }
 
 pub(super) fn continued_call(lines: &[&str], start: usize) -> String {

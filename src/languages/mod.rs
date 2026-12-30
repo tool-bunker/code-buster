@@ -20,6 +20,15 @@ pub(crate) mod wren;
 
 pub(crate) use registry::*;
 
+/// Net grouping depth in a line with strings and comments masked.
+pub(crate) fn bracket_delta(line: &str) -> isize {
+    line.chars().fold(0, |depth, character| match character {
+        '(' | '[' | '{' => depth + 1,
+        ')' | ']' | '}' => depth - 1,
+        _ => depth,
+    })
+}
+
 /// One-based source line for a byte offset, including offsets inside UTF-8 characters.
 fn line_at(source: &str, offset: usize) -> usize {
     source.as_bytes()[..offset.min(source.len())]

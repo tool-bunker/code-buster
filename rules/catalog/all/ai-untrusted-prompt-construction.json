@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Interpolating request or retrieved content into privileged instructions creates a prompt-injection boundary.",
   "suggestion": "Pass untrusted content in a clearly delimited data field and keep authorization and tool policy outside model-controlled text.",
-  "version": 2,
+  "version": 4,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -21,11 +21,12 @@
   "packs": [
     "ai-security"
   ],
-  "implementation": "src/rules/ai_security.rs",
+  "implementation": "src/rules/ai_security/untrusted_prompt.rs",
   "languages": [],
   "frameworks": [],
   "languageVersions": [],
   "limitations": [
+    "Python, JavaScript and TypeScript look for executable input within 32 lines starting at the prompt target. Multiline checks follow grouping delimiters, direct templates, triple-quoted strings and explicit continuations. Message objects passed to push or add are checked for content fields. Later template expansion and indirect data flows are not resolved.",
     "Uses conservative prompt-target and untrusted-input naming evidence."
   ]
 }

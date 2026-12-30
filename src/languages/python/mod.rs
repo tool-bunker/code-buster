@@ -1,3 +1,5 @@
+mod interpolations;
+pub(crate) use interpolations::executable_source;
 pub(crate) mod rules;
 
 // The caller supplies the byte offset of the opening quote.

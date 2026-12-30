@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Prompt construction checks in Python, JavaScript, and TypeScript now
+  follow multiline expressions and show evidence through the input line.
+  They distinguish executable input from literal placeholders, comments,
+  and separate statements. JavaScript and TypeScript prompt override checks
+  ignore comments and regular expressions.
+
+- `ai-model-output-to-execution` now checks command arguments across lines
+  and ignores references in comments, plain strings, and separate statements
+  in Python, JavaScript, TypeScript, Dart, and Java. It also tracks direct
+  reassignments so a fixed replacement can stop a finding and a later
+  model call gets its own source location. When a command uses a direct
+  copy of the output, the finding includes the copy in its code flow.
+  The 12-line search window starts at the original assignment.
+
 - Exact duplication checks skip unique windows before comparing repeated
   blocks. Comment checks reuse counts for unchanged files and recompute
   the repository median after edits.

@@ -296,8 +296,9 @@ mod javascript_scanner;
 use javascript_scanner::is_javascript_identifier_byte;
 pub(crate) use javascript_scanner::{
     JSX_NAME, javascript_braced_expression_end, javascript_function_syntax,
-    javascript_regex_literal_end, mask_javascript_strings_and_comments,
-    mask_javascript_strings_and_comments_with_interpolations, visit_javascript_comments,
+    javascript_regex_literal_end, javascript_string_end, javascript_string_text,
+    mask_javascript_strings_and_comments, mask_javascript_strings_and_comments_with_interpolations,
+    visit_javascript_comments,
 };
 include!("function_sources/javascript.rs");
 #[path = "function_sources/rust_quote.rs"]

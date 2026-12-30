@@ -1,9 +1,9 @@
 use super::syntax::{
-    bracket_delta, code_before_comment, code_outside_triple_quoted_strings,
-    continued_string_quote_after, identifier_token_occurs, leading_indent, mask_strings,
-    strip_quoted_strings,
+    code_before_comment, code_outside_triple_quoted_strings, continued_string_quote_after,
+    identifier_token_occurs, leading_indent, mask_strings, strip_quoted_strings,
 };
 use super::{FUNCTION, PYTHON_NUMPY_GROW, PYTHON_SIMPLE_ASSIGNMENT, PythonLine, PythonScanState};
+use crate::languages::bracket_delta;
 use regex::Regex;
 use std::borrow::Cow;
 use std::sync::LazyLock;

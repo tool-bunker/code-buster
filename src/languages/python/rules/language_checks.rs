@@ -1,12 +1,13 @@
 use super::policy::{has_noqa_for, has_pylint_disable, is_test_path};
 use super::syntax::{
-    bracket_delta, code_before_comment, inline_suite, is_early_exit_statement, is_raise_statement,
-    leading_indent, mask_strings, strip_quoted_strings,
+    code_before_comment, inline_suite, is_early_exit_statement, is_raise_statement, leading_indent,
+    mask_strings, strip_quoted_strings,
 };
 use super::{
     PYTHON_IDENTIFIER, PythonLine, PythonScanState, PythonSourceLines, add_finding, finding,
 };
 use crate::findings::Finding;
+use crate::languages::bracket_delta;
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;

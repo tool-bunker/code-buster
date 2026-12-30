@@ -9,6 +9,24 @@ pub(crate) fn mask_javascript_strings_and_comments_with_interpolations(source: &
     mask_javascript_source(source, JavascriptScan::Interpolated, false)
 }
 
+/// Keep quoted text and template segments at their original byte offsets.
+pub(crate) fn javascript_string_text(source: &str) -> String {
+    let mut text = source
+        .as_bytes()
+        .iter()
+        .map(|&byte| match byte {
+            b'\n' | b'\r' => byte,
+            _ => b' ',
+        })
+        .collect::<Vec<_>>();
+    scan_javascript_spans(source, JavascriptScan::Interpolated, |kind, span| {
+        if kind != JavascriptSpan::Comment && source.as_bytes()[span.start] != b'/' {
+            text[span.clone()].copy_from_slice(&source.as_bytes()[span]);
+        }
+    });
+    String::from_utf8(text).unwrap_or_default()
+}
+
 pub(crate) fn visit_javascript_comments(
     source: &str,
     mut visit: impl FnMut(std::ops::Range<usize>),
@@ -332,7 +350,7 @@ fn javascript_regex_end(bytes: &[u8], mut index: usize) -> usize {
     index
 }
 
-fn javascript_string_end(bytes: &[u8], mut index: usize, quote: u8) -> usize {
+pub(crate) fn javascript_string_end(bytes: &[u8], mut index: usize, quote: u8) -> usize {
     index += 1;
     while let Some(&byte) = bytes.get(index) {
         match byte {
