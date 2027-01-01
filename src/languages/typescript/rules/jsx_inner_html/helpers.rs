@@ -3,7 +3,7 @@ mod module;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{is_javascript, without_comments, without_string_literal_text};
-use crate::dependency_graph::resolve_javascript_import;
+use crate::dependency_graph::local_script_target;
 use module::{Link, Module};
 
 #[derive(Default)]
@@ -106,7 +106,7 @@ impl<'a> Helpers<'a> {
                     exported: false,
                 },
                 Link::Import(spec, name) => {
-                    let Some(path) = self.target(&symbol.path, &spec) else {
+                    let Some(path) = local_script_target(&self.scripts, &symbol.path, &spec) else {
                         break false;
                     };
                     Symbol {
@@ -131,21 +131,5 @@ impl<'a> Helpers<'a> {
             let before = super::before_jsx(&code);
             Module::parse(&source, &code, before)
         })
-    }
-
-    fn target(&self, path: &str, spec: &str) -> Option<String> {
-        // The graph normalizes surplus parent components at the root.
-        // An import outside the scan must never establish sanitization.
-        if !(spec.starts_with("./") || spec.starts_with("../")) || spec.contains('\\') {
-            return None;
-        }
-        let depth = path.matches('/').count();
-        spec.split('/').try_fold(depth, |n, part| match part {
-            "" | "." => Some(n),
-            ".." => n.checked_sub(1),
-            _ => Some(n + 1),
-        })?;
-        let dir = path.rsplit_once('/').map_or(".", |(dir, _)| dir);
-        resolve_javascript_import(&self.scripts, dir, spec).map(str::to_owned)
     }
 }

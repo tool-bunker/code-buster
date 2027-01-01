@@ -261,3 +261,96 @@ function third(raw) {
 const outside = <p dangerouslySetInnerHTML={{__html: html}} />;"#;
     assert_eq!(sinks("", view), [8, 14]);
 }
+
+#[test]
+fn follows_default_sanitizer_exports_without_inventing_named_exports() {
+    let view = VIEW.replace("{ render as clean }", "clean");
+    for helper in [
+        CLEAN.replace("export function", "export default function"),
+        CLEAN.replace("export function render", "export default function"),
+        format!("{}\nexport default render;", CLEAN.replace("export ", "")),
+        "import D from 'dompurify';\nexport default (text: string) => D.sanitize(text);".to_owned(),
+    ] {
+        assert!(sinks(&helper, &view).is_empty(), "{helper}");
+        assert_eq!(sinks(&helper, VIEW), [2], "{helper}");
+        assert_eq!(
+            sinks(
+                &helper,
+                &view.replace("clean(input)", "clean(input) || input")
+            ),
+            [2]
+        );
+        assert_eq!(
+            sinks(&helper, &view.replace("import clean", "import type clean")),
+            [2]
+        );
+        assert_eq!(
+            sinks(
+                &helper,
+                &view.replace("const view =", "const view = (clean) =>")
+            ),
+            [2]
+        );
+    }
+}
+
+#[test]
+fn follows_default_imports_across_reexports_and_checks_the_final_return() {
+    let barrel = "export { render as default } from './source';";
+    let middle = "import scrub, { other } from '../lib';\nexport default function display(raw) { return scrub(raw); }";
+    let page = PAGE.replace("{ html as clean }", "clean");
+    assert_eq!(chain(barrel, middle, &page), [4]);
+    for changed in [
+        middle.replace("return scrub(raw)", "return scrub(raw) + raw"),
+        middle.replace("return scrub(raw)", "return raw"),
+        middle.replace("export default function", "export default async function"),
+        middle.replace("export default", "scrub = other;\nexport default"),
+    ] {
+        assert_eq!(chain(barrel, &changed, &page), [3, 4], "{changed}");
+    }
+    for unresolved in [
+        "export * from './source';",
+        "export { default } from '../src/format';",
+        "export { render as default } from './source';\nexport default other;",
+    ] {
+        assert_eq!(chain(unresolved, middle, &page), [3, 4]);
+    }
+}
+
+#[test]
+fn accepts_only_complete_in_scope_literal_constants_in_jsx() {
+    let literal = "const markup = \n  `<p>\n   déjà vu\n  </p>`";
+    let view = "export default function View() {\nreturn <p dangerouslySetInnerHTML={{__html: markup}} />;\n}";
+    assert!(sinks("", &format!("{literal}\n{view}")).is_empty());
+    assert!(sinks("", &format!("const markup = 'ok';\n{view}")).is_empty());
+    for candidate in [
+        literal.replace("déjà vu", "${raw}"),
+        literal.replace("const", "let"),
+        format!("{literal} + raw;"),
+        format!("{literal};\nmarkup = raw;"),
+        format!("function other() {{\n{literal};\n}}"),
+    ] {
+        assert_eq!(
+            sinks("", &format!("{candidate}\n{view}")).len(),
+            1,
+            "{candidate}"
+        );
+    }
+    assert_eq!(
+        sinks(
+            "",
+            &format!("{literal}\n{}", view.replace("View()", "View(markup)"))
+        )
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn jsx_prose_cannot_declare_a_fixed_value() {
+    let source = r#"const example = <pre>
+const markup = "example";
+</pre>;
+const page = <div dangerouslySetInnerHTML={{__html: markup}} />;"#;
+    assert_eq!(sinks("", source), [4]);
+}

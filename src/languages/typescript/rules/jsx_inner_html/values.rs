@@ -1,9 +1,10 @@
 use super::super::syntax::{
-    is_static_string_literal, matching_delimiter, split_top_level, stays_in_block,
-    top_level_static_operators, unwrapped_static_expression,
+    is_static_string_literal, matching_delimiter, skip_ascii_whitespace, split_top_level,
+    stays_in_block, top_level_static_operators, unwrapped_static_expression,
 };
 use super::super::{JAVASCRIPT_IDENTIFIER, JAVASCRIPT_IDENTIFIERS};
 use super::{Bindings, SANITIZE_CALL};
+use crate::function_sources::javascript_string_end;
 use regex::Regex;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -12,19 +13,21 @@ use std::sync::LazyLock;
 
 pub(super) static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([\w$]+)\s*\(").unwrap());
 static CONST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*const\s+([\w$]+)\s*=\s*").unwrap());
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*const\s+([\w$]+)\s*=").unwrap());
 
 pub(super) struct Values<'a> {
     code: &'a str,
     bindings: Bindings,
+    before_jsx: usize,
     declarations: OnceCell<BTreeMap<&'a str, Vec<usize>>>,
 }
 
 impl<'a> Values<'a> {
-    pub(super) fn new(code: &'a str, bindings: Bindings) -> Self {
+    pub(super) fn new(code: &'a str, bindings: Bindings, before_jsx: usize) -> Self {
         Self {
             code,
             bindings,
+            before_jsx,
             declarations: OnceCell::new(),
         }
     }
@@ -44,23 +47,22 @@ impl<'a> Values<'a> {
         offsets[..count].last().copied()
     }
 
-    pub(super) fn sanitized(&self, source: &str, payload: Range<usize>) -> bool {
+    pub(super) fn is_safe(&self, source: &str, payload: Range<usize>) -> bool {
         let code = self.code;
         let bindings = &self.bindings;
-        if bindings.receivers.is_empty() && bindings.helpers.is_empty() {
-            return false;
-        }
         let value = &source[payload.clone()];
         if !JAVASCRIPT_IDENTIFIER.is_match(value) {
             return complete(value, &code[payload], bindings);
         }
-        let Some(start) = self.initializer(value, payload.start) else {
+        let Some(equal_end) = self.initializer(value, payload.start) else {
             return false;
         };
-        let Some(close) = call_end(&source[start..], &code[start..]) else {
+        // Whitespace in the mask may include the whole literal. Read the
+        // initializer from the original text at the end of the equals sign.
+        let start = skip_ascii_whitespace(source, equal_end);
+        let Some(end) = initializer_end(source, code, start) else {
             return false;
         };
-        let end = start + close + 1;
         if end > payload.start
             || !stable_local(
                 &source[end..payload.start],
@@ -70,9 +72,19 @@ impl<'a> Values<'a> {
         {
             return false;
         }
-        complete(&source[start..end], &code[start..end], bindings)
+        // JSX prose can contain text that looks like a const declaration.
+        (start < self.before_jsx && is_static_string_literal(&source[start..end]))
+            || complete(&source[start..end], &code[start..end], bindings)
             || memoized(&source[start..end], &code[start..end], bindings)
     }
+}
+
+fn initializer_end(source: &str, code: &str, start: usize) -> Option<usize> {
+    let quote = *source.as_bytes().get(start)?;
+    if matches!(quote, b'\'' | b'"' | b'`') {
+        return Some(javascript_string_end(source.as_bytes(), start, quote));
+    }
+    call_end(&source[start..], &code[start..]).map(|close| start + close + 1)
 }
 
 pub(super) fn ends_statement(source: &str) -> bool {

@@ -26,6 +26,26 @@ pub(super) fn javascript_graph(
     edges
 }
 
+pub(crate) fn local_script_target(
+    scripts: &super::LanguageSources<'_>,
+    path: &str,
+    spec: &str,
+) -> Option<String> {
+    // The graph normalizes surplus parent components at the root.
+    // An import outside the scan cannot establish a local binding.
+    if !(spec.starts_with("./") || spec.starts_with("../")) || spec.contains('\\') {
+        return None;
+    }
+    let depth = path.matches('/').count();
+    spec.split('/').try_fold(depth, |n, part| match part {
+        "" | "." => Some(n),
+        ".." => n.checked_sub(1),
+        _ => Some(n + 1),
+    })?;
+    let dir = path.rsplit_once('/').map_or(".", |(dir, _)| dir);
+    resolve_javascript_import(scripts, dir, spec).map(str::to_owned)
+}
+
 pub(crate) fn resolve_javascript_import<'a>(
     sources: &'a super::LanguageSources<'_>,
     directory: &str,

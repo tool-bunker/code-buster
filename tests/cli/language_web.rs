@@ -512,18 +512,32 @@ fn jsx_html_cache_tracks_changes_to_imported_sanitizers() {
     let cache = TempDirectory::new("cb-html-wrapper-cache");
     root.write("src/view.tsx", b"import { format as display } from './public';\nexport const View = () => <div dangerouslySetInnerHTML={{__html: display(raw)}} />;");
     root.write("src/public.ts", b"export { render as format } from './render';");
-    root.write("src/render.ts", b"import { format } from './format';\nexport function render(raw: string) { return format(raw); }");
-    root.write("src/format.ts", b"import D from 'dompurify';\nexport const format = (raw: string) => D.sanitize(raw);");
     let scan = || {
-        let output = run_summary(&root.path, &["--format","json","--verbose","--cache-dir",cache.path.to_str().unwrap()]);
+        let output = run_summary(
+            &root.path,
+            &["--format", "json", "--verbose", "--cache-dir", cache.path.to_str().unwrap()],
+        );
         assert!(output.status.success());
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
-    let first=scan();
-    assert!(first["findings"].as_array().unwrap().iter().all(|f| f["code"]!="ts-inner-html"));
-    assert_eq!(scan()["manifest"]["cache"]["findingsHit"],true);
-    root.write("src/format.ts", b"import D from 'dompurify';\nexport const format = (raw: string) => D.sanitize(raw) || raw;");
-    let changed=scan();
-    assert_eq!(changed["manifest"]["cache"]["findingsHit"],false);
-    assert!(changed["findings"].as_array().unwrap().iter().any(|f| f["code"]=="ts-inner-html" && f["path"]=="src/view.tsx" && f["line"]==2));
+    for (binding, export) in [("{ format }", "const format ="), ("format", "default")] {
+        let renderer = format!(
+            "import {binding} from './format';\nexport function render(raw: string) {{ return format(raw); }}"
+        );
+        root.write("src/render.ts", renderer.as_bytes());
+        let helper = format!(
+            "import D from 'dompurify';\nexport {export} (raw: string) => D.sanitize(raw)"
+        );
+        root.write("src/format.ts", format!("{helper};").as_bytes());
+        let first = scan();
+        assert!(first["findings"].as_array().unwrap().iter().all(|f| f["code"] != "ts-inner-html"));
+        assert_eq!(scan()["manifest"]["cache"]["findingsHit"], true);
+
+        root.write("src/format.ts", format!("{helper} || raw;").as_bytes());
+        let changed = scan();
+        assert_eq!(changed["manifest"]["cache"]["findingsHit"], false);
+        assert!(changed["findings"].as_array().unwrap().iter().any(|f|
+            f["code"] == "ts-inner-html" && f["path"] == "src/view.tsx" && f["line"] == 2
+        ));
+    }
 }

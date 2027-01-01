@@ -89,6 +89,17 @@ impl Module {
                 insert(&mut self.exports, alias, link);
             }
         }
+        for export in top_level(&DEFAULT_BINDING, code) {
+            let Some(name) = export.get(1) else { continue };
+            if values::ends_statement(&source[name.end()..]) {
+                insert(
+                    &mut self.exports,
+                    "default",
+                    Link::Local(name.as_str().to_owned()),
+                );
+                lists.push(name.range());
+            }
+        }
         lists
     }
 
@@ -99,11 +110,16 @@ impl Module {
         declarations: &mut BTreeMap<String, Range<usize>>,
     ) {
         for span in javascript_binding_imports(prefix, code) {
-            let Some(import) = NAMED.captures(&prefix[span.clone()]) else {
+            let Some(import) = IMPORT.captures(&prefix[span.clone()]) else {
                 continue;
             };
-            let module = &import[2];
-            for (name, local) in bindings(&import[1]) {
+            let module = &import[4];
+            let default = import.get(1).map(|local| ("default", local.as_str()));
+            let named = import
+                .get(2)
+                .or_else(|| import.get(3))
+                .map_or("", |list| list.as_str());
+            for (name, local) in default.into_iter().chain(bindings(named)) {
                 if module == "react" && name == "useMemo" {
                     self.memo.insert(local.to_owned());
                 } else if module.starts_with('.') {
@@ -134,15 +150,23 @@ impl Module {
             let Some(header) = capture.get(0) else {
                 continue;
             };
-            let Some(name) = capture.get(2) else { continue };
-            if capture.get(1).is_some() {
+            let link = self.direct_return(source, code, header.end(), arrow);
+            let default = capture.name("default").is_some();
+            let Some(name) = capture.name("local") else {
+                if default {
+                    insert(&mut self.exports, "default", link.unwrap_or(Link::Unknown));
+                }
+                continue;
+            };
+            if default || capture.name("export").is_some() {
+                let exported = if default { "default" } else { name.as_str() };
                 insert(
                     &mut self.exports,
-                    name.as_str(),
+                    exported,
                     Link::Local(name.as_str().to_owned()),
                 );
             }
-            if let Some(link) = self.direct_return(source, code, header.end(), arrow) {
+            if let Some(link) = link {
                 insert(&mut self.locals, name.as_str(), link);
                 declarations.insert(name.as_str().to_owned(), name.range());
             }
@@ -250,17 +274,20 @@ static STAR_ONLY: LazyLock<Regex> =
 static EXPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?m)(?:^|;)\s*(export)\s*\{([^{}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?"#).unwrap()
 });
-static NAMED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^import\s*\{([^{}]+)\}\s*from\s*['"]([^'"]+)['"]$"#).unwrap());
+static DEFAULT_BINDING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*export\s+default\s+([\w$]+)").unwrap());
+static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^import(?:\s+([\w$]+)(?:\s*,\s*\{([^{}]*)\})?|\s*\{([^{}]+)\})\s*from\s*['"]([^'"]+)['"]$"#).unwrap()
+});
 
 static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)^[ \t]*(export\s+)?function\s+([\w$]+)\s*\(\s*[\w$]+\s*(?::\s*string\s*)?\)\s*(?::\s*string\s*)?\{\s*return[ \t]+"
+        r"(?m)^[ \t]*(?:(?<export>export)\s+(?:(?<default>default)\s+)?)?function(?:\s+(?<local>[\w$]+))?\s*\(\s*[\w$]+\s*(?::\s*string\s*)?\)\s*(?::\s*string\s*)?\{\s*return[ \t]+"
     ).unwrap()
 });
 
 static ARROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)^[ \t]*(export\s+)?const\s+([\w$]+)\s*=\s*(?:\(\s*[\w$]+\s*(?::\s*string\s*)?\)|[\w$]+)\s*=>\s*"
+        r"(?m)^[ \t]*(?:(?<export>export\s+)?const\s+(?<local>[\w$]+)\s*=\s*|export\s+(?<default>default)\s+)(?:\(\s*[\w$]+\s*(?::\s*string\s*)?\)|[\w$]+)\s*=>\s*"
     ).unwrap()
 });

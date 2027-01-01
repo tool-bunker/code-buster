@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- JSX HTML checks follow complete DOMPurify results through default imports
+  and exports, including simple synchronous wrappers and re-exports. They
+  also recognize fixed multiline strings assigned to local constants.
+  Raw fallbacks and dynamic interpolations still need review.
+
 ## 1.3.0
 
 - Prompt construction checks in Python, JavaScript, and TypeScript now

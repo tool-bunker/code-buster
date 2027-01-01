@@ -29,11 +29,15 @@ pub(super) fn analyze(
         return;
     }
     let before_jsx = before_jsx(code);
-    let sanitizers = values::Values::new(code, helpers.bindings(path, source, code, before_jsx));
+    let values = values::Values::new(
+        code,
+        helpers.bindings(path, source, code, before_jsx),
+        before_jsx,
+    );
     for tag in JSX_OPENING.find_iter(code) {
         let saved = findings.len();
         let complete = visit_attributes(source, code, tag.end(), |offset, value| {
-            if !is_safe_attribute(source, code, value.clone(), &sanitizers) {
+            if !is_safe_attribute(source, code, value.clone(), &values) {
                 findings.push(finding(
                     "ts-inner-html",
                     path,
@@ -103,7 +107,7 @@ fn is_safe_attribute(
     source: &str,
     code: &str,
     value: Range<usize>,
-    sanitizers: &values::Values<'_>,
+    values: &values::Values<'_>,
 ) -> bool {
     if !source[value.clone()].starts_with('{') {
         return false;
@@ -115,7 +119,7 @@ fn is_safe_attribute(
     let Some(payload) = html_payload(source, code, object) else {
         return false;
     };
-    sanitizers.sanitized(source, payload.clone())
+    values.is_safe(source, payload.clone())
         || is_static_inner_html_expression(&source[payload.clone()], StaticHtmlContext::Jsx)
         || static_rows::is_literal_field(source, code, payload)
 }
