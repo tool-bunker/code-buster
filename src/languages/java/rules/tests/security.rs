@@ -234,3 +234,39 @@ class XmlBoundary {
 }"#;
     assert_eq!(java_xxe_lines(source), [8, 19, 30, 42]);
 }
+
+#[test]
+fn java_xxe_tracks_final_fields_only_through_unambiguous_construction() {
+    let source = r#"final class Reader<T> {
+  final XMLInputFactory parser = XMLInputFactory.newInstance();
+  final T value;
+  Reader(T value) {
+    this.value = value;
+    parser.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+    parser.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+  }
+  void parse() {
+    parser.createXMLStreamReader(input);
+  }
+}"#;
+    assert!(java_xxe_lines(source).is_empty());
+    assert!(java_xxe_lines(&source.replace("final XMLInput", "private final XMLInput")).is_empty());
+    for changed in [
+        source.replace("final XMLInput", "XMLInput"),
+        source.replace("SUPPORT_DTD, false", "SUPPORT_DTD, true"),
+        source.replace(
+            "this.value = value;",
+            "parser.createXMLStreamReader(input);",
+        ),
+        source.replace("this.value = value;", "if (skip) return;"),
+        source.replace("Reader(T value)", "Reader(T value, XMLInputFactory parser)"),
+        source.replace("void parse()", "Reader() {} void parse()"),
+        source.replace(
+            "void parse()",
+            "void reset() { this.parser.setProperty(key, true); } void parse()",
+        ),
+        source.replace("Reader(T value)", "void configure(T value)"),
+    ] {
+        assert_eq!(java_xxe_lines(&changed), [2], "{changed}");
+    }
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Java XML checks recognize final factory fields configured in a single
+  constructor before use. Incomplete settings and later changes still warn.
+
 - JavaScript and TypeScript secret checks ignore HTML attributes inside
   nested templates. TypeScript also skips labels assigned to a typed
   formatting token used only as a formatter argument.

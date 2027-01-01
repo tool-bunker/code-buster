@@ -1,3 +1,5 @@
+mod xml_field;
+
 use super::syntax::{is_java_identifier, java_source_without_comments, matching_delimiter};
 use super::{JAVA_VARIABLE_DECLARATION, finding};
 use crate::findings::Finding;
@@ -106,10 +108,19 @@ fn xml_factory_is_hardened(
         .rsplit([';', '{', '}'])
         .next()?
         .trim();
-    let binding = xml_local_declaration(declaration)?;
+    let candidate = declaration.strip_prefix("private ").unwrap_or(declaration);
+    let binding = xml_local_declaration(candidate)?;
     let after_call = matching_delimiter(code, creation.end() - 1, '(', ')')? + 1;
     let after_init = code[after_call..].trim_start().strip_prefix(';')?;
     let start = code.len() - after_init.len();
+    if candidate.starts_with("final ")
+        && let Some(result) = xml_field::hardened(source, code, start, binding, factory)
+    {
+        return Some(result);
+    }
+    if candidate != declaration {
+        return None;
+    }
     Some(xml_settings_before_use(
         &source[start..],
         after_init,
