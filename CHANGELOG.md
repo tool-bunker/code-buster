@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AI execution checks now follow a simple model return through a named
+  Python, JavaScript or TypeScript import, including aliases. Findings show
+  the provider and caller even when only the provider changed.
+
 - JSX HTML checks follow complete DOMPurify results through default imports
   and exports, including simple synchronous wrappers and re-exports. They
   also recognize fixed multiline strings assigned to local constants.

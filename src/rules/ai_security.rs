@@ -29,6 +29,8 @@ pub fn analyze(context: &SourceAnalysisContext<'_>) -> Vec<Finding> {
     findings.extend(untrusted_prompt_constructions(&candidates));
     findings.extend(model_output_executions(&candidates));
     clean.save(findings.iter().map(|finding| finding.path.as_str()));
+    // A provider edit can change the result for a locally clean caller.
+    model_output::imports::extend(context.sources(), &mut findings);
     findings
 }
 

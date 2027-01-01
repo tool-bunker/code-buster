@@ -541,3 +541,23 @@ fn jsx_html_cache_tracks_changes_to_imported_sanitizers() {
         ));
     }
 }
+
+#[test]
+fn model_output_cache_tracks_provider_edits() {
+    let root = TempDirectory::new("cb-model-return");
+    let cache = TempDirectory::new("cb-model-cache");
+    root.write("run.py", b"from provider import make\ncommand = make()\nos.system(command)");
+    for (result, expected) in [("'status'", false), ("llm.generate()", true), ("'status'", false)] {
+        let source = format!("def make():\n    return {result}\n");
+        root.write("provider.py", source.as_bytes());
+        let output = run_summary(
+            &root.path,
+            &["--format", "json", "--verbose", "--cache-dir", cache.path.to_str().unwrap()],
+        );
+        assert!(output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["findings"].as_array().unwrap().iter().any(|f|
+            f["code"] == "ai-model-output-to-execution" && f["path"] == "run.py" && f["line"] == 2
+        ), expected, "{report}");
+    }
+}

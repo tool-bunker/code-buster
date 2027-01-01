@@ -35,7 +35,7 @@ use odin::odin_graph;
 pub(crate) use python::mask_python_strings_and_comments;
 use python::python_graph;
 pub(crate) use python::python_source_with_markers;
-pub(crate) use python::{python_import_labels, python_module_imports};
+pub(crate) use python::{python_import_labels, python_module_imports, python_module_resolver};
 use regex::Regex;
 use rust::rust_graph;
 pub(crate) use rust::rust_import_lines;

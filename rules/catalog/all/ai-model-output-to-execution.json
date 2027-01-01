@@ -9,7 +9,7 @@
   "legacyGroup": "core",
   "why": "Prompt-injected model output reaching a command runner can turn text manipulation into arbitrary code execution.",
   "suggestion": "Replace free-form execution with a typed allowlisted action schema and independently validate every argument.",
-  "version": 4,
+  "version": 5,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -27,6 +27,7 @@
   "languageVersions": [],
   "limitations": [
     "Python, JavaScript, TypeScript, Dart and Java skip simple fixed string, boolean and null assignments. A direct reassignment at the same indentation and grouping depth can replace an earlier source. Branches and scope are approximated lexically.",
-    "Looks for command calls within 12 lines of a named model-output assignment. Python, JavaScript, TypeScript, Dart and Java also follow one direct, standalone copy at the same indentation. Chained copies, transformations and cross-function flows are not resolved."
+    "Looks for command calls within 12 lines of a named model-output assignment. Python, JavaScript, TypeScript, Dart and Java also follow one direct, standalone copy at the same indentation. Chained copies and transformations are not resolved.",
+    "Python and JavaScript/TypeScript also follow one named import from a selected local module. Requires a standalone function returning a recognized model call directly or via an immediate named assignment, and one use of the imported binding. Re-exports, dynamic imports and general interprocedural flows are not resolved."
   ]
 }

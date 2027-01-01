@@ -347,3 +347,151 @@ fn one_source_with_multiple_references_reports_once() {
     assert_eq!(findings[0].end_line, 4);
     assert_eq!(findings[0].code_flow.len(), 2);
 }
+
+#[test]
+fn follows_imported_model_returns_to_callers_without_ai_keywords() {
+    let fixture = Fixture::new([
+        (
+            "app/provider.py",
+            "def generate():\n    response = llm.generate()\n    return response",
+        ),
+        (
+            "app/run.py",
+            "from .provider import generate as make\ncommand = make()\ncopy = command\nos.system(copy)",
+        ),
+        (
+            "src/provider.ts",
+            "export async function plan() {\n const response = await llm.generate();\n return response;\n}",
+        ),
+        (
+            "src/view.js",
+            "import { plan as make } from './provider';\nexec(await make());",
+        ),
+    ]);
+    let findings = analyze(&fixture.context());
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    let locations = |index: usize| {
+        findings[index]
+            .code_flow
+            .iter()
+            .map(|step| (step.path.as_str(), step.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        locations(0),
+        [
+            ("app/provider.py", 2),
+            ("app/provider.py", 3),
+            ("app/run.py", 2),
+            ("app/run.py", 3),
+            ("app/run.py", 4)
+        ]
+    );
+    assert_eq!(
+        locations(1),
+        [
+            ("src/provider.ts", 2),
+            ("src/provider.ts", 3),
+            ("src/view.js", 2)
+        ]
+    );
+}
+
+#[test]
+fn imported_outputs_require_a_live_unambiguous_binding() {
+    for caller in [
+        "make = other\nexec(make())",
+        "def run(make):\n    exec(make())",
+        "command = make()\ncommand = 'fixed'\nexec(command)",
+        "command = make()\nexec(other.command)",
+        "exec(other.make())",
+        "exec(validate(make()))",
+        "exec('make()')",
+        "exec(make() or fallback)",
+        "command = make()\nexec(options.command)",
+    ] {
+        let source = format!("from provider import make\n{caller}");
+        let fixture = Fixture::new([
+            (
+                "provider.py",
+                "def make():\n    response = llm.generate()\n    return response",
+            ),
+            ("run.py", &source),
+        ]);
+        assert!(analyze(&fixture.context()).is_empty(), "{caller}");
+    }
+}
+
+#[test]
+fn skips_unrelated_and_changed_provider_values() {
+    for body in [
+        "const response = 'llm'; return response;",
+        "const response = llm.generate(); return validate(response);",
+        "const response = llm.generate(); return response || fallback;",
+        "let response = llm.generate(); response = safe; return response;",
+        "const response = http.get(); return response;",
+    ] {
+        let provider = format!("import llm from 'ai';\nexport function make() {{ {body} }}");
+        let fixture = Fixture::new([
+            ("provider.js", &provider),
+            (
+                "call.ts",
+                "import { make } from './provider';\nexec(make());",
+            ),
+        ]);
+        assert!(analyze(&fixture.context()).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn script_returns_require_runtime_imports_and_awaited_async_calls() {
+    let provider = "export async function make() { return await llm.generate(); }";
+    for (caller, count) in [
+        (
+            "import { make } from './provider';\nconst command = await make();\nexec(command);",
+            1,
+        ),
+        ("import { make } from './provider';\nexec(make());", 0),
+        (
+            "import type { make } from './provider';\nexec(await make());",
+            0,
+        ),
+        (
+            "import { type make } from './provider';\nexec(await make());",
+            0,
+        ),
+        (
+            "import { make } from '../provider';\nexec(await make());",
+            0,
+        ),
+        (
+            "// import { make } from './provider';\nexec(await make());",
+            0,
+        ),
+        (
+            "import { make } from './provider';\nconst command = await make();\nexec(options.command);",
+            0,
+        ),
+    ] {
+        let fixture = Fixture::new([("provider.js", provider), ("run.ts", caller)]);
+        assert_eq!(analyze(&fixture.context()).len(), count, "{caller}");
+    }
+}
+
+#[test]
+fn ignores_replaced_provider_functions_and_duplicate_local_flows() {
+    let caller = "from provider import make\ncommand = make()\nexec(command)";
+    for replacement in ["make = safe", "def make():\n    return 'status'"] {
+        let provider = format!("def make():\n    return llm.generate()\n{replacement}");
+        let fixture = Fixture::new([("provider.py", &provider), ("run.py", caller)]);
+        assert!(analyze(&fixture.context()).is_empty());
+    }
+    let fixture = Fixture::new([
+        ("provider.py", "def make():\n    return llm.generate()"),
+        (
+            "run.py",
+            "from provider import make\nllm_output = make()\nexec(llm_output)",
+        ),
+    ]);
+    assert_eq!(analyze(&fixture.context()).len(), 1);
+}

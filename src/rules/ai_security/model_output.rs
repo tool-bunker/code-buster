@@ -1,3 +1,5 @@
+pub(super) mod imports;
+
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -45,7 +47,9 @@ pub(super) fn model_output_executions(candidates: &[(&str, &str)]) -> Vec<Findin
                 indent: indentation(line),
                 depth: bracket_delta(&masked[rhs..]),
             });
-            let Some(call) = execution_call(rest, raw, variable, write) else {
+            let Some(call) = execution_call(rest, raw, variable, write, |args, name| {
+                WORD.find_iter(args).any(|word| word.as_str() == name)
+            }) else {
                 continue;
             };
             findings.push(finding(
@@ -251,6 +255,7 @@ fn execution_call<'a>(
     raw: &'a str,
     variable: &str,
     write: Option<Write>,
+    used: fn(&str, &str) -> bool,
 ) -> Option<Execution<'a>> {
     let end = code
         .split_inclusive('\n')
@@ -266,7 +271,7 @@ fn execution_call<'a>(
         let close = crate::trivial_wrappers::matching_delimiter(window, open, b'(', b')')?;
         let prefix = &window[..call.start()];
         let args = &window[open + 1..close];
-        let direct = WORD.find_iter(args).any(|word| word.as_str() == variable)
+        let direct = used(args, variable)
             && write
                 .as_ref()
                 .is_none_or(|write| reaches_call(prefix, variable, write));

@@ -87,6 +87,16 @@ pub(crate) fn python_import_labels(source: &str) -> Vec<String> {
     labels
 }
 
+pub(crate) fn python_module_resolver<'a>(
+    sources: &'a super::LanguageSources<'_>,
+) -> impl Fn(&str, &str) -> Option<String> + 'a {
+    let roots = SourceRoots::index(sources, &BTreeSet::new());
+    move |path, module| {
+        let root = roots.resolve(path, module.split('.').next()?)?;
+        resolve_python(path, root, module, sources)
+    }
+}
+
 fn resolve_python_import(
     path: &str,
     from: Option<regex::Match<'_>>,
