@@ -268,6 +268,10 @@ impl<'a> SourceText<'a> {
         let code = without_template_literals(&self.uncommented);
         let code_lines = code.split('\n').collect::<Vec<_>>();
         let sink_lines = self.sink.split('\n').collect::<Vec<_>>();
+        let format_selector = self.typescript
+            && self.raw.contains("Format")
+            && self.raw.contains("token")
+            && security::format_selector(&sink_lines);
         // Type assertions can execute inside template expressions. Keep their
         // positions without exposing template prose or changing loop scope.
         let interpolated = (self.typescript && self.raw.contains("${"))
@@ -319,7 +323,7 @@ impl<'a> SourceText<'a> {
             analyze_style(&line, type_lines, policies[index], findings);
             analyze_execution_sinks(&line, findings);
             analyze_async_usage(&line, findings);
-            analyze_hardcoded_secret(&line, findings);
+            analyze_hardcoded_secret(&line, format_selector, findings);
             analyze_json_parsing(&line, findings);
             analyze_performance(&line, performance, findings);
         }

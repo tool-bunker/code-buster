@@ -78,11 +78,41 @@ fn uses_unsafe_inner_html(line: &SourceLine<'_>) -> bool {
         && has_unsafe_dom_inner_html_sink(line.uncommented_lines, line.sink_lines, line.index)
 }
 
-pub(super) fn analyze_hardcoded_secret(line: &SourceLine<'_>, findings: &mut Vec<Finding>) {
+// Only accept one unambiguous binding. After masking prose and comments,
+// every use between the declaration and the formatter must be a bare write.
+pub(super) fn format_selector(lines: &[&str]) -> bool {
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btoken\b").unwrap());
+    static DECLARATION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*let\s+token\s*:\s*\w*Format\w*Token\s*;?\s*$").unwrap());
+    static WRITE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*token\s*=\s*;?\s*$").unwrap());
+    static READ: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bformat(?:[A-Z]\w*)?\s*\(\s*token\s*[,)]").unwrap());
+    let mut uses = lines.iter().filter(|line| TOKEN.is_match(line));
+    if !uses.next().is_some_and(|line| DECLARATION.is_match(line)) {
+        return false;
+    }
+    let Some(read) = uses.next_back() else {
+        return false;
+    };
+    READ.is_match(read)
+        && TOKEN.find_iter(read).count() == 1
+        && uses.all(|line| WRITE.is_match(line))
+}
+
+pub(super) fn analyze_hardcoded_secret(
+    line: &SourceLine<'_>,
+    format_selector: bool,
+    findings: &mut Vec<Finding>,
+) {
     let lower = line.raw.to_ascii_lowercase();
     let Some((identifier, literal, assignment_offset)) = secret_assignment(line, &lower) else {
         return;
     };
+    if format_selector && identifier == "token" && literal.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return;
+    }
     if SECRET_IDENTIFIER.is_match(&identifier)
         && !literal.trim().is_empty()
         && !is_explicit_empty_sentinel(&identifier, &literal)
@@ -128,7 +158,11 @@ fn secret_assignment(line: &SourceLine<'_>, lower: &str) -> Option<(String, Stri
     {
         return None;
     }
-    hardcoded_secret_assignment(line.uncommented_line, line.code_line)
+    let candidate = hardcoded_secret_assignment(line.uncommented_line, line.code_line)?;
+    // Nested template text can look like a literal assignment. Confirm the
+    // same binding in the mask that preserves interpolation expressions.
+    let executable = MASKED_ASSIGNMENT.captures(line.sink_lines[line.index])?;
+    (executable.get(1)?.as_str() == candidate.0).then_some(candidate)
 }
 
 fn might_contain_secret_identifier(line: &str) -> bool {
@@ -156,7 +190,7 @@ fn hardcoded_secret_assignment(uncommented: &str, code: &str) -> Option<(String,
     {
         return None;
     }
-    let masked = MASKED_TEMPLATE_ASSIGNMENT.captures(code)?;
+    let masked = MASKED_ASSIGNMENT.captures(code)?;
     let masked_identifier = masked.get(1)?.as_str();
     (masked_identifier == identifier)
         .then(|| (identifier.to_owned(), literal.to_owned(), whole.start() + 1))
@@ -495,7 +529,7 @@ static TEMPLATE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[;{])\s*(?:(?:const|let|var)\s+)?(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\s*=\s*`((?:\\.|[^`])*)`").unwrap()
 });
 
-static MASKED_TEMPLATE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+static MASKED_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[;{])\s*(?:(?:const|let|var)\s+)?(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\s*=\s*(?:[;,]|$)").unwrap()
 });
 

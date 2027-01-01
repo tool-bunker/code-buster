@@ -372,3 +372,67 @@ const external = <p dangerouslySetInnerHTML={{ __html: input }} />;"#;
         assert_eq!(lines(variant.clone()), [8, 12], "{variant}");
     }
 }
+
+fn secret_lines(path: &str, source: &str) -> Vec<usize> {
+    let sources = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+    analyze(&SourceAnalysisContext::unchanged(&sources))
+        .into_iter()
+        .filter(|finding| finding.code == "ts-hardcoded-secret")
+        .map(|finding| finding.line)
+        .collect()
+}
+
+#[test]
+fn secret_check_distinguishes_format_selectors_from_credentials() {
+    let source = r#"function display(short: boolean) {
+  let token: TimeFormatToken;
+  if (short) {
+    token = "compact";
+  } else {
+    token = "longForm";
+  }
+  return locale.formatTime(token, value);
+}"#;
+    assert!(secret_lines("display.ts", source).is_empty());
+    assert_eq!(
+        secret_lines("display.ts", &source.replace("compact", "secret-1234")),
+        [4]
+    );
+    for changed in [
+        source.replace("return locale", "log(`value: ${token}`); return locale"),
+        source.replace("TimeFormatToken", "AccessToken"),
+        source.replace("formatTime", "authorize"),
+        source.replace("return locale", "login(token); return locale"),
+        source
+            .replace("return locale", "return 'locale")
+            .replace("value);", "value)';"),
+        source.replace("token =", "auth.token ="),
+        source.replace(
+            "let token: TimeFormatToken;",
+            "// let token: TimeFormatToken;",
+        ),
+    ] {
+        assert_eq!(secret_lines("display.ts", &changed), [4, 6], "{changed}");
+    }
+    assert_eq!(
+        secret_lines(
+            "login.js",
+            "const token = 'compact';\nconst password = 'admin123';"
+        ),
+        [1, 2]
+    );
+}
+
+#[test]
+fn secret_check_requires_an_executable_assignment_in_nested_templates() {
+    let source = r#"const content = `<section${
+    enabled ? ` nonce="${dynamic}"` : ''
+  }></section>`;
+const nonce = "fixed-value";
+settings.apiKey = `constant-value`;
+const tag = `<a ${flag ? ` token="${id}"` : ''}>`;
+const password = 'admin123';"#;
+    for path in ["view.ts", "view.js"] {
+        assert_eq!(secret_lines(path, source), [4, 5, 7], "{path}");
+    }
+}
