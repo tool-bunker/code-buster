@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python file encoding checks now evaluate each open call separately,
+  recognize direct binary-mode guards and skip immediate close probes.
 - Java XML checks recognize final factory fields configured in a single
   constructor before use. Incomplete settings and later changes still warn.
 

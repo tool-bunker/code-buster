@@ -460,3 +460,57 @@ if ready: run()
         ]
     );
 }
+
+fn encoding_findings(source: &str) -> Vec<usize> {
+    let sources = BTreeMap::from([("app.py".to_owned(), source.to_owned())]);
+    analyze(&SourceAnalysisContext::unchanged(&sources))
+        .into_iter()
+        .filter(|f| f.code == "py-open-no-encoding")
+        .map(|f| f.line)
+        .collect()
+}
+
+#[test]
+fn encoding_checks_follow_only_direct_binary_guards_for_the_same_mode() {
+    let source = r#"if 'b' in flags:
+    handle = open(path, flags)
+if mode == "rb":
+    return_value = open(path, mode=mode)
+if flags == 'wb': # bytes
+    handle = open(
+        path, mode = flags,
+    )
+if 'b' in flags:
+    handle = open(path, mode)
+if mode == 'rb' or ready:
+    handle = open(path, mode)
+if mode == 'rb':
+    mode = 'r'
+    handle = open(path, mode)
+if 'b' not in flags:
+    handle = open(path, flags)
+if mode == 'rb':
+    handle = open(path, 'r')
+handle = open(path, mode)
+"#;
+    assert_eq!(encoding_findings(source), [10, 12, 15, 17, 19, 20]);
+}
+
+#[test]
+fn encoding_evidence_belongs_to_the_individual_open_call() {
+    let source = r#"open(path, flags).close()
+open(path, mode).read().close()
+open("rb")
+open("encoding=ascii", "r")
+open(path, mode = 'rb')
+open(path, encoding = codec)
+open(path, 'r', -1, 'utf-8')
+open(path, 'rb'); open(other)
+open(path, encoding='utf8'); open(other)
+open(path, 'r', errors=lookup('rb'))
+open(path, encoding=None)
+open(path, mode='rb' if binary else 'r')
+open(path).close(); open(other)
+"#;
+    assert_eq!(encoding_findings(source), [2, 3, 4, 8, 9, 10, 11, 12, 13]);
+}

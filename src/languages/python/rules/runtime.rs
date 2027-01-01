@@ -1,3 +1,5 @@
+mod file_open;
+
 use super::policy::has_noqa_for;
 use super::syntax::{
     continued_call, delimited_parts, leading_indent, mask_strings, parenthesized_body,
@@ -122,7 +124,7 @@ fn report_open_without_encoding(
         return;
     }
     let call = continued_call(lines, current.index);
-    if !call.contains("encoding=") && !BINARY_OPEN_MODE.is_match(&call) {
+    if file_open::missing_encoding(&call, lines, current.index) {
         add_finding(
             disabled,
             findings,
@@ -234,9 +236,6 @@ static SUBPROCESS_RUN_CALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bsubprocess\.run\s*\(").unwrap());
 
 static OPEN_CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\w.])open\s*\(").unwrap());
-
-static BINARY_OPEN_MODE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)["'][rwa+x]*b[rwa+x]*["']"#).unwrap());
 
 static STDERR_PRINT_TARGET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*file\s*=\s*sys\.stderr\s*$").unwrap());

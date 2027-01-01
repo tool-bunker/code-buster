@@ -9,7 +9,7 @@
   "legacyGroup": "security",
   "why": "Text-mode open calls without an explicit encoding depend on the host locale and can decode the same file differently across environments.",
   "suggestion": "Pass an explicit encoding for text files; use a binary mode when bytes are intended.",
-  "version": 2,
+  "version": 3,
   "semanticMaturity": "text",
   "securityKind": "hotspot",
   "taxonomy": [
@@ -29,6 +29,6 @@
   "languageVersions": [],
   "limitations": [
     "Only bare builtin-style open calls are recognized; methods named open and qualified APIs are excluded.",
-    "Dynamic mode values are reviewed unless the call itself proves binary mode."
+    "Checks mode and encoding arguments per call. Recognizes direct binary mode guards on the immediately preceding line and immediate close probes. Other dynamic modes remain reviewable."
   ]
 }
